@@ -18,6 +18,11 @@ wildcard test pattern) a test or mutation script names. Test helpers, harnesses,
 includes are followed transitively; a production controller module is a dependent one hop deep
 (see is_production_module). The nightly/per-push full run is the backstop for anything deeper.
 
+On request only (Vince, 2026-11-30, GitHub Actions cost cut, goatai#2943): a pull request runs the
+mutation steps only when it carries the `mutations` label. Without it, `select --requested false`
+plans nothing (mode not-requested, every run_N false), and the verdict reads each shard as a
+deliberate skip. With the label, selection works exactly as above.
+
 Subcommands (stdlib only; runs on the hosted Ubuntu runner and on Windows):
   select   compute the plan, print it, write GitHub step outputs
   explain  print which steps of one shard run and which are skipped
@@ -433,6 +438,15 @@ def shard_outputs(result, shards):
     return out
 
 
+def not_requested_outputs(shards):
+    """GitHub outputs when a pull request did not ask for mutations: every shard a deliberate skip."""
+    out = {'mode': 'not-requested'}
+    for shard in shards:
+        out[f'run_{shard}'] = 'false'
+        out[f'steps_{shard}'] = ''
+    return out
+
+
 def render(result, shards):
     lines = ['Mutation selection: ' + ('FULL suite' if result['full'] else 'PR-scoped')]
     for reason in result['reasons']:
@@ -483,6 +497,15 @@ def write_outputs(path, outputs):
 
 def cmd_select(args):
     shards = parse_shard_workflow((REPO / SHARD_WORKFLOW).read_text(encoding='utf-8'))
+    # Only an explicit 'false' skips; any other value (empty, a typo) runs the selection as before.
+    if args.event == 'pull_request' and args.requested == 'false':
+        print("Mutation selection: NOT REQUESTED (no 'mutations' label on the pull request); every shard skipped.")
+        print("To run them: add the 'mutations' label, then push a commit (a re-run keeps the old label set).")
+        outputs = not_requested_outputs(shards)
+        print(json.dumps(outputs, indent=1))
+        if args.github_output:
+            write_outputs(args.github_output, outputs)
+        return 0
     if args.event != 'pull_request':
         result = full_plan(f'event {args.event!r} always runs the full suite', shards)
     elif not args.base or not args.head:
@@ -581,6 +604,7 @@ def main(argv=None):
     p.add_argument('--base', default='')
     p.add_argument('--head', default='')
     p.add_argument('--github-output', default='')
+    p.add_argument('--requested', default='true', help="'false' when the PR lacks the mutations label")
     p.set_defaults(func=cmd_select)
     p = sub.add_parser('explain')
     p.add_argument('--shard', type=int, required=True)

@@ -328,19 +328,25 @@ class HoldupTests(unittest.TestCase):
     def expect_spec(self, path=None, **change):
         return self.spec_for(path or self.refusing_set(), **dict(dict(symbol='SP500', period='M1', expect_init_refusal=True), **change))
 
-    def agent_log(self, *lines):
-        """MT5 appends (source, message) lines to its agent log at the runner clock's local time."""
-        when = datetime.fromtimestamp(self.now)
+    def agent_log(self, *lines, at=None, stamp=None):
+        """MT5 appends (source, message) lines to its agent log at the runner clock's local time (or ``at``), stamped to the
+        millisecond (or with ``stamp`` verbatim). Returns the lines as a kept init-refusal record names them."""
+        when = datetime.fromtimestamp(self.now if at is None else at)
+        time = stamp or '%s.%03d' % (when.strftime('%H:%M:%S'), when.microsecond // 1000)
         path = self.root / 'agents' / 'Agent-127.0.0.1-3000' / 'logs' / (when.strftime('%Y%m%d') + '.log')
         path.parent.mkdir(parents=True, exist_ok=True)
         old = path.read_bytes()[2:].decode('utf-16-le') if path.exists() else ''
-        text = old + ''.join('CS\t0\t%s\t%s\t%s\r\n' % (when.strftime('%H:%M:%S.000'), source, message) for source, message in lines)
+        text = old + ''.join('CS\t0\t%s\t%s\t%s\r\n' % (time, source, message) for source, message in lines)
         path.write_bytes(b'\xff\xfe' + text.encode('utf-16-le'))
+        return [dict(agent='Agent-127.0.0.1-3000', day=when.strftime('%Y%m%d'), time=time, level='0', source=source, message=message)
+                for source, message in lines]
 
-    def refuses(self, *extra, alert=None):
-        """A native run whose OnInit refuses: the EA's alert and the tester's stop line, then MT5 closes."""
+    def refuses(self, *extra, alert=None, at=None, stamp=None):
+        """A native run whose OnInit refuses: the EA's alert and the tester's stop line, written during the run (half a
+        second before MT5 closes, unless ``at``), then MT5 closes."""
         return lambda index: self.agent_log((self.EA_LINE, '2026.01.19 00:00:00   Alert: ' + (alert or self.ALERT)),
-                                            ('Tester', 'tester stopped because OnInit returns non-zero code 32767'), *extra)
+                                            ('Tester', 'tester stopped because OnInit returns non-zero code 32767'), *extra,
+                                            at=self.now - 0.5 if at is None else at, stamp=stamp)
 
     def test_b57_an_expected_refusal_that_refuses_passes(self):
         self.runner.agents_root = self.root / 'agents'
@@ -435,6 +441,103 @@ class HoldupTests(unittest.TestCase):
     @patch.object(studio_fast_fail, 'FAST_FAIL_SECONDS', 0)
     def test_b57_an_expected_refusal_without_agent_logs_fails(self):
         self.unproven(lambda index: None, 'missing_output', 'MT5 agent logs of the attempt could not be read', agents=False)
+
+    # Codex P2 on GOAT-EA#367: the agent-log window is padded 5 s before each launch, so it can hold the previous test's
+    # alert. Proof is per attempt: (1) only lines timestamped at or after this attempt's launch start; (2) never a line any
+    # hold-up test already keeps as evidence, rebuilt from the kept files at every settle (Claude-Mac goatai#2943 7300691738).
+    def two_expected(self):
+        return self.plan(self.expect_spec(), self.expect_spec(window=dict(start='2026-02-02', end='2026-09-11')))
+
+    def started(self, index, batch='h1'):
+        return read_json(self.runner.path(batch) / 'state.json')['members'][index]['started_unix']
+
+    @patch.object(studio_fast_fail, 'FAST_FAIL_SECONDS', 0)
+    def test_b57_p2a_the_previous_tests_alert_never_proves_the_next(self):
+        # Codex's scenario: two consecutive expected refusals; only the first writes its alert, the second writes no log and
+        # no report. The second's padded window holds the first's alert; it must stay unproven.
+        self.runner.agents_root = self.root / 'agents'
+        self.native_run = lambda index: self.refuses()(index) if index == 0 else None
+        first, second = self.run_plan(self.two_expected())['members']
+        self.assertEqual(first['status'], 'completed')
+        self.assertEqual((second['status'], second['result']), ('missing_output', None), second.get('error'))
+        self.assertFalse(second['init_refusal']['proven'])
+        self.assertIn('never proof', second['error'])
+        kept = read_json(read_json(first['result']['path'])['path'])['matched']
+        self.assertLess(second['started_unix'] - studio_fast_fail.WINDOW_PAD_SECONDS, kept[0]['unix'])   # it was in the window
+        self.assertLess(kept[0]['unix'], second['started_unix'])                                          # before the launch
+
+    def test_b57_p2b_each_test_proven_by_its_own_alert(self):
+        self.runner.agents_root = self.root / 'agents'
+        self.native_run = self.refuses()
+        first, second = self.run_plan(self.two_expected())['members']
+        self.assertEqual((first['status'], second['status']), ('completed', 'completed'))
+        evidence = [read_json(read_json(m['result']['path'])['path']) for m in (first, second)]
+        self.assertTrue(all(e['matched_count'] == 1 for e in evidence))
+        self.assertNotEqual(evidence[0]['matched'][0]['time'], evidence[1]['matched'][0]['time'])
+        for member, record in zip((first, second), evidence):
+            self.assertGreaterEqual(record['matched'][0]['unix'], member['started_unix'])
+
+    @patch.object(studio_fast_fail, 'FAST_FAIL_SECONDS', 0)
+    def test_b57_p2c_an_alert_before_the_launch_is_not_proof(self):
+        # The second test's alert is stamped after the first's, but before its own launch start: not this attempt's.
+        self.runner.agents_root = self.root / 'agents'
+        stamped = []
+
+        def native(index):
+            if index == 0:
+                stamped.extend(self.refuses()(index))
+                return
+            first_alert = datetime.strptime(stamped[0]['day'] + ' ' + stamped[0]['time'], '%Y%m%d %H:%M:%S.%f').timestamp()
+            at = (first_alert + self.started(1)) / 2
+            self.assertTrue(first_alert < at < self.started(1))
+            self.refuses(at=at)(index)
+        self.native_run = native
+        first, second = self.run_plan(self.two_expected())['members']
+        self.assertEqual(first['status'], 'completed')
+        self.assertEqual((second['status'], second['result']), ('missing_output', None), second.get('error'))
+        self.assertIn('never proof', second['error'])
+
+    @patch.object(studio_fast_fail, 'FAST_FAIL_SECONDS', 0)
+    def test_b57_p2d_an_unparseable_timestamp_is_not_proof(self):
+        self.runner.agents_root = self.root / 'agents'
+        self.native_run = self.refuses(stamp='xx:yy:zz.000')
+        item = self.run_plan(self.plan(self.expect_spec()))['members'][0]
+        self.assertEqual((item['status'], item['result']), ('missing_output', None), item.get('error'))
+        self.assertIn('hold no line ending with its alert', item['error'])
+
+    @patch.object(studio_fast_fail, 'FAST_FAIL_SECONDS', 0)
+    def test_b57_p2e_after_a_restart_a_kept_alert_never_proves_again(self):
+        # Claude-Mac 7300691738: the first expected refusal settles and keeps its line; the controller restarts (a fresh
+        # runner, nothing in memory) and the clock is stepped back, so the second launch is recorded BEFORE the kept line's
+        # own timestamp (the time boundary cannot exclude it). The second run writes nothing: its window holds only the
+        # first test's alert, which the kept record (read from disk, not memory) refuses as proof.
+        self.runner.agents_root = self.root / 'agents'
+        self.native_run = self.refuses()
+        first = self.run_plan(self.plan(self.expect_spec()))['members'][0]
+        self.assertEqual(first['status'], 'completed')
+        line = read_json(read_json(first['result']['path'])['path'])['matched'][0]
+        self.runner.slot.write_text(json.dumps(dict(read_json(self.runner.slot), status='released')))
+        self.runner = HoldupRunner(self.c, process=self.process, clock=lambda: self.now, sleep=self.sleep, now=NOW)
+        self.runner.agents_root = self.root / 'agents'
+        self.process_state = dict(pid=10, executable='terminal64.exe', created_utc='monitor')
+        self.now, self.auto, self.native_run = line['unix'] - 2, False, (lambda index: None)
+        self.runner.prepare('h2', self.plan(self.expect_spec(window=dict(start='2026-02-02', end='2026-09-11'))))
+        self.auto = True
+        second = self.runner.start('h2', 60)['members'][0]
+        self.assertLessEqual(second['started_unix'], line['unix'])
+        self.assertEqual((second['status'], second['result']), ('missing_output', None), second.get('error'))
+        self.assertIn('1 reused line(s)', second['error'])
+        self.assertFalse(second['init_refusal']['proven'])
+
+    @patch.object(studio_fast_fail, 'FAST_FAIL_SECONDS', 0)
+    def test_b57_p2f_an_unreadable_kept_record_proves_nothing(self):
+        self.runner.agents_root = self.root / 'agents'
+        other = self.runner.base / 'earlier' / 'Hearlier_00001.init-refusal.json'
+        other.parent.mkdir(parents=True); other.write_text('{"matched": "not a list"}', encoding='utf-8')
+        self.native_run = self.refuses()
+        item = self.run_plan(self.plan(self.expect_spec()))['members'][0]
+        self.assertEqual((item['status'], item['result']), ('missing_output', None), item.get('error'))
+        self.assertIn('the reuse of its alert cannot be ruled out', item['error'])
 
     @patch.object(studio_fast_fail, 'FAST_FAIL_SECONDS', 0)
     def test_b57_an_ordinary_test_that_refuses_still_fails(self):

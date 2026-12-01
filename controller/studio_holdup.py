@@ -28,8 +28,9 @@ result from MT5's own single-test report (studio_tester_report), never from EA o
   refuses the SET at OnInit natively. Prepare runs every check but the EA init mirror, then asks the mirror itself, which
   must refuse the SET with a rule GOAT can name and whose alert is a fixed text (else the plan is refused: a refusal the
   mirror does not name, such as a live-chart one, cannot be proven in the tester). After MT5 closes, the test is
-  ``completed`` with a ``verified_init_refusal`` result only when the attempt's MT5 agent logs hold that rule's alert,
-  no other init refusal and no trade line, and MT5 wrote no report or one with no trade. Its evidence (the matched lines,
+  ``completed`` with a ``verified_init_refusal`` result only when the attempt's MT5 agent logs, read from the attempt's
+  own launch start on (never a line before it, never a line another test already keeps: Codex P2 on GOAT-EA#367), hold
+  that rule's alert, no other init refusal and no trade line, and MT5 wrote no report or one with no trade. Its evidence (the matched lines,
   any report's sha256) is kept create-only as ``<alias>.init-refusal.json``. Anything else fails closed: a test expected
   to refuse that runs is ``failed``, one with no proof and no report is ``missing_output`` (with the fast-fail rules).
   An ordinary test is unchanged: a SET the mirror refuses is refused at prepare, and a run without a result fails.
@@ -68,7 +69,6 @@ EXPECT_KEY = 'expect_init_refusal'                 # B57 (C4): the plan's boolea
 EXPECT_CODE = 'HOLDUP_EXPECT_INIT_REFUSAL'
 REFUSAL_STATUS = 'verified_init_refusal'
 REFUSAL_SCHEMA = 'goat-holdup-init-refusal-v1'
-REFUSAL_LINE_CAP = 20
 TESTER_KEYS = frozenset(('Model', 'ExecutionMode', 'Deposit', 'Currency', 'Leverage'))
 MAX_TESTS = 50
 MAX_PUBLIC = 100
@@ -130,6 +130,12 @@ def expected_init_refusal(values, schema, label):
     raise ValueError(EXPECT_CODE + ': ' + label + ': expect_init_refusal is true, but the controller\'s init mirror (EA_INIT_RULES) '
                      'accepts this SET at every reachable value, so no refusal can be expected of it. A hold-up proves only a '
                      'refusal the mirror names; a live-chart or chart-timeframe refusal (NOT_PORTED) cannot run in the tester.')
+
+
+def _line_key(line):
+    """One agent-log line's identity (Codex P2 on GOAT-EA#367): its agent, log day, timestamp, source and message, the
+    fields every kept init-refusal record carries. Two identical lines in one log are one identity (never proof twice)."""
+    return '\t'.join((line['agent'], line['day'], line['time'], line['source'], line['message']))
 
 
 def evidence_hint(relation, *, quality, model, held_out_lock_id=None):
@@ -579,12 +585,27 @@ class HoldupRunner(SeedRunner):
                     writes=dict(export=False, promotion=False, library=False, ledger=False, catalog=False),
                     native_launch_qualified=False, scope=SCOPE, summary=summary)
 
+    def _kept_refusal_lines(self):
+        """Every agent-log line any hold-up test already keeps as init-refusal evidence (``<alias>.init-refusal.json`` in
+        every hold-up folder), by identity, with the record that keeps it. A record that cannot be read raises (the caller
+        then proves nothing: reuse cannot be ruled out)."""
+        kept = {}
+        for record in sorted(self.base.glob('*/*.init-refusal.json')):
+            value = read_json_bounded(record)
+            if not isinstance(value, dict) or not isinstance(value.get('matched'), list):
+                raise ValueError('not an init-refusal record: ' + str(record))
+            for line in value['matched']:
+                kept[_line_key(line)] = str(record)
+        return kept
+
     def _settle_expected_refusal(self, root, manifest, spec, item, paths):
         """B57 (C4, spec 6.4 check 1): settle an ended test that expects an init refusal from its own proof only:
-        (1) the attempt's MT5 agent logs are readable (studio_fast_fail.window_lines, which fails closed); (2) a line ends
-        with the expected rule's alert; (3) no line shows another init refusal (another rule's alert, or "Initialization
-        Failed"/"Initialization Stopped" with other text); (4) no line is a trade (source Trade); (5) MT5 wrote no report,
-        or one report, written after the start, that names nothing or shows no trade. Then the evidence (and any report) is
+        (1) the attempt's MT5 agent logs are readable (studio_fast_fail.window_lines, which fails closed), and so is every
+        kept init-refusal record; only the lines timestamped at or after this attempt's launch start are judged (Codex P2
+        on GOAT-EA#367); (2) one of them ends with the expected rule's alert and is not a line another test already keeps
+        as evidence; (3) none shows another init refusal (another rule's alert, or "Initialization Failed"/"Initialization
+        Stopped" with other text); (4) none is a trade (source Trade); (5) MT5 wrote no report, or one report, written
+        after the start, that names nothing or shows no trade. Then the evidence (and any report) is
         kept create-only and the test is completed with a verified_init_refusal result. Otherwise nothing is written, the
         reason is kept in ``init_refusal``, and the member ends as any member without a result (failed or missing_output)."""
         from studio_ea_init_rules import EA_INIT_RULES
@@ -604,15 +625,30 @@ class HoldupRunner(SeedRunner):
             lines = fast_fail.window_lines(self.c.install, started, finished, agents_root=getattr(self, 'agents_root', None))
         except (OSError, ValueError) as exc:
             return unproven('the MT5 agent logs of the attempt could not be read (' + str(exc)[:200] + ')')
+        # Codex P2 on GOAT-EA#367: the window is padded 5 s before the launch, so it can hold the previous test's alert. Proof
+        # is per attempt, both legs: (1) only a line whose own timestamp is at or after THIS attempt's launch start
+        # (started_unix, recorded before the launch) is this attempt's (window_lines never returns a line whose timestamp
+        # cannot be parsed); (2) no alert line already kept as any hold-up test's evidence (<alias>.init-refusal.json) is
+        # proof again. The pre-launch lines are never judged at all: not proof, not a disqualifier.
+        try:
+            kept_by = self._kept_refusal_lines()
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            return unproven('a kept init-refusal record could not be read, so the reuse of its alert cannot be ruled out ('
+                            + str(exc)[:200] + ')')
+        own = [line for line in lines if type(line.get('unix')) in (int, float) and line['unix'] >= started]
         alert = expected['alert']
         others = {r['alert'] for r in EA_INIT_RULES if r['alert'] != alert}
-        matched = [line for line in lines if line['message'].endswith(alert)]
-        other = [line for line in lines if not line['message'].endswith(alert)
+        alerting = [line for line in own if line['message'].endswith(alert)]
+        reused = [line for line in alerting if _line_key(line) in kept_by]
+        matched = [line for line in alerting if _line_key(line) not in kept_by]
+        other = [line for line in own if not line['message'].endswith(alert)
                  and (any(line['message'].endswith(a) for a in others) or 'Initialization Failed' in line['message']
                       or 'Initialization Stopped' in line['message'])]
-        traded = [line for line in lines if line['source'] == 'Trade']
+        traded = [line for line in own if line['source'] == 'Trade']
         if not matched:
-            return unproven('the agent logs of the attempt (%d line(s)) hold no line ending with its alert "%s"' % (len(lines), alert))
+            return unproven('the agent logs since its launch (%d of %d line(s) in the padded window) hold no line ending with its '
+                            'alert "%s" that is not already another test\'s kept evidence (%d earlier line(s) and %d reused '
+                            'line(s) are never proof)' % (len(own), len(lines), alert, len(lines) - len(own), len(reused)))
         if other:
             return unproven('the agent logs of the attempt show another init refusal: ' + other[0]['message'][:200])
         if traded:
@@ -638,9 +674,10 @@ class HoldupRunner(SeedRunner):
                 return unproven('its report could not be kept (' + str(exc)[:200] + ')')
             kept = dict(mt5_report_path=str(path), copy_path=str(copy), sha256=digest(copy), names_nothing=fast_fail.names_nothing(report))
         evidence = dict(schema=REFUSAL_SCHEMA, holdup_id=manifest['batch_id'], alias=spec['alias'], member_id=spec['member_id'],
-                        expected=expected, matched=matched[:REFUSAL_LINE_CAP], matched_count=len(matched), lines_in_window=len(lines),
+                        expected=expected, matched=matched, matched_count=len(matched), lines_in_window=len(lines),
+                        lines_since_launch=len(own),
                         window=dict(started_unix=started, finished_unix=finished, pad_seconds=fast_fail.WINDOW_PAD_SECONDS,
-                                    clock='local'),
+                                    clock='local', proof_from='started_unix'),
                         report=kept, installed_ea_sha256=self.c.install['ea_sha256'])
         target = root / (spec['alias'] + '.init-refusal.json')
         try:

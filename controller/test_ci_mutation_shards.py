@@ -268,6 +268,23 @@ class RequiredCheckTests(unittest.TestCase):
         # No mutation suite is left in the controller job (its cap, 70 minutes).
         self.assertNotRegex(self.jobs['controller']['body'], r'node scripts/test_\w+_mutations\.cjs')
 
+    def test_mutation_jobs_run_on_request_only(self):
+        # Vince, 2026-11-30 (GitHub Actions cost cut, goatai#2943): the mutation jobs run only when the PR carries the
+        # `mutations` label; the controller job (every fixture and the unittest suite) still runs on every push.
+        label = "contains(github.event.pull_request.labels.*.name, 'mutations')"
+        for job_id in ('node-mutations', 'b49b-lag-mutations'):
+            self.assertEqual(self.jobs[job_id].get('if'), label, job_id)
+        self.assertNotIn('if', self.jobs['controller'], 'the controller job runs on every push')
+        agg = self.jobs['mutation-suites']['body']
+        self.assertIn(f'REQUESTED: ${{{{ {label} }}}}', agg)
+        self.assertIn('if [ "$REQUESTED" = false ]; then', agg)
+        self.assertIn('if [ "$NODE_MUTATIONS" = skipped ] && [ "$B49B_LAG_MUTATIONS" = skipped ]; then', agg)
+        self.assertIn('Not requested, yet a matrix did not skip', agg)
+        selection = self.jobs['mutation-selection']['body']
+        self.assertIn(f'REQUESTED: ${{{{ {label} }}}}', selection)
+        self.assertIn('--requested "$REQUESTED"', selection)
+        self.assertIn('MUTATION SUITES RUN ON REQUEST ONLY', self.text)
+
     def test_no_single_aggregate_and_no_name_collisions(self):
         self.assertNotIn('controller-mutations-all', self.jobs)
         names = [job.get('name') for job in self.jobs.values()]
@@ -416,6 +433,31 @@ class RealRepositorySelectionTests(unittest.TestCase):
                 self.assertEqual(values['mode'], 'full', argv)
                 for shard in self.shards:
                     self.assertEqual((values[f'run_{shard}'], values[f'steps_{shard}']), ('true', 'all'), argv)
+
+    def test_select_without_the_label_plans_a_deliberate_skip_of_every_shard(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / 'out.txt'
+            out.write_text('', encoding='utf-8')
+            self.assertEqual(quiet(['select', '--event', 'pull_request', '--base', 'a', '--head', 'b',
+                                    '--requested', 'false', '--github-output', str(out)])[0], 0)
+            values = dict(line.split('=', 1) for line in out.read_text(encoding='utf-8').splitlines())
+            self.assertEqual(values['mode'], 'not-requested')
+            for shard in self.shards:
+                self.assertEqual((values[f'run_{shard}'], values[f'steps_{shard}']), ('false', ''))
+            # Every required aggregate then reads each of its shards as a deliberate skip.
+            self.assertEqual(sel.verdict('success', [(str(n), 'false', 'skipped') for n in self.shards]), [])
+            # Only an explicit 'false' skips: an empty or odd value selects as before (here: full, no diffable shas).
+            for value in ('', 'False', 'no'):
+                out.write_text('', encoding='utf-8')
+                self.assertEqual(quiet(['select', '--event', 'pull_request', '--requested', value,
+                                        '--github-output', str(out)])[0], 0)
+                values = dict(line.split('=', 1) for line in out.read_text(encoding='utf-8').splitlines())
+                self.assertEqual(values['mode'], 'full', value)
+            # A non-PR event never reads the flag.
+            out.write_text('', encoding='utf-8')
+            quiet(['select', '--event', 'push', '--requested', 'false', '--github-output', str(out)])
+            values = dict(line.split('=', 1) for line in out.read_text(encoding='utf-8').splitlines())
+            self.assertEqual(values['mode'], 'full')
 
     def test_explain_lists_run_and_skip(self):
         buffer = io.StringIO()

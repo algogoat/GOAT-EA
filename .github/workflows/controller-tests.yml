@@ -10,6 +10,14 @@ concurrency:
   group: controller-tests-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
+# MUTATION SUITES RUN ON REQUEST ONLY (Vince, 2026-11-30, GitHub Actions cost cut, goatai#2943). They were ~90% of this
+# workflow's Windows minutes (~280 of ~315 per push). Every push still runs the controller job (every fixture and the full
+# unittest suite). The node mutation suites, the B49b lag shards and the controller mutation shards run only when the pull
+# request carries the `mutations` label: add it, then push a commit (a re-run keeps the label set of its original event).
+# Without the label each mutation job is skipped and its aggregate passes as a deliberate skip. Ask for them when a PR
+# changes EA trading logic or a mutation-guarded test; Ops decides. The full controller suite still runs per commit on
+# codex/v148-research-planning and release/** (controller-mutations-full.yml).
+#
 # Job layout (goatai#1885). One job used to run everything and hit the 60-minute job limit: the
 # mutation checks alone took ~56 min, so the full unittest step was cut off and runs ended
 # `cancelled`, even on the base branch. Every check below runs exactly as before; only the job that
@@ -308,9 +316,10 @@ jobs:
   # B49b lag hotfix mutations (GOAT-EA#290). 186 mutants, each a full run of test_b49b_lag.cjs (97 s on a hosted runner),
   # took the controller job past its 70-minute cap (run 42346124149: the step ran 33 min and was cancelled with the F8 and
   # F1 steps and the unittest suite still to come). They run here instead, as 4 parallel shards: every 4th mutant from the
-  # Nth (GOAT_MUTATION_SHARD=N/4), about 47 mutants and 20 min each. Every mutant still runs on every PR.
+  # Nth (GOAT_MUTATION_SHARD=N/4), about 47 mutants and 20 min each. On request only (the `mutations` label, see the header).
   b49b-lag-mutations:
     name: b49b lag mutations (${{ matrix.shard }}/4)
+    if: contains(github.event.pull_request.labels.*.name, 'mutations')
     runs-on: windows-2022
     timeout-minutes: 45
     strategy:
@@ -332,9 +341,10 @@ jobs:
 
   # B52 (the final build): both lines' in-job node mutation suites took the combined controller job past its 70-minute
   # cap (B51 random 19.7 min, partial 10.8, B49b F7 15.7, F1-lite up to 11.8, with the 16-minute unittest suite still in
-  # the job). They run here, one matrix entry per suite, in parallel; every suite still runs on every PR.
+  # the job). They run here, one matrix entry per suite, in parallel, on request only (the `mutations` label).
   node-mutations:
     name: node mutations (${{ matrix.suite }})
+    if: contains(github.event.pull_request.labels.*.name, 'mutations')
     runs-on: windows-2022
     timeout-minutes: 45
     strategy:
@@ -380,11 +390,23 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Every node mutation suite and every B49b lag mutation shard succeeded
+      - name: Every node mutation suite and every B49b lag mutation shard succeeded, or none was requested
         env:
+          REQUESTED: ${{ contains(github.event.pull_request.labels.*.name, 'mutations') }}
           NODE_MUTATIONS: ${{ needs.node-mutations.result }}
           B49B_LAG_MUTATIONS: ${{ needs.b49b-lag-mutations.result }}
-        run: echo "node-mutations=$NODE_MUTATIONS b49b-lag-mutations=$B49B_LAG_MUTATIONS"; test "$NODE_MUTATIONS" = success && test "$B49B_LAG_MUTATIONS" = success
+        run: |
+          echo "requested=$REQUESTED node-mutations=$NODE_MUTATIONS b49b-lag-mutations=$B49B_LAG_MUTATIONS"
+          if [ "$REQUESTED" = false ]; then
+            if [ "$NODE_MUTATIONS" = skipped ] && [ "$B49B_LAG_MUTATIONS" = skipped ]; then
+              echo "Not requested (no 'mutations' label): both matrices skipped by policy."
+              exit 0
+            fi
+            echo "Not requested, yet a matrix did not skip"
+            exit 1
+          fi
+          test "$NODE_MUTATIONS" = success
+          test "$B49B_LAG_MUTATIONS" = success
 
   mutation-selection:
     name: mutation selection
@@ -420,7 +442,8 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: python scripts/ci_mutation_select.py select --event "$EVENT" --base "$BASE_SHA" --head "$HEAD_SHA" --github-output "$GITHUB_OUTPUT"
+          REQUESTED: ${{ contains(github.event.pull_request.labels.*.name, 'mutations') }}
+        run: python scripts/ci_mutation_select.py select --event "$EVENT" --base "$BASE_SHA" --head "$HEAD_SHA" --requested "$REQUESTED" --github-output "$GITHUB_OUTPUT"
 
   mutation-shard-1:
     name: mutation shard (1/4)

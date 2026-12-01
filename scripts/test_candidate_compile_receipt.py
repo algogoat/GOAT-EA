@@ -164,6 +164,21 @@ class FieldsTests(Fixture):
             self.assertTrue(any(why in p for p in problems), (why, problems))
             self.write_summary()
 
+    def test_refuses_a_compile_that_did_not_succeed_cleanly_even_when_log_and_summary_agree(self):
+        # Codex P2 on GOAT-EA#368: the log and the summary both say the compile failed; fields must still refuse.
+        cases = (
+            ("Result: 1 errors, 0 warnings, 1234 ms elapsed, cpu='X64 Regular'", 'did not succeed cleanly: 1 errors, 0 warnings'),
+            ("Result: 0 errors, 2 warnings, 1234 ms elapsed, cpu='X64 Regular'", 'did not succeed cleanly: 0 errors, 2 warnings'),
+            ('Result: compile finished', 'does not state its error and warning counts'),
+        )
+        for result, why in cases:
+            (self.root / 'compile.log').write_bytes(render_log(self.stage, str(self.root), ['A.mqh', 'B.mqh'], result=result))
+            self.write_summary(result_line=result)
+            got, problems = self.fields(self.tmp / 'folder')
+            self.assertIsNone(got, why)
+            self.assertTrue(any(why in p for p in problems), (why, problems))
+        self.write_summary()
+
     def test_never_overwrites_a_different_kept_log(self):
         folder = self.tmp / 'folder'
         folder.mkdir()
@@ -240,6 +255,18 @@ class CheckTests(Fixture):
         problems = tool.check(self.repo, folder)
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("missing ['B.mqh']", problems[0])
+
+    def test_refuses_a_failed_compile_whose_log_and_receipt_agree(self):
+        # Codex P2 on GOAT-EA#368: a committed folder whose kept log and receipt both say "1 errors" (outcome still COMPILE_OK).
+        folder = self.make_folder()
+        failed = "Result: 1 errors, 0 warnings, 1234 ms elapsed, cpu='X64 Regular'"
+        log = render_log(self.stage, str(self.root), ['A.mqh', 'B.mqh'], result=failed)
+        receipt = json.loads((folder / 'compile-receipt.json').read_text(encoding='utf-8'))
+        receipt.update(compile_log_sha256=sha(log), compile_log_bytes=len(log), result_line=failed, outcome='COMPILE_OK')
+        (folder / 'compile-receipt.json').write_text(json.dumps(receipt), encoding='utf-8')
+        (folder / 'compile.log').write_bytes(log)
+        problems = tool.check(self.repo, folder)
+        self.assertTrue(any('did not succeed cleanly: 1 errors' in p for p in problems), problems)
 
     def test_refuses_a_receipt_whose_result_line_is_not_the_logs(self):
         folder = self.make_folder(result_line=RESULT.replace('0 warnings', '1 warnings'))

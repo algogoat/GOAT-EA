@@ -38,6 +38,10 @@ LOG = 'compile.log'
 COMMIT = re.compile(r'^[0-9a-f]{40}$')
 _INCLUDE = re.compile(r'^(?P<src>.+?) : information: including (?P<path>.+)$')
 _COMPILING = ' : information: compiling '
+# A candidate compiled cleanly: its one Result line states 0 errors and 0 warnings (AGENTS.md: verify the error count and the
+# warning count, never only that MetaEditor ran). Codex P2 on GOAT-EA#368: a failed compile whose log and receipt agree must
+# still be refused.
+_RESULT_COUNTS = re.compile(r'^Result:\s+(\d+)\s+errors?,\s+(\d+)\s+warnings?\b')
 
 
 def _sha256(data):
@@ -106,8 +110,15 @@ def log_problems(raw, *, result_line=None, sources=None, closure=None):
         staged = {rel for rel in (_under(p, stage) for p in compiling + includes) if rel}
     if len(results) != 1:
         problems.append('the compile log has %d Result lines, not 1 (a summary or a cut log is not the full log)' % len(results))
-    elif result_line is not None and results[0] != result_line:
-        problems.append('the compile log\'s Result line is %r, the receipt says %r' % (results[0], result_line))
+    else:
+        if result_line is not None and results[0] != result_line:
+            problems.append('the compile log\'s Result line is %r, the receipt says %r' % (results[0], result_line))
+        counts = _RESULT_COUNTS.match(results[0])
+        if not counts:
+            problems.append('the compile log\'s Result line %r does not state its error and warning counts' % results[0])
+        elif int(counts.group(1)) or int(counts.group(2)):
+            problems.append('the compile did not succeed cleanly: %s errors, %s warnings (a candidate needs 0 and 0)'
+                            % (counts.group(1), counts.group(2)))
     if sources is not None and staged and staged != set(sources):
         problems.append('the compile log\'s staged files are not identity.json\'s sources: missing %s, extra %s'
                         % (sorted(set(sources) - staged)[:5], sorted(staged - set(sources))[:5]))

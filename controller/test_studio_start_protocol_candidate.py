@@ -1,4 +1,4 @@
-"""Keep the forward B56 candidate (B55 plus swap-spec), the retained B55 (demo candidate for the dashboard fixes), B54 (research only), B53 (the experiments' final build), B52 (superseded, never installed), B51, B50, B49a, B47, B46, B45, B44, B43, B41, B40, B39, B38, EX33, SM32, SM31 and SP30 ones, distinct from release artifacts."""
+"""Keep the forward B57 candidate (B56 plus handle-reset and the BRK_Start_Seq start path), the retained B56 (B55 plus swap-spec), B55 (demo candidate for the dashboard fixes), B54 (research only), B53 (the experiments' final build), B52 (superseded, never installed), B51, B50, B49a, B47, B46, B45, B44, B43, B41, B40, B39, B38, EX33, SM32, SM31 and SP30 ones, distinct from release artifacts."""
 import hashlib
 import json
 from pathlib import Path
@@ -7,7 +7,8 @@ import subprocess
 import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
-CANDIDATE = ROOT / 'candidate-builds/beta17-B56'
+CANDIDATE = ROOT / 'candidate-builds/beta17-B57'
+RETAINED_B56 = ROOT / 'candidate-builds/beta17-B56'
 RETAINED_B55 = ROOT / 'candidate-builds/beta17-B55'
 RETAINED_B54 = ROOT / 'candidate-builds/beta17-B54'
 RETAINED_B53 = ROOT / 'candidate-builds/beta17-B53'
@@ -31,6 +32,7 @@ RETAINED = ROOT / 'candidate-builds/start-protocol-SP30'
 RETAINED_ROOT_BINARY = '05acac509fd9aa0d84611cdb2b5d83b7dd23b0070ec910733e868568c8e95bd9'
 B55_COMMIT = '41396df479fd7fb1a9095d74a11735e48b8ee8b0'
 B56_COMMIT = '5a07056fce93b00656d5a45d7fe36d543660032d'
+B57_COMMIT = '63b7876c2f28c2ee0543aaa730b0088c94ed802f'   # claude-pc/b57-line after GOAT-EA#368 (the B57 assembly): the compiled tree
 
 
 def _b57_changed():
@@ -58,12 +60,43 @@ def _checked_out_blob(commit, relative):
 
 
 class StartProtocolCandidateTests(unittest.TestCase):
-    def test_forward_b56_candidate_binds_to_exact_source(self):
+    def test_forward_b57_candidate_binds_to_exact_source(self):
+        # B57 (goatai#2943 7237988754): B56 plus handle-reset (GOAT-EA#362) and the BRK_Start_Seq start path (PR A, #367), its
+        # own identity (#368). Research only: it supersedes no candidate, and no tester lane or admission row comes before gate
+        # 0, the native Banker parity against B56 and Claude-Mac's ruling. The tree IS B57: every source hashes to it, its build
+        # ID and marker are the tree's, and its compile receipt names the compiled commit, whose sources are the identity's.
+        b57 = json.loads((CANDIDATE / 'identity.json').read_text(encoding='utf-8'))
+        text = (ROOT / 'GOAT V1.49.mq5').read_text(encoding='utf-8-sig')
+        self.assertIn('#define   GOAT_VERSION_LABEL "1.49"', text)
+        self.assertIn('#define   GOAT_BUILD_ID "' + b57['build_id'] + '"', text)
+        self.assertIn('#define   GOAT_BUILD_MARKER "' + b57['build_marker'] + '"', text)
+        self.assertEqual((b57['build_id'], b57['build_marker']), ('V1.49-BETA17-57', 'B57'))
+        self.assertIsNone(b57['supersedes_candidate'])
+        self.assertEqual(b57['source_base'], B56_COMMIT, 'B57 is built on B56\'s sealed commit')
+        self.assertEqual(b57['consolidates'], ['B57.h', 'B57.A'])
+        self.assertEqual(list(b57['consolidated_heads']), b57['consolidates'])
+        for relative, expected in b57['sources'].items():
+            self.assertEqual(hashlib.sha256((ROOT / relative).read_bytes()).hexdigest(), expected, relative)
+            self.assertEqual(hashlib.sha256(_checked_out_blob(B57_COMMIT, relative)).hexdigest(), expected, relative + ' (B57 commit)')
+        receipt = json.loads((CANDIDATE / 'compile-receipt.json').read_text(encoding='utf-8'))
+        self.assertEqual(receipt['source_head'], B57_COMMIT, 'the receipt names the compiled commit, not prose')
+        b56 = json.loads((RETAINED_B56 / 'identity.json').read_text(encoding='utf-8'))
+        self.assertEqual(list(b57['sources']), list(b56['sources']), 'same compile closure as B56')
+        self.assertEqual(sorted(name for name in b57['sources'] if b57['sources'][name] != b56['sources'][name]), sorted(_b57_changed()),
+                         'B57 differs from B56 in exactly the files scripts/test_b57_no_drift.cjs marks')
+        self.assertEqual(_b57_changed(), {'GOAT V1.49.mq5'})
+        self.assertFalse(b57['native_qualified'])
+        self.assertFalse(b57['customer_delivery'])
+        serialized = json.dumps(b57)
+        for host in ('C:\\', 'G:\\', 'AppData'):
+            self.assertNotIn(host, serialized)
+
+    def test_retained_b56_binds_to_its_own_commit(self):
         # B56 (Claude-Mac goatai#2750 6980043568): B55 plus swap-spec (GOAT-EA#354) only; the breakout start path is B57. It
         # supersedes no candidate: B55 stays the demo candidate, B54 the research build, B53 the experiments' final build. No
-        # tester lane and no admission row without Claude-Mac's ruling. On the B57 line every B56 source hashes to the tree, or
-        # (for the files B57 changes) to B56's own commit, where its build ID and marker are read too.
-        b56 = json.loads((CANDIDATE / 'identity.json').read_text(encoding='utf-8'))
+        # tester lane and no admission row without Claude-Mac's ruling. Every B56 source hashes to the tree, or (for the files
+        # B57 changes) to B56's own commit, where its build ID and marker are read too.
+        b56 = json.loads((RETAINED_B56 / 'identity.json').read_text(encoding='utf-8'))
         b57_changed = _b57_changed()
         self.assertEqual(b57_changed, {'GOAT V1.49.mq5'})
         text = _checked_out_blob(B56_COMMIT, 'GOAT V1.49.mq5').decode('utf-8-sig')
@@ -130,7 +163,7 @@ class StartProtocolCandidateTests(unittest.TestCase):
         # (GOAT-EA#304) and entry B (#305), its own identity. It supersedes no candidate: B53 stays the experiments' final
         # build, and B54 has no demo or live admission until Claude-Mac rules. Every source hashes to the tree.
         b54 = json.loads((RETAINED_B54 / 'identity.json').read_text(encoding='utf-8'))
-        # B55 and B56 (the forward candidate) are B54 plus marked lines: the tree carries B57's identity, so B54's defines are
+        # B55, B56 and B57 (the forward candidate) are B54 plus marked lines: the tree carries B57's identity, so B54's defines are
         # checked at its own commit through its sources below, not in the tree.
         self.assertEqual((b54['build_id'], b54['build_marker']), ('V1.49-BETA17-54', 'B54'))
         self.assertIsNone(b54['supersedes_candidate'])
@@ -389,7 +422,7 @@ class StartProtocolCandidateTests(unittest.TestCase):
 
     def test_retained_candidates_keep_their_own_exact_binaries(self):
         forward = json.loads((CANDIDATE / 'identity.json').read_text(encoding='utf-8'))
-        for folder, marker, supersedes in ((RETAINED_B55, 'B55', None), (RETAINED_B54, 'B54', None), (RETAINED_B53, 'B53', 'beta17-B52'), (RETAINED_B52, 'B52', 'beta17-B51'), (RETAINED_B51, 'B51', 'beta17-B50'), (RETAINED_B50, 'B50', 'beta17-B49a'), (RETAINED_B49A, 'B49a', 'beta17-B47'), (RETAINED_B47, 'B47', 'beta17-B46'), (RETAINED_B46, 'B46', 'beta17-B45'), (RETAINED_B45, 'B45', 'beta17-B44'), (RETAINED_B44, 'B44', 'beta17-B43'), (RETAINED_B43, 'B43', 'beta17-B41'), (RETAINED_B41, 'B41', 'beta17-B40'), (RETAINED_B40, 'B40', 'beta17-B39'), (RETAINED_B39, 'B39', 'beta17-B38'), (RETAINED_B38, 'B38', 'ea-experience-EX33'),
+        for folder, marker, supersedes in ((RETAINED_B56, 'B56', None), (RETAINED_B55, 'B55', None), (RETAINED_B54, 'B54', None), (RETAINED_B53, 'B53', 'beta17-B52'), (RETAINED_B52, 'B52', 'beta17-B51'), (RETAINED_B51, 'B51', 'beta17-B50'), (RETAINED_B50, 'B50', 'beta17-B49a'), (RETAINED_B49A, 'B49a', 'beta17-B47'), (RETAINED_B47, 'B47', 'beta17-B46'), (RETAINED_B46, 'B46', 'beta17-B45'), (RETAINED_B45, 'B45', 'beta17-B44'), (RETAINED_B44, 'B44', 'beta17-B43'), (RETAINED_B43, 'B43', 'beta17-B41'), (RETAINED_B41, 'B41', 'beta17-B40'), (RETAINED_B40, 'B40', 'beta17-B39'), (RETAINED_B39, 'B39', 'beta17-B38'), (RETAINED_B38, 'B38', 'ea-experience-EX33'),
                                            (RETAINED_EX33, 'EX33', 'terminal-isolation-SM32'), (RETAINED_SM32, 'SM32', 'ndx-symbol-map-SM31'),
                                            (RETAINED_SM31, 'SM31', 'start-protocol-SP30'), (RETAINED, 'SP30', None)):
             identity = json.loads((folder / 'identity.json').read_text(encoding='utf-8'))

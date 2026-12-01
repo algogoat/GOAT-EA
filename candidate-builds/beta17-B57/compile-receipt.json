@@ -1,0 +1,25 @@
+{
+  "schema": "goat-ea-hotfix-build-v1",
+  "compile_started_at": "2026-12-01T07:20:59.2338689Z",
+  "compiler_sha256": "cf2750bde55d98a1f3b4e56bcdd4f59300d0cff5caa6760985f7ef2c2cc12229",
+  "compiler_mode": "/portable, IDLE, outside every terminal folder; B56's include root copied (308 files, include_tree_digest a1e277210b3a924fc17a8ee467d3165b59fc2fb25fe3d60b30ab9a7ff2327215) (tools/compile-ea.ps1 5f6af306)",
+  "source_head": "63b7876c2f28c2ee0543aaa730b0088c94ed802f",
+  "source_sha256": "11531e9b01d99427c6ceb8f5fb07ddb575624e720f076ab5a79d70377e83307c",
+  "staged_source_sha256": "11531e9b01d99427c6ceb8f5fb07ddb575624e720f076ab5a79d70377e83307c",
+  "header_sha256": "e3490885868ea81ba679a59daf0097f3e878a62282bb243f62967a6c04a08fca",
+  "closure_files": 42,
+  "outcome": "COMPILE_OK",
+  "result_line": "Result: 0 errors, 0 warnings, 44996 ms elapsed, cpu='X64 Regular'",
+  "compile_log": "compile.log",
+  "compile_log_sha256": "f202a51bda970ebd002d71a583667bd6baf50c6c9c224fa27d50efa8c28f673d",
+  "compile_log_bytes": 61408,
+  "metaeditor_process_exit_code": 1,
+  "stage_cleaned": true,
+  "runtime_output_overwritten": false,
+  "output": {
+    "sha256": "65f125293109eeea1cfed6854a149d3a7f0ee00eb418b73750dc09b18946f2c0",
+    "bytes": 2708900
+  },
+  "reproducibility": "MetaEditor output is not byte-reproducible; this is the one binary to use. Its closure is B56's 42 files; one differs from B56 (the entrypoint: handle-reset, brk-start-seq and the two identity lines), each changed line marked B57 or inside a marked block, the two identity lines apart (scripts/test_b57_no_drift.cjs). The full compile log is kept beside it (compile.log; scripts/candidate_compile_receipt.py).",
+  "native_qualification": "NONE: not run in the tester or on a chart yet; gate 0 (flags-off parity with B56 on the pool) and the native Banker parity against B56 come first, and nothing runs with BRK_Start_Seq on without Claude-Mac's go"
+}

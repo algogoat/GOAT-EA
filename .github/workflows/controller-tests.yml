@@ -194,8 +194,12 @@ jobs:
         run: node scripts/test_b55_no_drift.cjs
       - name: B56 no drift from B55, on B56's own tree (every changed line marked; swap-spec writes exactly its seven run.csv keys; inputs and contract are B55's; B56's build ID)
         run: node scripts/test_b56_no_drift.cjs
-      - name: B57 no drift from B56 (every changed line marked; handle-reset closes the seven globals through GoatFileCloseReset; inputs and contract are B56's; B56's build ID kept)
+      - name: B57 no drift from B56 (every changed line marked; handle-reset closes the seven globals through GoatFileCloseReset; brk-start-seq's blocks, guarded call sites and removed not-built line; inputs and contract are B56's; B56's build ID kept)
         run: node scripts/test_b57_no_drift.cjs
+      - name: B57 brk-start-seq (a breakout starts an Engine_Grid sequence; one start per signal direction per trigger bar; the prior-day latch; Reverse_Seq, Allow_Opposite_Seq, Mode_Trade; adds and exits as a non-breakout sequence; ATR handles for pip sizes; the evidence line; FastSpeed both ways; the spec's mutants)
+        run: node scripts/test_b57_brk_start_seq.cjs
+      - name: B57 switch-off parity with B56 (test_b51_parity's grid and single fixtures and B54's breakout singles, FastSpeed both ways, the same trades and indicator handles; B54's grid refusal; WriteSet golden; mutants)
+        run: node scripts/test_b57_parity.cjs
       - name: B51 flags-off parity with B50-alpha (converted OnTick region, grid and single fixtures; WriteSet golden)
         run: node scripts/test_b51_parity.cjs
       - name: B51 random-direction benchmark (splitmix64 of seed and signal-bar time; same timing, gates, sizing and exits; flags off = B50-alpha)
@@ -253,7 +257,7 @@ jobs:
         run: node scripts/test_b55_gate0.cjs
       # B55 A0's controller half (the same axis SETs and the spec's table through validate_strategy, and B54's own schema) is
       # controller/test_b55_init.py, which the unittest step below discovers.
-      - name: B55 OnInit refusals (spec 3.7; the synthetic axis SETs at each probe as axes.json names, the spec's table on committed files, the switch refused as not built in the tester and live; mutants)
+      - name: B55 OnInit refusals (spec 3.7; the synthetic axis SETs at each probe as axes.json names, the spec's table on committed files, the switch accepted in the tester once the start path exists (B57 PR A) and refused live; mutants)
         run: node scripts/test_b55_init.cjs
       - name: Deploy settingsMatch audit, CA41 exemptions
         run: node scripts/test_portfolio_child_audit.cjs

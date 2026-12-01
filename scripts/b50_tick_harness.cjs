@@ -485,7 +485,10 @@ function mockFunctions(w){
   GoatDirectionGuardBegin:()=>true,GoatDirectionGuardResult:nop,GoatDirectionGuardEnd:nop,GoatDirectionGuardMaintenance:nop,
   GoatDirectionGuardPublish:nop,GoatDirectionGuardCaptureOrder:nop,GoatDirectionGuardDeal:nop,GoatDirectionGuardStatus:()=>'',
   GoatCidGuardRefuses:()=>false,GoatCidGuardStatus:()=>'',GoatCidGuardAddFrozen:()=>false,GoatCidGuardHeartbeat:nop,
-  DashboardBusRollClosedBuckets:nop,DashboardBusSendStatus:nop,GoatGateActiveMask:()=>0,GoatGateLog:nop,
+  // B57 (brk-start-seq, spec 3.3): GoatGateActiveMask is converted, not modelled: a breakout sequence's start record reads
+  // which sequence its block made active from it (the gate log's own test), so it is no longer log-only. It reads only the
+  // four sequences' Active flags; GoatGateLog stays a no-op.
+  DashboardBusRollClosedBuckets:nop,DashboardBusSendStatus:nop,GoatGateLog:nop,
   GOATDeviceActivationOnly:()=>false,GoatStagedChildMayOpen:()=>true,DashboardExposureConflict:()=>false,
   GOATUsingControlTowerBias:()=>!!w.controlTower,
   SetTypeFillingBySymbol:nop,FillingCheckAndSet:nop,GetRetcodeID:()=>'',

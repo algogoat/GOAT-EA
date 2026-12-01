@@ -17,3 +17,6 @@ scripts/fixtures/b54-pool/** -text
 scripts/fixtures/b54-axes/** -text
 # B55 PR A0: synthetic axis SETs (UTF-16LE, CRLF) and their table, byte-exact as controller/test_b55_init.py renders them.
 scripts/fixtures/b55-axes/** -text
+# A candidate build's full MetaEditor compile log (UTF-16LE), byte-exact as compile-receipt.json's compile_log_sha256 binds it
+# (scripts/candidate_compile_receipt.py): never normalise it.
+candidate-builds/*/compile.log -text

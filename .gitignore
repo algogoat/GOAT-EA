@@ -16,6 +16,9 @@ Desktop.ini
 # Logs
 *.log
 logs/
+# ...except a candidate build's full MetaEditor compile log, kept with the build (goatai#2943 7237988754;
+# scripts/candidate_compile_receipt.py).
+!candidate-builds/*/compile.log
 
 # Local Codex workspace data and generated artifacts
 codex/

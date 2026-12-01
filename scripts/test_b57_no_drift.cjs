@@ -21,6 +21,8 @@
 // - GoatBrkSignal records the bar it read and the levels in marked lines; SignalEntryTrigger's two signal blocks each gain
 //   a guarded skip before the start chain and a guarded record after it, every one behind `BRK_Start_Seq`; the helpers and
 //   the globals sit in brk-start-seq blocks, and every helper returns at once with the switch off.
+// The B57 assembly (goatai#2943 7237988754: identity V1.49-BETA17-57, marker B57, B56's pattern) replaces B56's two identity
+// defines with B57's: the one unmarked change (the build ID names no marker), each once, B56's listed in REMOVED and gone.
 // test_b56_no_drift.cjs now proves B56's own tree (as test_b55_no_drift.cjs proves B55's), so the chain
 // B49a -> B50 -> B53 -> B54 -> B55 -> B56 -> tree is checked end to end.
 // VISIBILITY, NOT NEUTRALITY: this guard proves that every B57 change is marked, listed and reviewable. handle-reset touches
@@ -30,7 +32,8 @@
 'use strict';
 const path=require('node:path'),crypto=require('node:crypto'),fs=require('node:fs'),assert=require('node:assert/strict'),{execFileSync}=require('node:child_process');
 const ROOT=path.join(__dirname,'..'),B56_SOURCE='5a07056fce93b00656d5a45d7fe36d543660032d';
-// Each item PR adds the files it changes, so the review sees the list grow. handle-reset changes the entrypoint.
+// Each item PR adds the files it changes, so the review sees the list grow. handle-reset and brk-start-seq change the
+// entrypoint; so does the B57 assembly (its own build ID and marker).
 const CHANGED=['GOAT V1.49.mq5'];
 const ADDED=[];
 // Every B56 line a changed hunk removes, verbatim (trimmed), per file.
@@ -50,9 +53,13 @@ const REMOVED={
   '// live chart. PR A\'s commit that adds the path removes this line (as b54-init\'s not-built lines went; scripts/test_b55_init.cjs).',
   'if(BRK_Start_Seq)                                        {Alert("Initialization Failed: BRK_Start_Seq=true is not built in this build yet (it has no sequence start path)."); return INIT_FAILED;}',
   'if(Engine_Mode==Engine_Single && !(Grid_Size<0||LP_Size_<0||SL_Pips_<0||TP_Pips_<0||TSL_Size_<0||Grid_Min_<0||Grid_Max_<0)) // the grid\'s ATR gate above did not create the handles',
+  // The B57 assembly: its own build ID and marker replace B56's.
+  '#define   GOAT_BUILD_ID "V1.49-BETA17-56"','#define   GOAT_BUILD_MARKER "B56"',
  ],
 };
-// B56's identity lines stay until the B57 assembly replaces them (as test_b56_no_drift.cjs's IDENTITY_LINES for B56).
+// The B57 assembly (as test_b56_no_drift.cjs's IDENTITY_LINES for B56): B57's own build ID and marker replace B56's. They
+// are the one unmarked change (the build ID names no marker); each appears exactly once, and B56's are in REMOVED and gone.
+const IDENTITY_LINES=['#define   GOAT_BUILD_ID "V1.49-BETA17-57"','#define   GOAT_BUILD_MARKER "B57"'];
 const B56_IDENTITY_LINES=['#define   GOAT_BUILD_ID "V1.49-BETA17-56"','#define   GOAT_BUILD_MARKER "B56"'];
 const HANDLES=['FileTester_handle','FileCSV_handle','FileSET_handle'];
 const read=f=>fs.readFileSync(path.join(ROOT,f));
@@ -122,13 +129,14 @@ for(const f of CHANGED){
  assert.ok(hunks.length>0,f+' differs from B56');
  for(const {added,removed} of hunks){
   assert.ok(added.length>0,f+': a pure deletion of '+removed+' B56 line(s) is unmarked');
-  for(const n of added){const text=lines[n-1];assert.ok(/B57/.test(text)||inBlock[n-1],f+':'+n+' changed since B56 without a B57 marker: '+text.trim());}
+  for(const n of added){const text=lines[n-1];assert.ok(/B57/.test(text)||inBlock[n-1]||(f==='GOAT V1.49.mq5'&&IDENTITY_LINES.includes(text)),f+':'+n+' changed since B56 without a B57 marker: '+text.trim());}
  }
  assert.deepEqual([...removedLines].sort(),[...(REMOVED[f]||[])].sort(),f+': the B56 lines removed are exactly REMOVED');
 }
 for(const f of Object.keys(REMOVED)) assert.ok(CHANGED.includes(f),'REMOVED names only CHANGED files: '+f);
 {const main=bom(read('GOAT V1.49.mq5').toString('utf8')).split('\r\n');
- for(const l of B56_IDENTITY_LINES) assert.equal(main.filter(x=>x===l).length,1,'B56\'s identity line, once, until the B57 assembly: '+l);}
+ for(const l of IDENTITY_LINES) assert.equal(main.filter(x=>x===l).length,1,'B57\'s identity line, once: '+l);
+ for(const l of B56_IDENTITY_LINES) assert.equal(main.filter(x=>x===l).length,0,'B56\'s identity line is gone: '+l);}
 checks++;
 
 // 5. handle-reset: the helper, inside its block, closes only a valid handle and always resets it; every close of the three
@@ -180,8 +188,9 @@ checks++;
  for(const [i,c] of outside) assert.ok(/^\s*(g_GoatBrkSig(Bar|Close|Level\[OP_(BUY|SELL)\])=[^;=]+;\s*)+$/.test(c.replace(/=g_GoatBrkSigLevel\[OP_SELL\]=/,'=')),'GOAT V1.49.mq5:'+(i+1)+' only writes them: '+c.trim());
  checks++;}
 
-// 7. The input contract is B56's: no input added or changed, and the pins match the header and entrypoint. handle-reset moves
-// the entrypoint's hash, so main_sha256 is re-pinned; every other field of dependencies.json is B56's.
+// 7. The input contract is B56's: no input added or changed, and the pins match the header and entrypoint. handle-reset,
+// brk-start-seq and the assembly's identity lines move the entrypoint's hash, so main_sha256 is re-pinned; every other field
+// of dependencies.json is B56's.
 const deps=JSON.parse(bom(read('controller/contracts/v149/dependencies.json').toString('utf8')));
 assert.equal(deps.header_sha256,sha(read('GOAT_Inputs_Definitions.mqh')),'dependencies.json pins this header');
 assert.equal(deps.main_sha256,sha(read('GOAT V1.49.mq5')),'dependencies.json pins this entrypoint');
@@ -191,4 +200,4 @@ assert.deepEqual(JSON.parse(bom(read('controller/contracts/v149/inputs.json').to
  JSON.parse(bom(git(['show',B56_SOURCE+':controller/contracts/v149/inputs.json']).toString('utf8'))),'inputs.json is B56\'s');
 checks++;
 
-console.log('b57_no_drift: '+checks+' checks passed (B56 '+B56_SOURCE.slice(0,8)+', changed: '+CHANGED.join(', ')+(ADDED.length?'; added: '+ADDED.join(', '):'')+'; handle-reset: 7 closes; brk-start-seq: 3 blocks, 4 guarded call sites)');
+console.log('b57_no_drift: '+checks+' checks passed (B56 '+B56_SOURCE.slice(0,8)+', changed: '+CHANGED.join(', ')+(ADDED.length?'; added: '+ADDED.join(', '):'')+'; handle-reset: 7 closes; brk-start-seq: 3 blocks, 4 guarded call sites; identity V1.49-BETA17-57 B57)');

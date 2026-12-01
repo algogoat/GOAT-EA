@@ -47,7 +47,7 @@ concurrency:
 #           test_profile_writer_goldens, test_child_magic_unique, test_ai_wire_retry, test_child_snapshot_stream,
 #           test_ai_gate_log, test_blind_export, test_trace_marks_downsample, test_license_init_retry,
 #           test_panel_headless, test_alert_guard, test_cid_guard, test_dash_ack_once, test_dash_policy_touch
-#     python: test_goat_deployment_liveness
+#     python: test_goat_deployment_liveness, test_candidate_compile_receipt
 #
 # b49b lag mutations (N/4)    test_b49b_lag_mutations, every 4th mutant from the Nth (GOAT-EA#290: the whole suite took
 #                             the controller job past its cap).
@@ -114,7 +114,8 @@ jobs:
           # B56: test_b56_no_drift reads B55's source, identity and contracts (41396df) from history; test_b55_no_drift now
           # proves B55's own commit.
           # B57: test_b57_no_drift reads B56's source, identity and contracts (5a07056) from history; test_b56_no_drift now
-          # proves B56's own commit.
+          # proves B56's own commit. test_candidate_compile_receipt reads B47's compiled commit (ccb0a071) and every later
+          # candidate's (its compile-receipt.json source_head) from history.
           fetch-depth: 0
 
       - name: Set up Windows x64 Python
@@ -309,6 +310,11 @@ jobs:
         run: python scripts/test_lint_ea_mailbox_share.py
       - name: EA-MAILBOX-SHARE-01 mailbox reads are FILE_SHARE_READ (B44 item 11, goatai#2350 6127147178)
         run: python scripts/lint_ea_mailbox_share.py
+      - name: Candidate compile receipts name the compiled commit and keep the full compile log (B57, goatai#2943 7237988754)
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+        run: python scripts/test_candidate_compile_receipt.py
 
       - name: Verify Studio derived Report handoff safety
         run: node scripts/test_studio_derived_report.cjs

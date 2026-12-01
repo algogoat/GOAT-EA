@@ -118,7 +118,9 @@ def complete_appended_inputs(values, schema):
     return completed
 
 
-def validate_strategy(values, schema):
+def validate_strategy(values, schema, *, ea_init=True):
+    # B57 (C4, goatai#2943 7298324950): ``ea_init=False`` skips only the EA init mirror (check_ea_init), for a hold-up test
+    # that expects the EA to refuse at init (studio_holdup.expected_init_refusal asks the mirror itself, and requires a refusal).
     definitions = schema['inputs']  # Trusted adapter supplies schema, not command JSON.
     # The checks see an omitted appended input at its default; the caller's own values are returned unchanged, so a
     # stored job, its registry SET and every SET hash stay as they were (Claude-Mac GOAT-EA#265 P1).
@@ -177,7 +179,8 @@ def validate_strategy(values, schema):
     check_pretrade_caps(values, schema)  # PRETRADE_CAP_OUT_OF_RANGE: the B49b (F6) caps only ever tighten B49a
     check_enum_ladders(values, schema)   # ENUM_LADDER_NOT_NATIVE: a ladder the EA refuses at OnTesterInit
     from studio_ea_init_rules import check_ea_init   # imports numeric from here; bound at call time
-    check_ea_init(values, schema)                    # EA_INIT_REFUSED: the EA's own OnInit refusals, every reachable value
+    if ea_init:
+        check_ea_init(values, schema)                # EA_INIT_REFUSED: the EA's own OnInit refusals, every reachable value
     return dict(values=dict(original), axes=axes, source_sha256=schema['source_sha256'],
                 dependency_validation='pending', execution_ready=False)
 

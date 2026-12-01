@@ -23,6 +23,17 @@ result from MT5's own single-test report (studio_tester_report), never from EA o
   after -> catch-up L3 clean, before -> back-oos L2 clean, overlaps -> in-sample L0 contaminated,
   unknown -> back-oos L2 with contamination ``unknown`` (the phase-2 scorer treats unknown exactly like
   contaminated). Below 90 % MT5 history quality the result is kept with ``evidence: null`` and a reason.
+* **An expected init refusal** (B57, C4: Claude-Mac goatai#2943 7298324950; spec docs/b55/BREAKOUT_SEQUENCE_SPEC.md 6.4
+  check 1). A test with ``expect_init_refusal: true`` (a JSON boolean; anything else is refused) proves that the EA
+  refuses the SET at OnInit natively. Prepare runs every check but the EA init mirror, then asks the mirror itself, which
+  must refuse the SET with a rule GOAT can name and whose alert is a fixed text (else the plan is refused: a refusal the
+  mirror does not name, such as a live-chart one, cannot be proven in the tester). After MT5 closes, the test is
+  ``completed`` with a ``verified_init_refusal`` result only when the attempt's MT5 agent logs, read from the attempt's
+  own launch start on (never a line before it, never a line another test already keeps: Codex P2 on GOAT-EA#367), hold
+  that rule's alert, no other init refusal and no trade line, and MT5 wrote no report or one with no trade. Its evidence (the matched lines,
+  any report's sha256) is kept create-only as ``<alias>.init-refusal.json``. Anything else fails closed: a test expected
+  to refuse that runs is ``failed``, one with no proof and no report is ``missing_output`` (with the fast-fail rules).
+  An ordinary test is unchanged: a SET the mirror refuses is refused at prepare, and a run without a result fails.
 
 ``native_launch_qualified: false`` until the owner-lane T3 proof.
 """
@@ -53,7 +64,11 @@ MODE = 'HoldupTest'
 RESULT_SCHEMA = 'goat-holdup-result-v1'
 PLAN_KEYS = frozenset(('schema_version', 'job_timeout_seconds', 'tests'))
 TEST_KEYS = frozenset(('set_path', 'set_sha256', 'window', 'tester'))
-TEST_OPTIONAL = frozenset(('symbol', 'period', 'strategy_ref'))
+TEST_OPTIONAL = frozenset(('symbol', 'period', 'strategy_ref', 'expect_init_refusal'))   # B57 (C4): expect_init_refusal
+EXPECT_KEY = 'expect_init_refusal'                 # B57 (C4): the plan's boolean, and the member's expected rule
+EXPECT_CODE = 'HOLDUP_EXPECT_INIT_REFUSAL'
+REFUSAL_STATUS = 'verified_init_refusal'
+REFUSAL_SCHEMA = 'goat-holdup-init-refusal-v1'
 TESTER_KEYS = frozenset(('Model', 'ExecutionMode', 'Deposit', 'Currency', 'Leverage'))
 MAX_TESTS = 50
 MAX_PUBLIC = 100
@@ -91,6 +106,36 @@ def relation_of(window_start, window_end, exposure):
     if window_start >= exposure['end']:
         return 'after_selection'
     return 'overlaps_selection'
+
+
+def expected_init_refusal(values, schema, label):
+    """B57 (C4): the refusal a test with expect_init_refusal=true expects, from the controller's own init mirror
+    (EA_INIT_RULES over every reachable value, as validate_strategy runs it): rule, EA lines and alert. Refuses the plan
+    when the mirror accepts the SET, names no rule, or names one whose alert is not one fixed text (fail closed)."""
+    from studio_ea_init_rules import EA_INIT_CODE, EA_INIT_RULES, check_ea_init
+    from studio_strategy_settings import complete_appended_inputs
+    try:
+        check_ea_init(complete_appended_inputs(values, schema), schema)
+    except ValueError as refusal:
+        text = str(refusal)
+        found = re.match(re.escape(EA_INIT_CODE) + r': .*? Rule (\w+) \(', text)
+        rule = next((r for r in EA_INIT_RULES if found and r['id'] == found[1]), None)
+        if rule is None:
+            raise ValueError(EXPECT_CODE + ': ' + label + ': the init mirror refuses this SET, but not with a rule GOAT can name ('
+                             + text[:300] + '); nothing is expected of an unnamed refusal') from None
+        if '<date>' in rule['alert'] or ' / ' in rule['alert']:
+            raise ValueError(EXPECT_CODE + ': ' + label + ': the expected rule ' + rule['id'] + "'s alert is not one fixed text, so its "
+                             'refusal cannot be matched in MT5\'s logs; hold-up v1 proves fixed-alert rules only') from None
+        return dict(rule=rule['id'], lines=list(rule['lines']), alert=rule['alert'], mirror=text[:1000])
+    raise ValueError(EXPECT_CODE + ': ' + label + ': expect_init_refusal is true, but the controller\'s init mirror (EA_INIT_RULES) '
+                     'accepts this SET at every reachable value, so no refusal can be expected of it. A hold-up proves only a '
+                     'refusal the mirror names; a live-chart or chart-timeframe refusal (NOT_PORTED) cannot run in the tester.')
+
+
+def _line_key(line):
+    """One agent-log line's identity (Codex P2 on GOAT-EA#367): its agent, log day, timestamp, source and message, the
+    fields every kept init-refusal record carries. Two identical lines in one log are one identity (never proof twice)."""
+    return '\t'.join((line['agent'], line['day'], line['time'], line['source'], line['message']))
 
 
 def evidence_hint(relation, *, quality, model, held_out_lock_id=None):
@@ -238,7 +283,12 @@ class HoldupRunner(SeedRunner):
         for index, test in enumerate(tests):
             label = 'Test %d' % (index + 1)
             if not isinstance(test, dict) or not TEST_KEYS <= set(test) or set(test) - TEST_KEYS - TEST_OPTIONAL:
-                raise ValueError(label + ' requires set_path, set_sha256, window and tester (optional: symbol, period, strategy_ref)')
+                raise ValueError(label + ' requires set_path, set_sha256, window and tester (optional: symbol, period, strategy_ref, '
+                                 'expect_init_refusal)')
+            # B57 (C4): a JSON boolean only (a string, number or null is malformed); false is an ordinary test.
+            expect = test.get(EXPECT_KEY, False)
+            if type(expect) is not bool:
+                raise ValueError(EXPECT_CODE + ': ' + label + ': expect_init_refusal must be true or false, not ' + repr(expect)[:60])
             strategy_ref = validate_ref(test.get('strategy_ref'), label)
             if not isinstance(test['set_path'], str) or not Path(test['set_path']).is_absolute():
                 raise ValueError(label + ': set_path must be an absolute .set path')
@@ -254,7 +304,9 @@ class HoldupRunner(SeedRunner):
                 raise Refusal(label + ': ' + str(source) + ' is an export of batch ' + excluded['batch_id'] + ', closed with exclude ('
                               + str(excluded['reason']) + '); an excluded export is never re-tested. Nothing was prepared.',
                               'HOLDUP_SOURCE_EXCLUDED', batch_id=excluded['batch_id'], set_sha256=actual)
-            valid = validate_raw(raw, self.c.schema, self.c.policy)       # RISK_NOT_CHOSEN, risk per sequence, schema
+            # RISK_NOT_CHOSEN, risk per sequence, schema; B57 (C4): an expected refusal skips only the init mirror here, which
+            # expected_init_refusal then asks itself and which must refuse.
+            valid = validate_raw(raw, self.c.schema, self.c.policy, ea_init=not expect)
             if valid['active_axes']:
                 raise ValueError(label + ': a hold-up test runs one frozen SET, but this SET still searches ' + ', '.join(
                     sorted(valid['active_axes'])) + '. Freeze one candidate first (seed-promote fixed.set or an export).')
@@ -264,6 +316,7 @@ class HoldupRunner(SeedRunner):
             if is_starter(values):
                 raise ValueError(label + ': a GOAT starter SET is a blank, not a strategy; build the idea with build-set first')
             self._bias_off(values, label)
+            expected = expected_init_refusal(values, self.c.schema, label) if expect else None   # B57 (C4)
             symbol, period, named_by = self._named(source, raw, label, test)
             window = test['window']
             if not isinstance(window, dict) or not {'start', 'end'} <= set(window) or set(window) - {'start', 'end', 'split'}:
@@ -338,6 +391,8 @@ class HoldupRunner(SeedRunner):
                                         windows=(exposure or {}).get('windows')))
             if strategy_ref is not None:
                 member['strategy_ref'] = strategy_ref
+            if expected is not None:
+                member[EXPECT_KEY] = expected   # B57 (C4): the rule, its EA lines and its alert; only these members carry the key
             members.append(member)
             payloads.extend([(set_path, frozen), (config_path, config)])
         # Held-out lock (GOAT-EA#145): no member of a locked strategy may read its window (again before each launch).
@@ -354,9 +409,12 @@ class HoldupRunner(SeedRunner):
     @staticmethod
     def _preview(member):
         tester = member['tester']
-        return dict(alias=member['alias'], symbol=tester['Symbol'], period=tester['Period'], model=tester['Model'],
-                    window=member['window'], relation=member['relation']['relation'], relation_basis=member['relation']['basis'],
-                    source_path=member['source_path'], source_sha256=member['source_sha256'], named_by=member['named_by'])
+        preview = dict(alias=member['alias'], symbol=tester['Symbol'], period=tester['Period'], model=tester['Model'],
+                       window=member['window'], relation=member['relation']['relation'], relation_basis=member['relation']['basis'],
+                       source_path=member['source_path'], source_sha256=member['source_sha256'], named_by=member['named_by'])
+        if member.get(EXPECT_KEY):   # B57 (C4)
+            preview[EXPECT_KEY] = dict(rule=member[EXPECT_KEY]['rule'], alert=member[EXPECT_KEY]['alert'])
+        return preview
 
     def prepare(self, batch_id, plan):
         root = self.path(batch_id)
@@ -426,6 +484,12 @@ class HoldupRunner(SeedRunner):
         for item in state['members']:
             if item.get('result'):
                 result = read_seed_json(item['result']['path'], MAX_RESULT_BYTES)
+                if result.get('status') == REFUSAL_STATUS:
+                    # B57 (C4): no deal list; the evidence file is checked by SeedRunner._read (xml_path), a kept report here.
+                    kept = (result.get('init_refusal') or {}).get('report') or {}
+                    if kept.get('copy_path') and (Path(kept['copy_path']).parent != root or digest(kept['copy_path']) != kept['sha256']):
+                        raise ValueError('Retained hold-up init-refusal report changed: ' + item['alias'])
+                    continue
                 deals = Path(result['deals_path'])
                 if deals.parent != root or not deals.is_file() or digest(deals) != result['deals_sha256']:
                     raise ValueError('Retained hold-up deal list changed: ' + item['alias'])
@@ -451,6 +515,23 @@ class HoldupRunner(SeedRunner):
         root = self.path(manifest['batch_id'])
         report = tester_report.read_report(path)
         tester = spec['tester']
+        expected = spec.get(EXPECT_KEY)
+        if expected:
+            # B57 (C4): reached only when _settle_expected_refusal found no proof. A test expected to refuse at init never
+            # yields a trading result: an empty report stays a fast-fail (one re-run), any other report is a failure.
+            if fast_fail.names_nothing(report):
+                raise fast_fail.EmptyReport(EXPECT_CODE + ': expected the EA to refuse at init (rule ' + expected['rule'] + '); MT5 wrote '
+                                            'an empty report (no expert, no symbol) and the agent logs of the attempt hold no such '
+                                            'refusal, so nothing is inferred')
+            try:
+                trades = tester_report.metrics(report)['trades']
+            except (ValueError, KeyError, TypeError):
+                trades = 'an unreadable number of'
+            raise ValueError(EXPECT_CODE + ': expected the EA to refuse at init (rule %s, "%s"), but MT5 ran the test: its report '
+                             'names %s on %s %s with %s trades, and the agent logs of the attempt do not show the refusal. A test '
+                             'expected to refuse that runs is a failure.' % (expected['rule'], expected['alert'],
+                                                                             report['settings'].get('expert'), report['settings'].get('symbol'),
+                                                                             report['settings'].get('period'), trades))
         try:
             checks = tester_report.check(report, values=spec['values'], schema=self.c.schema,
                                          expert=Path(self.c.install['ea_relative_path'].replace('\\', '/')).stem,
@@ -504,6 +585,136 @@ class HoldupRunner(SeedRunner):
                     writes=dict(export=False, promotion=False, library=False, ledger=False, catalog=False),
                     native_launch_qualified=False, scope=SCOPE, summary=summary)
 
+    def _kept_refusal_lines(self):
+        """Every agent-log line any hold-up test already keeps as init-refusal evidence (``<alias>.init-refusal.json`` in
+        every hold-up folder), by identity, with the record that keeps it. A record that cannot be read raises (the caller
+        then proves nothing: reuse cannot be ruled out)."""
+        kept = {}
+        for record in sorted(self.base.glob('*/*.init-refusal.json')):
+            value = read_json_bounded(record)
+            if not isinstance(value, dict) or not isinstance(value.get('matched'), list):
+                raise ValueError('not an init-refusal record: ' + str(record))
+            for line in value['matched']:
+                kept[_line_key(line)] = str(record)
+        return kept
+
+    def _settle_expected_refusal(self, root, manifest, spec, item, paths):
+        """B57 (C4, spec 6.4 check 1): settle an ended test that expects an init refusal from its own proof only:
+        (1) the attempt's MT5 agent logs are readable (studio_fast_fail.window_lines, which fails closed), and so is every
+        kept init-refusal record; only the lines timestamped at or after this attempt's launch start are judged (Codex P2
+        on GOAT-EA#367); (2) one of them ends with the expected rule's alert and is not a line another test already keeps
+        as evidence; (3) none shows another init refusal (another rule's alert, or "Initialization Failed"/"Initialization
+        Stopped" with other text); (4) none is a trade (source Trade); (5) MT5 wrote no report, or one report, written
+        after the start, that names nothing or shows no trade. Then the evidence (and any report) is
+        kept create-only and the test is completed with a verified_init_refusal result. Otherwise nothing is written, the
+        reason is kept in ``init_refusal``, and the member ends as any member without a result (failed or missing_output)."""
+        from studio_ea_init_rules import EA_INIT_RULES
+        expected = spec[EXPECT_KEY]
+        started, finished = item.get('started_unix'), self.clock()
+
+        def unproven(reason):
+            item['init_refusal'] = dict(proven=False, rule=expected['rule'], reason=reason)
+            if not paths:   # with a report, _collect states the failure itself
+                item['error'] = (EXPECT_CODE + ': expected the EA to refuse at init (rule ' + expected['rule'] + '), but ' + reason
+                                 + '. Nothing is inferred: the test has no result.')
+            return False
+
+        if type(started) not in (int, float):
+            return unproven('the attempt has no start time')
+        try:
+            lines = fast_fail.window_lines(self.c.install, started, finished, agents_root=getattr(self, 'agents_root', None))
+        except (OSError, ValueError) as exc:
+            return unproven('the MT5 agent logs of the attempt could not be read (' + str(exc)[:200] + ')')
+        # Codex P2 on GOAT-EA#367: the window is padded 5 s before the launch, so it can hold the previous test's alert. Proof
+        # is per attempt, both legs: (1) only a line whose own timestamp is at or after THIS attempt's launch start
+        # (started_unix, recorded before the launch) is this attempt's (window_lines never returns a line whose timestamp
+        # cannot be parsed); (2) no alert line already kept as any hold-up test's evidence (<alias>.init-refusal.json) is
+        # proof again. The pre-launch lines are never judged at all: not proof, not a disqualifier.
+        try:
+            kept_by = self._kept_refusal_lines()
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            return unproven('a kept init-refusal record could not be read, so the reuse of its alert cannot be ruled out ('
+                            + str(exc)[:200] + ')')
+        own = [line for line in lines if type(line.get('unix')) in (int, float) and line['unix'] >= started]
+        alert = expected['alert']
+        others = {r['alert'] for r in EA_INIT_RULES if r['alert'] != alert}
+        alerting = [line for line in own if line['message'].endswith(alert)]
+        reused = [line for line in alerting if _line_key(line) in kept_by]
+        matched = [line for line in alerting if _line_key(line) not in kept_by]
+        other = [line for line in own if not line['message'].endswith(alert)
+                 and (any(line['message'].endswith(a) for a in others) or 'Initialization Failed' in line['message']
+                      or 'Initialization Stopped' in line['message'])]
+        traded = [line for line in own if line['source'] == 'Trade']
+        if not matched:
+            return unproven('the agent logs since its launch (%d of %d line(s) in the padded window) hold no line ending with its '
+                            'alert "%s" that is not already another test\'s kept evidence (%d earlier line(s) and %d reused '
+                            'line(s) are never proof)' % (len(own), len(lines), alert, len(lines) - len(own), len(reused)))
+        if other:
+            return unproven('the agent logs of the attempt show another init refusal: ' + other[0]['message'][:200])
+        if traded:
+            return unproven('the agent logs of the attempt show a trade: ' + traded[0]['message'][:200])
+        if len(paths) > 1:
+            return unproven('more than one report names this test')
+        kept = None
+        if paths:
+            path = Path(paths[0])
+            try:
+                if path.stat().st_mtime < started - 2:
+                    return unproven('its report predates the attempt')
+                report = tester_report.read_report(path)
+                trades = 0 if fast_fail.names_nothing(report) else tester_report.metrics(report)['trades']
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                return unproven('its report could not be read (' + str(exc)[:200] + ')')
+            if trades:
+                return unproven('its report shows %s trade(s)' % trades)
+            copy = root / (spec['alias'] + '.report.htm')
+            try:
+                self._retain(path.read_bytes(), copy)
+            except (OSError, ValueError) as exc:
+                return unproven('its report could not be kept (' + str(exc)[:200] + ')')
+            kept = dict(mt5_report_path=str(path), copy_path=str(copy), sha256=digest(copy), names_nothing=fast_fail.names_nothing(report))
+        evidence = dict(schema=REFUSAL_SCHEMA, holdup_id=manifest['batch_id'], alias=spec['alias'], member_id=spec['member_id'],
+                        expected=expected, matched=matched, matched_count=len(matched), lines_in_window=len(lines),
+                        lines_since_launch=len(own),
+                        window=dict(started_unix=started, finished_unix=finished, pad_seconds=fast_fail.WINDOW_PAD_SECONDS,
+                                    clock='local', proof_from='started_unix'),
+                        report=kept, installed_ea_sha256=self.c.install['ea_sha256'])
+        target = root / (spec['alias'] + '.init-refusal.json')
+        try:
+            self._retain((json.dumps(evidence, sort_keys=True, separators=(',', ':')) + '\n').encode('utf-8'), target)
+        except (OSError, ValueError) as exc:
+            return unproven('its evidence could not be kept (' + str(exc)[:200] + ')')
+        tester = spec['tester']
+        plain = ('%s %s %s to %s: the EA refused at init as expected, rule %s ("%s"); %d agent-log line(s) show it, nothing traded, '
+                 'and %s. Build verification (spec 6.4 check 1), never trading evidence.'
+                 % (tester['Symbol'], tester['Period'], spec['window']['start'], spec['window']['end'], expected['rule'], alert,
+                    len(matched), 'MT5 wrote no report' if kept is None else "MT5's report shows no trade"))
+        result = dict(schema=RESULT_SCHEMA, schema_version=1, status=REFUSAL_STATUS, holdup_id=manifest['batch_id'],
+                      alias=spec['alias'], member_id=spec['member_id'], path=str(target), sha256=digest(target),
+                      mt5_report_path=None if kept is None else kept['mt5_report_path'], deals_path=None, deals_sha256=None,
+                      expected_init_refusal=expected, init_refusal=evidence,
+                      identity=dict(set_path=spec['source_path'], set_sha256=spec['source_sha256'], variant_id=spec['variant_id'],
+                                    frozen_set_sha256=spec['set_sha256'], config_sha256=spec['config_sha256'],
+                                    installed_ea_sha256=self.c.install['ea_sha256'], installed_build_id=self._installed_build_id(),
+                                    server=spec['account']['server']),
+                      conditions=dict(symbol=tester['Symbol'], period=tester['Period'], model=tester['Model'],
+                                      window=dict(start=spec['window']['start'], end=spec['window']['end'])),
+                      metrics=None, per_week=None, daily=None, segments=None, checks=None, relation=spec['relation'],
+                      evidence=None, evidence_reason='An expected init refusal is build verification, never trading evidence.',
+                      strategy_ref=spec.get('strategy_ref'),
+                      writes=dict(export=False, promotion=False, library=False, ledger=False, catalog=False),
+                      native_launch_qualified=False, scope=SCOPE,
+                      summary=dict(net=None, trades=0, init_refusal=expected['rule'], evidence_offered=False,
+                                   relation=spec['relation']['relation'], model=tester['Model'], plain=plain))
+        write_json(root / (spec['alias'] + '.result.json'), result)
+        item['result'] = dict(path=str(root / (spec['alias'] + '.result.json')), sha256=digest(root / (spec['alias'] + '.result.json')),
+                              summary=result['summary'], xml_path=str(target), xml_sha256=result['sha256'])
+        item['init_refusal'] = dict(proven=True, rule=expected['rule'], evidence_path=str(target))
+        for key in ('error', 'empty_report', 'observed_xml'):
+            item.pop(key, None)
+        item['status'] = 'completed'
+        return True
+
     # ---- reports --------------------------------------------------------------------------------------
     def report(self, batch_id):
         self.status(batch_id)
@@ -518,7 +729,9 @@ class HoldupRunner(SeedRunner):
                              segments=result['segments'] if result else None, per_week=result['per_week'] if result else None,
                              evidence=result['evidence'] if result else None, evidence_reason=result['evidence_reason'] if result else None,
                              result_path=item['result']['path'] if result else None, report_path=result['path'] if result else None,
-                             deals_path=result['deals_path'] if result else None, error=item.get('error')))
+                             deals_path=result['deals_path'] if result else None, error=item.get('error'),
+                             **({EXPECT_KEY: dict(rule=spec[EXPECT_KEY]['rule'], proven=(item.get('init_refusal') or {}).get('proven'))}
+                                if spec.get(EXPECT_KEY) else {})))   # B57 (C4)
         value = dict(schema_version=1, batch_id=batch_id, mode=MODE, status=state['status'], members=rows,
                      stopped_reason=state.get('stopped_reason'), failed_members=state.get('failed_members'),
                      native_launch_qualified=False, scope=SCOPE)

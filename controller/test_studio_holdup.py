@@ -42,6 +42,7 @@ class HoldupTests(unittest.TestCase):
         self.now = 1_000_000.0
         self.process_state = dict(pid=10, executable='terminal64.exe', created_utc='monitor')
         self.starts, self.closes, self.auto, self.quality, self.drift = [], [], False, None, {}
+        self.native_run = None   # B57 (C4): what the "MT5 run" does instead of writing the recorded report (an init refusal)
         data = self.root / 'terminal'
         binary = data / 'MQL5/Experts/GOAT-EA/GOAT V1.47.ex5'; binary.parent.mkdir(parents=True); binary.write_bytes(b'ex5')
         self.c = SimpleNamespace(root=self.root / 'controller', local=self.root / 'local')
@@ -87,7 +88,7 @@ class HoldupTests(unittest.TestCase):
     def sleep(self, seconds):
         self.now += seconds
         if self.auto and self.starts and self.process_state:
-            self.mt5_writes_report(len(self.starts) - 1)
+            (self.native_run or self.mt5_writes_report)(len(self.starts) - 1)
             self.process_state = None
 
     def mt5_writes_report(self, index):
@@ -313,6 +314,265 @@ class HoldupTests(unittest.TestCase):
         state = self.runner.status('h1')
         self.assertEqual(state['members'][0]['status'], 'missing_output')
         self.assertIn("without writing this test's Strategy Tester report", state['members'][0]['error'])
+
+    # ---- B57 (C4, goatai#2943 7298324950): a test that expects the EA to refuse at init ---------------------------
+    # SESSION_FORMAT is a refusal the controller's init mirror names and the EA makes at OnInit with a fixed alert. The
+    # "native run" writes MT5's agent log (UTF-16LE, tab-separated, as studio_fast_fail reads it) and no report.
+    REFUSING = dict(Active_Time_EU='10:00 to 19:00')
+    ALERT = 'Session format must be HH:MM-HH:MM'
+    EA_LINE = 'GOAT V1.47 (SP500,M1)'
+
+    def refusing_set(self, name='refuses.set', **values):
+        return self.write_set(name, values=dict(self.values, **self.REFUSING, **values))
+
+    def expect_spec(self, path=None, **change):
+        return self.spec_for(path or self.refusing_set(), **dict(dict(symbol='SP500', period='M1', expect_init_refusal=True), **change))
+
+    def agent_log(self, *lines, at=None, stamp=None):
+        """MT5 appends (source, message) lines to its agent log at the runner clock's local time (or ``at``), stamped to the
+        millisecond (or with ``stamp`` verbatim). Returns the lines as a kept init-refusal record names them."""
+        when = datetime.fromtimestamp(self.now if at is None else at)
+        time = stamp or '%s.%03d' % (when.strftime('%H:%M:%S'), when.microsecond // 1000)
+        path = self.root / 'agents' / 'Agent-127.0.0.1-3000' / 'logs' / (when.strftime('%Y%m%d') + '.log')
+        path.parent.mkdir(parents=True, exist_ok=True)
+        old = path.read_bytes()[2:].decode('utf-16-le') if path.exists() else ''
+        text = old + ''.join('CS\t0\t%s\t%s\t%s\r\n' % (time, source, message) for source, message in lines)
+        path.write_bytes(b'\xff\xfe' + text.encode('utf-16-le'))
+        return [dict(agent='Agent-127.0.0.1-3000', day=when.strftime('%Y%m%d'), time=time, level='0', source=source, message=message)
+                for source, message in lines]
+
+    def refuses(self, *extra, alert=None, at=None, stamp=None):
+        """A native run whose OnInit refuses: the EA's alert and the tester's stop line, written during the run (half a
+        second before MT5 closes, unless ``at``), then MT5 closes."""
+        return lambda index: self.agent_log((self.EA_LINE, '2026.01.19 00:00:00   Alert: ' + (alert or self.ALERT)),
+                                            ('Tester', 'tester stopped because OnInit returns non-zero code 32767'), *extra,
+                                            at=self.now - 0.5 if at is None else at, stamp=stamp)
+
+    def test_b57_an_expected_refusal_that_refuses_passes(self):
+        self.runner.agents_root = self.root / 'agents'
+        preview = self.runner.validate(self.plan(self.expect_spec()))['tests'][0]
+        self.assertEqual(preview['expect_init_refusal'], dict(rule='SESSION_FORMAT', alert=self.ALERT))
+        self.native_run = self.refuses()
+        state = self.run_plan(self.plan(self.expect_spec()))
+        item = state['members'][0]
+        self.assertEqual((state['status'], item['status'], len(self.starts)), ('completed', 'completed', 1))
+        self.assertNotIn('fast_fail', item)
+        result = read_json(item['result']['path'])
+        self.assertEqual((result['schema'], result['status'], result['expected_init_refusal']['rule']),
+                         ('goat-holdup-result-v1', 'verified_init_refusal', 'SESSION_FORMAT'))
+        self.assertEqual((result['evidence'], result['metrics'], result['deals_path'], result['summary']['evidence_offered']), (None, None, None, False))
+        evidence = read_json(result['path'])
+        self.assertEqual((evidence['schema'], evidence['matched_count'], evidence['report']), ('goat-holdup-init-refusal-v1', 1, None))
+        self.assertTrue(evidence['matched'][0]['message'].endswith(self.ALERT))
+        self.assertIn('the EA refused at init as expected, rule SESSION_FORMAT', result['summary']['plain'])
+        row = self.runner.report('h1')['members'][0]
+        self.assertEqual((row['status'], row['expect_init_refusal']), ('completed', dict(rule='SESSION_FORMAT', proven=True)))
+        self.assertEqual(self.runner.resume('h1', 5)['status'], 'completed'); self.assertEqual(len(self.starts), 1)
+        # The kept evidence is checked on every read, as any completed member's.
+        Path(result['path']).write_bytes(b'{}')
+        with self.assertRaisesRegex(ValueError, 'Retained completed seed evidence changed'):
+            self.runner.status('h1')
+
+    def test_b57_an_expected_refusal_with_an_empty_report_passes_and_keeps_it(self):
+        from test_studio_fast_fail import EMPTY_REPORT
+        import gzip
+        self.runner.agents_root = self.root / 'agents'
+
+        def refuses_with_empty_report(index):
+            self.refuses()(index)
+            member = read_json(self.runner.path('h1') / 'manifest.json')['members'][index]
+            path = Path(self.c.install['terminal_data_root']) / 'MQL5/Files/GOATStudio/HoldupReports' / (member['alias'] + '.htm')
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(gzip.decompress(EMPTY_REPORT.read_bytes()))
+        self.native_run = refuses_with_empty_report
+        state = self.run_plan(self.plan(self.expect_spec()))
+        item = state['members'][0]
+        self.assertEqual(item['status'], 'completed')
+        kept = read_json(read_json(item['result']['path'])['path'])['report']
+        self.assertTrue(kept['names_nothing'])
+        self.assertEqual(hashlib.sha256(Path(kept['copy_path']).read_bytes()).hexdigest(), kept['sha256'])
+        Path(kept['copy_path']).write_bytes(b'changed')
+        with self.assertRaisesRegex(ValueError, 'Retained hold-up init-refusal report changed'):
+            self.runner.status('h1')
+
+    @patch.object(studio_fast_fail, 'FAST_FAIL_SECONDS', 0)
+    def test_b57_an_expected_refusal_that_runs_fails(self):
+        self.runner.agents_root = self.root / 'agents'; self.runner.agents_root.mkdir()
+        state = self.run_plan(self.plan(self.expect_spec()))        # MT5 writes its recorded report: the test ran
+        item = state['members'][0]
+        self.assertEqual((item['status'], item['result']), ('failed', None))
+        self.assertIn('HOLDUP_EXPECT_INIT_REFUSAL: expected the EA to refuse at init (rule SESSION_FORMAT', item['error'])
+        self.assertIn('but MT5 ran the test: its report names', item['error'])
+        self.assertEqual(item['init_refusal']['proven'], False)
+        self.assertEqual(self.runner.report('h1')['members'][0]['expect_init_refusal'], dict(rule='SESSION_FORMAT', proven=False))
+
+    def unproven(self, native, status, reason, *, agents=True):
+        """An expected refusal whose native run gives no proof of its own: no result, the reason named (fail closed)."""
+        self.runner.agents_root = self.root / 'agents'
+        if agents:
+            self.runner.agents_root.mkdir(exist_ok=True)
+        self.native_run = native
+        item = self.run_plan(self.plan(self.expect_spec()))['members'][0]
+        self.assertEqual((item['status'], item['result']), (status, None), item.get('error'))
+        self.assertIn('HOLDUP_EXPECT_INIT_REFUSAL: expected the EA to refuse at init (rule SESSION_FORMAT', item['error'])
+        self.assertIn(reason, item['error'])
+        self.assertFalse(item['init_refusal']['proven'])
+
+    @patch.object(studio_fast_fail, 'FAST_FAIL_SECONDS', 0)
+    def test_b57_an_expected_refusal_whose_report_traded_fails(self):
+        def alert_and_report(index):
+            self.refuses()(index); self.mt5_writes_report(index)     # the alert, and a report with 128 trades
+        self.unproven(alert_and_report, 'failed', 'but MT5 ran the test')
+
+    @patch.object(studio_fast_fail, 'FAST_FAIL_SECONDS', 0)
+    def test_b57_an_expected_refusal_by_another_rule_fails(self):
+        self.unproven(self.refuses(alert='Initialization Failed: BRK_Start_Seq needs a breakout mode (BRK_Mode=BRK_NBar or BRK_PriorDay).'),
+                      'missing_output', 'hold no line ending with its alert')
+
+    @patch.object(studio_fast_fail, 'FAST_FAIL_SECONDS', 0)
+    def test_b57_an_expected_refusal_beside_another_refusal_fails(self):
+        self.unproven(self.refuses((self.EA_LINE, '2026.01.19 00:00:00   Alert: Initialization Failed: something else')),
+                      'missing_output', 'show another init refusal')
+
+    @patch.object(studio_fast_fail, 'FAST_FAIL_SECONDS', 0)
+    def test_b57_an_expected_refusal_beside_a_trade_fails(self):
+        self.unproven(self.refuses(('Trade', '2026.01.19 00:00:01   instant buy 0.10 SP500 at 5000.0')), 'missing_output', 'show a trade')
+
+    @patch.object(studio_fast_fail, 'FAST_FAIL_SECONDS', 0)
+    def test_b57_an_expected_refusal_without_agent_logs_fails(self):
+        self.unproven(lambda index: None, 'missing_output', 'MT5 agent logs of the attempt could not be read', agents=False)
+
+    # Codex P2 on GOAT-EA#367: the agent-log window is padded 5 s before each launch, so it can hold the previous test's
+    # alert. Proof is per attempt: (1) only lines timestamped at or after this attempt's launch start; (2) never a line any
+    # hold-up test already keeps as evidence, rebuilt from the kept files at every settle (Claude-Mac goatai#2943 7300691738).
+    def two_expected(self):
+        return self.plan(self.expect_spec(), self.expect_spec(window=dict(start='2026-02-02', end='2026-09-11')))
+
+    def started(self, index, batch='h1'):
+        return read_json(self.runner.path(batch) / 'state.json')['members'][index]['started_unix']
+
+    @patch.object(studio_fast_fail, 'FAST_FAIL_SECONDS', 0)
+    def test_b57_p2a_the_previous_tests_alert_never_proves_the_next(self):
+        # Codex's scenario: two consecutive expected refusals; only the first writes its alert, the second writes no log and
+        # no report. The second's padded window holds the first's alert; it must stay unproven.
+        self.runner.agents_root = self.root / 'agents'
+        self.native_run = lambda index: self.refuses()(index) if index == 0 else None
+        first, second = self.run_plan(self.two_expected())['members']
+        self.assertEqual(first['status'], 'completed')
+        self.assertEqual((second['status'], second['result']), ('missing_output', None), second.get('error'))
+        self.assertFalse(second['init_refusal']['proven'])
+        self.assertIn('never proof', second['error'])
+        kept = read_json(read_json(first['result']['path'])['path'])['matched']
+        self.assertLess(second['started_unix'] - studio_fast_fail.WINDOW_PAD_SECONDS, kept[0]['unix'])   # it was in the window
+        self.assertLess(kept[0]['unix'], second['started_unix'])                                          # before the launch
+
+    def test_b57_p2b_each_test_proven_by_its_own_alert(self):
+        self.runner.agents_root = self.root / 'agents'
+        self.native_run = self.refuses()
+        first, second = self.run_plan(self.two_expected())['members']
+        self.assertEqual((first['status'], second['status']), ('completed', 'completed'))
+        evidence = [read_json(read_json(m['result']['path'])['path']) for m in (first, second)]
+        self.assertTrue(all(e['matched_count'] == 1 for e in evidence))
+        self.assertNotEqual(evidence[0]['matched'][0]['time'], evidence[1]['matched'][0]['time'])
+        for member, record in zip((first, second), evidence):
+            self.assertGreaterEqual(record['matched'][0]['unix'], member['started_unix'])
+
+    @patch.object(studio_fast_fail, 'FAST_FAIL_SECONDS', 0)
+    def test_b57_p2c_an_alert_before_the_launch_is_not_proof(self):
+        # The second test's alert is stamped after the first's, but before its own launch start: not this attempt's.
+        self.runner.agents_root = self.root / 'agents'
+        stamped = []
+
+        def native(index):
+            if index == 0:
+                stamped.extend(self.refuses()(index))
+                return
+            first_alert = datetime.strptime(stamped[0]['day'] + ' ' + stamped[0]['time'], '%Y%m%d %H:%M:%S.%f').timestamp()
+            at = (first_alert + self.started(1)) / 2
+            self.assertTrue(first_alert < at < self.started(1))
+            self.refuses(at=at)(index)
+        self.native_run = native
+        first, second = self.run_plan(self.two_expected())['members']
+        self.assertEqual(first['status'], 'completed')
+        self.assertEqual((second['status'], second['result']), ('missing_output', None), second.get('error'))
+        self.assertIn('never proof', second['error'])
+
+    @patch.object(studio_fast_fail, 'FAST_FAIL_SECONDS', 0)
+    def test_b57_p2d_an_unparseable_timestamp_is_not_proof(self):
+        self.runner.agents_root = self.root / 'agents'
+        self.native_run = self.refuses(stamp='xx:yy:zz.000')
+        item = self.run_plan(self.plan(self.expect_spec()))['members'][0]
+        self.assertEqual((item['status'], item['result']), ('missing_output', None), item.get('error'))
+        self.assertIn('hold no line ending with its alert', item['error'])
+
+    @patch.object(studio_fast_fail, 'FAST_FAIL_SECONDS', 0)
+    def test_b57_p2e_after_a_restart_a_kept_alert_never_proves_again(self):
+        # Claude-Mac 7300691738: the first expected refusal settles and keeps its line; the controller restarts (a fresh
+        # runner, nothing in memory) and the clock is stepped back, so the second launch is recorded BEFORE the kept line's
+        # own timestamp (the time boundary cannot exclude it). The second run writes nothing: its window holds only the
+        # first test's alert, which the kept record (read from disk, not memory) refuses as proof.
+        self.runner.agents_root = self.root / 'agents'
+        self.native_run = self.refuses()
+        first = self.run_plan(self.plan(self.expect_spec()))['members'][0]
+        self.assertEqual(first['status'], 'completed')
+        line = read_json(read_json(first['result']['path'])['path'])['matched'][0]
+        self.runner.slot.write_text(json.dumps(dict(read_json(self.runner.slot), status='released')))
+        self.runner = HoldupRunner(self.c, process=self.process, clock=lambda: self.now, sleep=self.sleep, now=NOW)
+        self.runner.agents_root = self.root / 'agents'
+        self.process_state = dict(pid=10, executable='terminal64.exe', created_utc='monitor')
+        self.now, self.auto, self.native_run = line['unix'] - 2, False, (lambda index: None)
+        self.runner.prepare('h2', self.plan(self.expect_spec(window=dict(start='2026-02-02', end='2026-09-11'))))
+        self.auto = True
+        second = self.runner.start('h2', 60)['members'][0]
+        self.assertLessEqual(second['started_unix'], line['unix'])
+        self.assertEqual((second['status'], second['result']), ('missing_output', None), second.get('error'))
+        self.assertIn('1 reused line(s)', second['error'])
+        self.assertFalse(second['init_refusal']['proven'])
+
+    @patch.object(studio_fast_fail, 'FAST_FAIL_SECONDS', 0)
+    def test_b57_p2f_an_unreadable_kept_record_proves_nothing(self):
+        self.runner.agents_root = self.root / 'agents'
+        other = self.runner.base / 'earlier' / 'Hearlier_00001.init-refusal.json'
+        other.parent.mkdir(parents=True); other.write_text('{"matched": "not a list"}', encoding='utf-8')
+        self.native_run = self.refuses()
+        item = self.run_plan(self.plan(self.expect_spec()))['members'][0]
+        self.assertEqual((item['status'], item['result']), ('missing_output', None), item.get('error'))
+        self.assertIn('the reuse of its alert cannot be ruled out', item['error'])
+
+    @patch.object(studio_fast_fail, 'FAST_FAIL_SECONDS', 0)
+    def test_b57_an_ordinary_test_that_refuses_still_fails(self):
+        # The mirror refuses it at prepare, with or without expect_init_refusal=false, as today.
+        for spec in (self.spec_for(self.refusing_set(), symbol='SP500', period='M1'),
+                     self.spec_for(self.refusing_set(), symbol='SP500', period='M1', expect_init_refusal=False)):
+            self.refused(self.plan(spec), r'EA_INIT_REFUSED: .*Rule SESSION_FORMAT')
+        # A refusal the mirror cannot see (MT5 refuses natively and writes no report): an ordinary test is never settled by
+        # the logs, so it ends missing_output, exactly as a test that wrote no report.
+        self.runner.agents_root = self.root / 'agents'
+        self.native_run = self.refuses()
+        state = self.run_plan()
+        item = state['members'][0]
+        self.assertEqual((item['status'], item['result']), ('missing_output', None))
+        self.assertIn("without writing this test's Strategy Tester report", item['error'])
+        self.assertNotIn('init_refusal', item)
+        self.assertNotIn('expect_init_refusal', self.runner.report('h1')['members'][0])
+
+    def test_b57_expect_init_refusal_is_a_boolean_on_a_refusal_the_mirror_names(self):
+        for bad in ('true', 'yes', 1, 0, None, [], {}, 'SESSION_FORMAT'):
+            with self.subTest(value=bad):
+                self.refused(self.plan(self.expect_spec(expect_init_refusal=bad)),
+                             'HOLDUP_EXPECT_INIT_REFUSAL: Test 1: expect_init_refusal must be true or false')
+        # true on a SET the mirror accepts: nothing can be expected of it.
+        self.refused(self.plan(self.spec_for(expect_init_refusal=True)), 'HOLDUP_EXPECT_INIT_REFUSAL: Test 1: expect_init_refusal is true, '
+                     "but the controller's init mirror")
+        # Every other check still applies to an expected refusal: only the init mirror is asked separately.
+        self.refused(self.plan(self.expect_spec(self.refusing_set('batch.set', Mode_Operation='0'))), 'standard operation mode')
+        self.refused(self.plan(self.expect_spec(self.refusing_set('risky.set', Max_Seq_Trades='1'))), 'RISK_PER_SEQUENCE_NEEDS_TWO_TRADES')
+        self.refused(self.plan(self.expect_spec(self.refusing_set('bias.set', Mode_Bias='0'))), 'HOLDUP_AI_BIAS_ON')
+        # false is an ordinary test, true an expected one; the plan names both kinds.
+        result = self.runner.validate(self.plan(self.spec_for(expect_init_refusal=False), self.expect_spec()))
+        self.assertNotIn('expect_init_refusal', result['tests'][0])
+        self.assertEqual(result['tests'][1]['expect_init_refusal']['rule'], 'SESSION_FORMAT')
+        self.assertFalse(self.starts or self.closes)
 
     # ---- relation and the ledger mapping ------------------------------------------------------------
     def test_relation_and_evidence_mapping(self):

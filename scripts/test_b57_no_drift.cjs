@@ -13,10 +13,20 @@
 // - handle-reset: GoatFileCloseReset closes only a valid handle and always resets it, inside its block; every close of the
 //   three globals that kept their number (FileTester_handle, FileCSV_handle, FileSET_handle) goes through it, or resets on
 //   the same line (B49b's FileCSV_handle final row); controller/test_ea_file_handle_reset.py checks every global.
+// The second item is brk-start-seq (PR A of docs/b55/BREAKOUT_SEQUENCE_SPEC.md, GOAT-EA#311; ruling 6789761527): with the
+// sinput BRK_Start_Seq on (declared, refused as not built, by B55's A0), breakout A starts an Engine_Grid sequence. Against B56:
+// - b55-init's not-built refusal (its line and its two comment lines) is replaced by a marked block that resets the re-entry
+//   key, so the OnInit lines after it keep their numbers (controller/studio_ea_init_rules.py's tables);
+// - line 5070 (B50's ATR handles for the single engine) is widened to BRK_Start_Seq (ruling Q6: create, do not refuse);
+// - GoatBrkSignal records the bar it read and the levels in marked lines; SignalEntryTrigger's two signal blocks each gain
+//   a guarded skip before the start chain and a guarded record after it, every one behind `BRK_Start_Seq`; the helpers and
+//   the globals sit in brk-start-seq blocks, and every helper returns at once with the switch off.
 // test_b56_no_drift.cjs now proves B56's own tree (as test_b55_no_drift.cjs proves B55's), so the chain
 // B49a -> B50 -> B53 -> B54 -> B55 -> B56 -> tree is checked end to end.
 // VISIBILITY, NOT NEUTRALITY: this guard proves that every B57 change is marked, listed and reviewable. handle-reset touches
 // no trading path: it changes how four functions close the tester fitness file, the equity CSV and the SET file.
+// brk-start-seq is a trading path with the switch on (scripts/test_b57_brk_start_seq.cjs); with it off, scripts/test_b57_parity.cjs
+// proves the parity with B56 on the harness fixtures (and the native Banker parity on the final EX5 is owed, as for every build).
 'use strict';
 const path=require('node:path'),crypto=require('node:crypto'),fs=require('node:fs'),assert=require('node:assert/strict'),{execFileSync}=require('node:child_process');
 const ROOT=path.join(__dirname,'..'),B56_SOURCE='5a07056fce93b00656d5a45d7fe36d543660032d';
@@ -35,6 +45,11 @@ const REMOVED={
   'if(FileTester_handle!=INVALID_HANDLE) {FileWrite(FileTester_handle,fitness); FileClose(FileTester_handle);}',
   'if(FileCSV_handle    != INVALID_HANDLE) {FileClose(FileCSV_handle);     Sleep(100);}',
   'if(FileTester_handle != INVALID_HANDLE) {FileClose(FileTester_handle);  Sleep(100);}',
+  // brk-start-seq: B55's not-built refusal and its comment (spec 3.7: PR A's commit removes it), and line 5070 widened (Q6).
+  '// B55 (A0, spec 3.7): this tree has no sequence start path yet, so the switch is refused outright, in the tester and on a',
+  '// live chart. PR A\'s commit that adds the path removes this line (as b54-init\'s not-built lines went; scripts/test_b55_init.cjs).',
+  'if(BRK_Start_Seq)                                        {Alert("Initialization Failed: BRK_Start_Seq=true is not built in this build yet (it has no sequence start path)."); return INIT_FAILED;}',
+  'if(Engine_Mode==Engine_Single && !(Grid_Size<0||LP_Size_<0||SL_Pips_<0||TP_Pips_<0||TSL_Size_<0||Grid_Min_<0||Grid_Max_<0)) // the grid\'s ATR gate above did not create the handles',
  ],
 };
 // B56's identity lines stay until the B57 assembly replaces them (as test_b56_no_drift.cjs's IDENTITY_LINES for B56).
@@ -135,7 +150,37 @@ checks++;
  assert.equal(calls,7,'handle-reset replaces the seven closes (OnDeinit 2, OnTesterInit 1, OnTester 2, OnTesterDeinit 2)');
  checks++;}
 
-// 6. The input contract is B56's: no input added or changed, and the pins match the header and entrypoint. handle-reset moves
+// 6. brk-start-seq: the not-built refusal is gone (its alert nowhere in the entrypoint); B55's other b55-init lines stay; the
+// OnInit block resets the key and sits where the refusal was, before the latch rebuild; line 5070 creates the ATR handles for
+// the switch; the start path is guarded by the switch at each of its four call sites in SignalEntryTrigger; each helper
+// returns at once while GoatBrkSeqOn() is false, and GoatBrkSeqOn() needs the switch; the new globals are written outside the
+// blocks only by GoatBrkSignal's three marked lines, and read only inside the blocks.
+{const lines=bom(read('GOAT V1.49.mq5').toString('utf8')).split('\r\n');
+ const text=lines.join('\n'),code=l=>l.replace(/\/\/.*$/,'');
+ assert.ok(!text.includes('BRK_Start_Seq=true is not built in this build yet'),'the not-built refusal is gone');
+ const blocks=[];lines.forEach((l,i)=>{if(l==='// B57:begin brk-start-seq')blocks.push([i]);if(l==='// B57:end brk-start-seq')blocks.at(-1).push(i);});
+ assert.equal(blocks.length,3,'three brk-start-seq blocks: the globals, the helpers, the OnInit reset');
+ const inBlock=i=>blocks.some(([a,b])=>i>=a&&i<=b);
+ const init=lines.indexOf('// B55:begin b55-init'),initEnd=lines.indexOf('// B55:end b55-init');
+ assert.deepEqual(lines.slice(initEnd-3,initEnd).map(l=>l.trim().replace(/;\s*\/\/.*$/,';')),['// B57:begin brk-start-seq','GoatBrkSeqReset();','// B57:end brk-start-seq'],
+  'the OnInit block is b55-init\'s last, where the not-built line was');
+ assert.equal(lines.slice(init,initEnd).filter(l=>/return INIT_(FAILED|PARAMETERS_INCORRECT);/.test(code(l))).length,4,'b55-init keeps its other four rules');
+ assert.ok(initEnd<lines.findIndex(l=>/^\s*GoatBrkLatchRebuild\(\);/.test(l)),'the reset comes before the latch rebuild');
+ assert.equal(lines.filter(l=>/^\s*if\(\(Engine_Mode==Engine_Single \|\| BRK_Start_Seq\) && !\(Grid_Size<0\|\|LP_Size_<0\|\|SL_Pips_<0\|\|TP_Pips_<0\|\|TSL_Size_<0\|\|Grid_Min_<0\|\|Grid_Max_<0\)\)/.test(l)).length,1,
+  'line 5070 creates the handles for the single engine or the switch, when the grid\'s ATR gate did not');
+ const calls=lines.map((l,i)=>[i,code(l)]).filter(([i,c])=>/GoatBrkSeq(Skip|Started)\(/.test(c)&&!inBlock(i));
+ assert.deepEqual(calls.map(([,c])=>c.trim().replace(/^if\((BRK_Start_Seq)( && GoatBrkSeqSkip\(OP_(BUY|SELL)\)\) \{\} else| ?\) GoatBrkSeqStarted\(OP_(BUY|SELL),.*)$/,'$1 guarded')),
+  ['BRK_Start_Seq guarded','BRK_Start_Seq guarded','BRK_Start_Seq guarded','BRK_Start_Seq guarded'],'four call sites, each behind the switch: '+calls.map(([i])=>i+1).join(','));
+ const body=name=>{const s=lines.findIndex(l=>new RegExp('^\\w+\\s+'+name+'\\(').test(l));assert.ok(s>0&&inBlock(s),name+' is defined in a brk-start-seq block');return lines.slice(s+1,s+4).map(l=>l.trim());};
+ assert.equal(body('GoatBrkSeqOn')[1],'return(BRK_Start_Seq && Engine_Mode!=Engine_Single && BRK_Mode!=BRK_Disabled);','GoatBrkSeqOn needs the switch');
+ assert.equal(body('GoatBrkSeqSkip')[1],'if(!GoatBrkSeqOn()) return false;','GoatBrkSeqSkip returns at once with the switch off');
+ assert.equal(body('GoatBrkSeqStarted')[1],'if(!GoatBrkSeqOn() || (started&3)==0) return;','GoatBrkSeqStarted returns at once with the switch off');
+ const outside=lines.map((l,i)=>[i,code(l)]).filter(([i,c])=>/\bg_GoatBrk(Sig(Bar|Close|Level)|SeqBar)\b/.test(c)&&!inBlock(i));
+ assert.equal(outside.length,3,'GoatBrkSignal\'s three marked lines are the only uses outside the blocks: '+outside.map(([i])=>i+1).join(','));
+ for(const [i,c] of outside) assert.ok(/^\s*(g_GoatBrkSig(Bar|Close|Level\[OP_(BUY|SELL)\])=[^;=]+;\s*)+$/.test(c.replace(/=g_GoatBrkSigLevel\[OP_SELL\]=/,'=')),'GOAT V1.49.mq5:'+(i+1)+' only writes them: '+c.trim());
+ checks++;}
+
+// 7. The input contract is B56's: no input added or changed, and the pins match the header and entrypoint. handle-reset moves
 // the entrypoint's hash, so main_sha256 is re-pinned; every other field of dependencies.json is B56's.
 const deps=JSON.parse(bom(read('controller/contracts/v149/dependencies.json').toString('utf8')));
 assert.equal(deps.header_sha256,sha(read('GOAT_Inputs_Definitions.mqh')),'dependencies.json pins this header');
@@ -146,4 +191,4 @@ assert.deepEqual(JSON.parse(bom(read('controller/contracts/v149/inputs.json').to
  JSON.parse(bom(git(['show',B56_SOURCE+':controller/contracts/v149/inputs.json']).toString('utf8'))),'inputs.json is B56\'s');
 checks++;
 
-console.log('b57_no_drift: '+checks+' checks passed (B56 '+B56_SOURCE.slice(0,8)+', changed: '+CHANGED.join(', ')+(ADDED.length?'; added: '+ADDED.join(', '):'')+'; handle-reset: 7 closes)');
+console.log('b57_no_drift: '+checks+' checks passed (B56 '+B56_SOURCE.slice(0,8)+', changed: '+CHANGED.join(', ')+(ADDED.length?'; added: '+ADDED.join(', '):'')+'; handle-reset: 7 closes; brk-start-seq: 3 blocks, 4 guarded call sites)');

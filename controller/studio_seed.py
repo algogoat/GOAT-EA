@@ -531,6 +531,11 @@ class SeedRunner:
         re-run would collide with says so here (catch-up: its native capture), and the member then ends as it is."""
         return None
 
+    def _settle_expected_refusal(self,root,manifest,spec,item,paths):
+        """B57 (C4): True when an ended member that expects an init refusal was proven to refuse and settled completed. Only
+        hold-up tests can expect one (studio_holdup.HoldupRunner); a seed or catch-up member never does."""
+        return False
+
     def _stray_output(self,root,spec):
         """Paths of any output a member already has before its start (its own output or a retained result)."""
         found=[str(p) for p in self._outputs(spec)]
@@ -697,6 +702,12 @@ class SeedRunner:
             asked=item['status'] in ('cancel_requested','timeout_requested')
             paths=self._outputs(spec)
             result=None
+            # B57 (C4, goatai#2943 7298324950): a hold-up test that expects the EA to refuse at init is settled first by its own
+            # proof (HoldupRunner._settle_expected_refusal: the expected alert in the attempt's agent logs, nothing traded). An
+            # unproven one goes on below and ends failed or missing_output like any member without a result; no other member
+            # carries the key, so nothing else changes.
+            if not asked and isinstance(spec.get('expect_init_refusal'),dict) and self._settle_expected_refusal(root,manifest,spec,item,paths):
+                item['finished_unix']=self.clock();continue
             if len(paths)>1:
                 item['status']='failed';item['error']='Ambiguous seed XML outputs'
             elif paths:

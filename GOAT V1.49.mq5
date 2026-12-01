@@ -5067,7 +5067,7 @@ int OnInit()
     g_GoatNYStartMin=b50_minutes[0]; g_GoatNYEndMin=b50_minutes[1];
    }
    if(Engine_Mode==Engine_Single && GoatSingleTesterContext() && AccountInfoInteger(ACCOUNT_MARGIN_MODE)!=ACCOUNT_MARGIN_MODE_RETAIL_HEDGING) {Alert("Initialization Failed: the single-trade engine needs a hedging account (netting is not supported)."); return INIT_FAILED;} // B51 (section 8.4): an unread account answers 0, netting, so a live chart checks it in GoatSingleAccountWatch, on a settled read
-   if(Engine_Mode==Engine_Single && !(Grid_Size<0||LP_Size_<0||SL_Pips_<0||TP_Pips_<0||TSL_Size_<0||Grid_Min_<0||Grid_Max_<0)) // the grid's ATR gate above did not create the handles
+   if((Engine_Mode==Engine_Single || BRK_Start_Seq) && !(Grid_Size<0||LP_Size_<0||SL_Pips_<0||TP_Pips_<0||TSL_Size_<0||Grid_Min_<0||Grid_Max_<0)) // the grid's ATR gate above did not create the handles; B57 (brk-start-seq, spec 3.3, ruling Q6): a breakout sequence's buffer reads them with pip-only sizes too
      {
       ATR_handle = iATR(Symbol(),ATR_TF,1);
       if(ATR_handle == INVALID_HANDLE) {Print("iATR failed (single-trade engine). err=",GetLastError()); return(INIT_FAILED);}
@@ -5154,9 +5154,9 @@ int OnInit()
    if(BRK_Start_Seq && Engine_Mode==Engine_Single)          {Alert("Initialization Failed: BRK_Start_Seq needs the grid engine (Engine_Mode=Engine_Grid)."); return INIT_PARAMETERS_INCORRECT;}
    if(BRK_Start_Seq && (Delay_Trade!=0 || Delay_Trade_Live!=0)) {Alert("Initialization Failed: BRK_Start_Seq needs Delay_Trade=0 and Delay_Trade_Live=0 (the break opens the sequence's first position)."); return INIT_PARAMETERS_INCORRECT;}
    if(BRK_Start_Seq && !MQLInfoInteger(MQL_TESTER))         {Alert("Initialization Failed: BRK_Start_Seq is tester-only in B55; use BRK_Start_Seq=false on a live chart."); return INIT_FAILED;}
-   // B55 (A0, spec 3.7): this tree has no sequence start path yet, so the switch is refused outright, in the tester and on a
-   // live chart. PR A's commit that adds the path removes this line (as b54-init's not-built lines went; scripts/test_b55_init.cjs).
-   if(BRK_Start_Seq)                                        {Alert("Initialization Failed: BRK_Start_Seq=true is not built in this build yet (it has no sequence start path)."); return INIT_FAILED;}
+// B57:begin brk-start-seq
+   GoatBrkSeqReset(); // B57 (spec 3.5 item 1, 3.7): PR A builds the start path, so the not-built refusal is gone; the re-entry key and the evidence globals start empty (a live re-init keeps EA globals)
+// B57:end brk-start-seq
 // B55:end b55-init
 // B54:begin brk-init
    // B54 (ruling on GOAT-EA#303, condition 3): every BRK_Mode and ORB_Mode value now has its signal term, so no not-built
@@ -8585,6 +8585,16 @@ datetime g_GoatBrkDay=0;              // PriorDay: D's open, the level of the la
 datetime g_GoatBrkLatchDay[2]={0,0};  // PriorDay: per signal direction, the D a single opened on (BRK_Once_Per_Level)
 bool     g_GoatBrkLatchUnread=false;  // PriorDay: OnInit could not read the history, so the first day read is latched both ways
 string   g_GoatBrkCause="";           // the last unreadable-data cause logged
+// B57:begin brk-start-seq
+// B57 (docs/b55/BREAKOUT_SEQUENCE_SPEC.md 3.2, 3.5; GOAT-EA#311 ruling 6789761527 Q2, Q11): kept beside g_GoatBrkDay for
+// BRK_Start_Seq. GoatBrkSignal writes the evaluated trigger bar's open time and close and the level each signal direction
+// had to clear (buffer included); a breakout sequence start writes, per signal direction, the trigger bar it started on.
+// Only the B57 functions below read them, and each returns at once with BRK_Start_Seq off.
+datetime g_GoatBrkSigBar=0;            // the trigger bar BRK_Sig was last evaluated on (its open)
+double   g_GoatBrkSigClose=0.0;        // that bar's close
+double   g_GoatBrkSigLevel[2]={0.0,0.0}; // per signal direction, the level that bar had to clear, buffer included
+datetime g_GoatBrkSeqBar[2]={0,0};     // per signal direction, the trigger bar a breakout sequence last started on (3.5 item 1)
+// B57:end brk-start-seq
 int GoatBrkNull(const string cause)
   {
    if(cause!=g_GoatBrkCause) {g_GoatBrkCause=cause; Print("GOAT signals: BRK ",cause," symbol=",_Symbol," (signal NEUTRAL, no entry on it until it reads)");}
@@ -8631,6 +8641,7 @@ int GoatBrkSignal(const int s)
    datetime open_s=iTime(_Symbol,tf,s);
    double close_s=iClose(_Symbol,tf,s);
    if(open_s<=0 || !(close_s>0.0)) return GoatBrkNull("trigger bar unreadable");
+   g_GoatBrkSigBar=open_s; g_GoatBrkSigClose=close_s; g_GoatBrkSigLevel[OP_BUY]=g_GoatBrkSigLevel[OP_SELL]=0.0; // B57 (brk-start-seq, spec 3.2): the bar this evaluation reads (no trading decision reads it)
    double atr=GoatBrkATR(open_s+PeriodSeconds(tf));
    if(!(atr>0.0)) return GoatBrkNull("ATR unreadable");
    double buf=BRK_Buffer_ATR*atr;
@@ -8648,6 +8659,7 @@ int GoatBrkSignal(const int s)
          if(first || l<dn) dn=l;
          first=false;
         }
+      g_GoatBrkSigLevel[OP_BUY]=up+buf; g_GoatBrkSigLevel[OP_SELL]=dn-buf; // B57 (brk-start-seq, spec 3.2): the levels cleared, for the evidence line
       g_GoatBrkCause="";
       if(close_s>up+buf) return OP_BUY;
       if(close_s<dn-buf) return OP_SELL;
@@ -8666,6 +8678,7 @@ int GoatBrkSignal(const int s)
       // 7-day symbol's Saturday to Monday) share one latch.
       g_GoatBrkDay=iTime(_Symbol,PERIOD_D1,d);
       if(g_GoatBrkLatchUnread) {g_GoatBrkLatchDay[OP_BUY]=g_GoatBrkLatchDay[OP_SELL]=g_GoatBrkDay; g_GoatBrkLatchUnread=false;}
+      g_GoatBrkSigLevel[OP_BUY]=pdh+buf; g_GoatBrkSigLevel[OP_SELL]=pdl-buf; // B57 (brk-start-seq, spec 3.2): the levels cleared, for the evidence line
       g_GoatBrkCause="";
       if(close_s>pdh+buf && prev<=pdh+buf) return OP_BUY;
       if(close_s<pdl-buf && prev>=pdl-buf) return OP_SELL;
@@ -8714,6 +8727,46 @@ void GoatBrkLatchRebuild()
    g_GoatBrkDay=day;
   }
 // B54:end brk-signal
+// B57:begin brk-start-seq
+// B57 (docs/b55/BREAKOUT_SEQUENCE_SPEC.md 3.3-3.5; GOAT-EA#311 ruling 6789761527 Q1-Q3, Q11): with BRK_Start_Seq on, breakout A
+// (BRK_Mode) starts an Engine_Grid sequence. SignalEntryTrigger's combined condition already holds the term; the start is the
+// grid branch's own Add_Level at the ask or bid, Delay_Trade=Delay_Trade_Live=0 being an init rule, so the break opens the
+// sequence's first position; adds, locks, trails and closes are the grid's, untouched. A start additionally needs:
+// - item 1 (Q2 option (b)): one start per signal direction per trigger bar, keyed by the bar's open time, so a sequence that
+//   closes inside its break bar never restarts on that stale break; a new break bar is needed (whatever the run mode);
+// - item 2 (Q3): PriorDay with BRK_Once_Per_Level, at most one start per signal direction per D (GoatBrkLatched/GoatBrkLatch
+//   as built for the single, now called from the grid branch too).
+// Both are keyed by the SIGNAL's direction, so under Reverse_Seq an up break that started a sell blocks a second faded sell
+// and leaves the down break free. A refused or failed first order makes no sequence active, so it records nothing and the
+// same bar stays eligible. Each returns at once with the switch off: the switch-off paths are B56's.
+bool GoatBrkSeqOn()
+  {
+   return(BRK_Start_Seq && Engine_Mode!=Engine_Single && BRK_Mode!=BRK_Disabled);
+  }
+bool GoatBrkSeqSkip(const int signal)
+  {
+   if(!GoatBrkSeqOn()) return false;
+   if(g_GoatBrkSigBar>0 && g_GoatBrkSeqBar[signal]==g_GoatBrkSigBar) return true;   // item 1: this bar already started one
+   return GoatBrkLatched(signal);                                                     // item 2: PriorDay, this D already did
+  }
+// started: the GoatGateActiveMask bits the start attempt turned on (1 Seq_Buy, 2 Seq_Sell; with both delays 0 no virtual
+// sequence starts). Q11: the evidence line, one per start, so a run's starts can be checked against its deals.
+void GoatBrkSeqStarted(const int signal,const int started)
+  {
+   if(!GoatBrkSeqOn() || (started&3)==0) return;
+   int side=((started&1)!=0 ? OP_BUY : OP_SELL);
+   g_GoatBrkSeqBar[signal]=g_GoatBrkSigBar;
+   GoatBrkLatch(signal);
+   Print("GOAT signals: BRK sequence start signal=",(signal==OP_BUY ? "BUY" : "SELL")," side=",(side==OP_BUY ? "BUY" : "SELL"),
+         " mode=",(BRK_Mode==BRK_NBar ? "NBar" : "PriorDay")," bar=",TimeToString(g_GoatBrkSigBar,TIME_DATE|TIME_MINUTES),
+         " close=",DoubleToString(g_GoatBrkSigClose,_Digits)," level=",DoubleToString(g_GoatBrkSigLevel[signal],_Digits)," symbol=",_Symbol);
+  }
+// OnInit (b55-init's last line): a live re-init keeps EA globals, so the key starts empty, beside GoatBrkLatchRebuild.
+void GoatBrkSeqReset()
+  {
+   g_GoatBrkSigBar=0; g_GoatBrkSigClose=0.0; g_GoatBrkSigLevel[OP_BUY]=g_GoatBrkSigLevel[OP_SELL]=0.0; g_GoatBrkSeqBar[OP_BUY]=g_GoatBrkSeqBar[OP_SELL]=0;
+  }
+// B57:end brk-start-seq
 // B54:begin orb-signal
 // B54 (docs/b54/BREAKOUT_ENTRIES_SPEC.md 4.2-4.5): entry B, the session opening-range breakout. UpdateCurrentSignals
 // computes ORB_Sig once per new ORB_TF_ bar from the closed trigger bar s (= Shift_Sig = 1) and holds it for that bar, as
@@ -9182,6 +9235,7 @@ void SignalEntryTrigger()//int Buys,int Sells)
     {
      int gate_active_b=GoatGateActiveMask();
      bool b54_armed_b=(Engine_Mode==Engine_Single && g_GoatSingleArmed[OP_BUY]); // B54 (spec 3.5): a single opened below for this buy signal latches its D
+     if(BRK_Start_Seq && GoatBrkSeqSkip(OP_BUY)) {} else // B57 (brk-start-seq, spec 3.5): a breakout sequence, one start per buy signal per trigger bar and, PriorDay, per D
      if(Engine_Mode==Engine_Single && GoatBrkLatched(OP_BUY)) {} else // B54 (spec 3.5): PriorDay, one single per buy signal per level D (before the draw)
      if(Engine_Mode==Engine_Single && GoatOrbLatched(OP_BUY)) {} else // B54 (spec 4.5, ruling 11): ORB, one single per buy signal per trade date T (before the draw)
      if(Engine_Mode==Engine_Single && Random_Direction) GoatSingleRandomEntry(OP_BUY); else // B51 (beta-1a): the benchmark's coin-flip side for this buy-signal episode (same timing and gates)
@@ -9205,6 +9259,7 @@ void SignalEntryTrigger()//int Buys,int Sells)
      }
      if(b54_armed_b && !g_GoatSingleArmed[OP_BUY]) GoatBrkLatch(OP_BUY); // B54 (spec 3.5): the single opened (either side, or the draw's)
      if(b54_armed_b && !g_GoatSingleArmed[OP_BUY]) GoatOrbLatch(OP_BUY); // B54 (spec 4.5): likewise, entry B's T
+     if(BRK_Start_Seq) GoatBrkSeqStarted(OP_BUY,GoatGateActiveMask()&~gate_active_b); // B57 (brk-start-seq, spec 3.3): a sequence this buy signal started records its bar (and D) and prints the evidence line
      if((GoatGateActiveMask()&~gate_active_b)!=0) GoatGateLog("ALLOW",OP_BUY); // B44 item 4: log only
     }
     else
@@ -9233,6 +9288,7 @@ void SignalEntryTrigger()//int Buys,int Sells)
     {
      int gate_active_s=GoatGateActiveMask();
      bool b54_armed_s=(Engine_Mode==Engine_Single && g_GoatSingleArmed[OP_SELL]); // B54 (spec 3.5): a single opened below for this sell signal latches its D
+     if(BRK_Start_Seq && GoatBrkSeqSkip(OP_SELL)) {} else // B57 (brk-start-seq, spec 3.5): a breakout sequence, one start per sell signal per trigger bar and, PriorDay, per D
      if(Engine_Mode==Engine_Single && GoatBrkLatched(OP_SELL)) {} else // B54 (spec 3.5): PriorDay, one single per sell signal per level D (before the draw)
      if(Engine_Mode==Engine_Single && GoatOrbLatched(OP_SELL)) {} else // B54 (spec 4.5, ruling 11): ORB, one single per sell signal per trade date T (before the draw)
      if(Engine_Mode==Engine_Single && Random_Direction) GoatSingleRandomEntry(OP_SELL); else // B51 (beta-1a): the benchmark's coin-flip side for this sell-signal episode (same timing and gates)
@@ -9255,6 +9311,7 @@ void SignalEntryTrigger()//int Buys,int Sells)
      }
      if(b54_armed_s && !g_GoatSingleArmed[OP_SELL]) GoatBrkLatch(OP_SELL); // B54 (spec 3.5): the single opened (either side, or the draw's)
      if(b54_armed_s && !g_GoatSingleArmed[OP_SELL]) GoatOrbLatch(OP_SELL); // B54 (spec 4.5): likewise, entry B's T
+     if(BRK_Start_Seq) GoatBrkSeqStarted(OP_SELL,GoatGateActiveMask()&~gate_active_s); // B57 (brk-start-seq, spec 3.3): a sequence this sell signal started records its bar (and D) and prints the evidence line
      if((GoatGateActiveMask()&~gate_active_s)!=0) GoatGateLog("ALLOW",OP_SELL); // B44 item 4: log only
     }
     else

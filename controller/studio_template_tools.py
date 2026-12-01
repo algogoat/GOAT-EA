@@ -110,9 +110,9 @@ def single_trade_delay_warnings(values):
             "(0 trades in a month in GOAT's test);"+size+' For a single trade set Delay_Trade=0, Delay_Trade_Live=0 and '
             'Delay_Lots_Add=false.']
 
-def validate_raw(raw,schema,policy,*,require_optimization=False):
+def validate_raw(raw,schema,policy,*,require_optimization=False,ea_init=True):
     values=read_values(raw)
-    checked=validate_strategy(values,schema)   # includes the unconditional risk-per-sequence rule
+    checked=validate_strategy(values,schema,ea_init=ea_init)   # includes the unconditional risk-per-sequence rule; B57 (C4): ea_init=False only for a hold-up that expects an init refusal
     check_risk_chosen(raw,values,schema)
     audit=audit_dependencies(checked,schema,policy)
     errors=[item['message'] for item in audit['findings'] if item['severity']=='error']

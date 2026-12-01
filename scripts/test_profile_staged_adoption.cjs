@@ -311,6 +311,7 @@ function run(src=readSources()){
     Mode_Trade:0,Long_and_Short:0,Long:1,Short:2,Delay_Trade:0,Allow_Opposite_Seq:true,MathAbs:Math.abs,ask:1.2,bid:1.19,
     Engine_Mode:0,Engine_Single:1,g_GoatSingleArmed:[true,true],   // B50 (A1): the grid engine (the single's branches: test_b50_single.cjs)
     Random_Direction:false,g_GoatRandomEpisodeBar:[0,0],   // B51 (beta-1a): no benchmark (test_b51_random.cjs)
+    BRK_Start_Seq:false,   // B57 (brk-start-seq): the switch off, so its skip and record lines read nothing (test_b57_brk_start_seq.cjs)
     Sequence_Skipped_News:0,Sequence_Skipped_Bias_B:0,Sequence_Skipped_Bias_S:0,
     // B49b (F5, GOAT-EA#271): the bias pre-gate's side (Legacy: the signal's side, as before); test_b49b_f5.cjs tests it.
     Gate_Recheck:0,Gate_Legacy:0,Gate_AtFirstOrder:1,g_goat_first_order_refused:[false,false],   // and the promotion's first-order flag

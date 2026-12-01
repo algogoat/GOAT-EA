@@ -146,6 +146,37 @@ def agent_log_lines(install, started_unix, finished_unix, *, agents_root=None):
         return ['agent logs could not be read: ' + str(error)[:200]]
 
 
+def window_lines(install, started_unix, finished_unix, *, agents_root=None):
+    """B57 (C4, goatai#2943 7298324950): EVERY MT5 agent-log line written inside the attempt's window (local clock, padded as
+    agent_log_lines pads it), oldest first, as dicts: agent, day, time, level, source, message, plus ``unix`` (the line's
+    own timestamp, the log's day and time on the local clock) and ``log`` (its file). A line whose timestamp cannot be
+    parsed is never returned. Unlike agent_log_lines it never caps, never sorts by notability and never swallows an
+    error: a missing agent-log folder or an unreadable log raises (OSError, ValueError), so a caller that PROVES something
+    from the logs (a hold-up's expected init refusal) fails closed. The window is padded on both sides; a caller that
+    attributes a line to one attempt must compare ``unix`` with that attempt's own start (Codex P2 on GOAT-EA#367)."""
+    folder = Path(agents_root) if agents_root else (Path(os.environ.get('APPDATA', '')) / 'MetaQuotes' / 'Tester'
+                                                    / Path(install['terminal_data_root']).name)
+    if not folder.is_dir():
+        raise OSError('the MT5 agent-log folder does not exist: ' + str(folder))
+    lo = datetime.fromtimestamp(started_unix - WINDOW_PAD_SECONDS)
+    hi = datetime.fromtimestamp(finished_unix + WINDOW_PAD_SECONDS)
+    found = []
+    for log in sorted(folder.glob('Agent-*/logs/*.log')):
+        if log.stat().st_mtime < started_unix - WINDOW_PAD_SECONDS:continue
+        try:
+            day = datetime.strptime(log.stem, '%Y%m%d')
+        except ValueError:
+            continue
+        for line in _window_lines(log, day, lo):
+            when, parts = _line_time(line, day)
+            if when is None or not lo <= when <= hi:continue
+            found.append((when, dict(agent=log.parent.parent.name, day=log.stem, time=parts[2], level=parts[1].strip(),
+                                     source=parts[3].strip(), message='\t'.join(parts[4:]).strip(), unix=when.timestamp(),
+                                     log=str(log))))
+    found.sort(key=lambda x: x[0])
+    return [line for _, line in found]
+
+
 def record(item, *, started_unix, finished_unix, error, install, agents_root=None, set_aside_report=None):
     """The fast_fail record for the first attempt, and the member set back to pending for its one re-run. With
     ``set_aside_report`` (B57) the first attempt was an empty report, already moved out of the output path."""

@@ -34,9 +34,10 @@ B56_COMMIT = '5a07056fce93b00656d5a45d7fe36d543660032d'
 
 
 def _b57_changed():
-    """The files the B57 line changes (scripts/test_b57_no_drift.cjs CHANGED: item 1 handle-reset, GOAT-EA#361). The line is
-    B56 plus marked B57 lines in these files, and every other B56 source is byte-identical (proven there, against B56's
-    commit). So, as B56 did for B55, each of these is checked for B56 (and earlier builds) at its own commit."""
+    """The files the B57 line changes (scripts/test_b57_no_drift.cjs CHANGED: handle-reset, GOAT-EA#361; brk-start-seq,
+    GOAT-EA#367; and the B57 assembly's identity lines, goatai#2943 7237988754). The line is B56 plus marked B57 lines in these
+    files, and every other B56 source is byte-identical (proven there, against B56's commit). So, as B56 did for B55, each of
+    these is checked for B56 (and earlier builds) at its own commit."""
     guard = (ROOT / 'scripts/test_b57_no_drift.cjs').read_text(encoding='utf-8')
     return set(json.loads('[' + re.search(r"^const CHANGED=\[([^\]]*)\]", guard, re.M)[1].replace("'", '"') + ']'))
 
@@ -93,8 +94,8 @@ class StartProtocolCandidateTests(unittest.TestCase):
         # B55 (Claude-Mac goatai#2750 6853274219): the demo candidate for the dashboard bus fixes, B54 plus PR A0 (GOAT-EA#314,
         # BRK_Start_Seq refused as not built) and the dashboard fixes (#330). Demo candidate (the T2 reading, then the two kept
         # Exp 01 terminals), no live admission. It supersedes no candidate: B54 stays the research build, B53 the experiments'
-        # final build. Every B55 source hashes to the tree, or (for the files B56 changes) to B55's own commit. The tree
-        # carries B56's build ID and marker, so B55's are read where they live: its own commit's entrypoint.
+        # final build. Every B55 source hashes to the tree, or (for the files B56 and B57 change) to B55's own commit. The tree
+        # carries B57's build ID and marker, so B55's are read where they live: its own commit's entrypoint.
         b55 = json.loads((RETAINED_B55 / 'identity.json').read_text(encoding='utf-8'))
         text = _checked_out_blob(B55_COMMIT, 'GOAT V1.49.mq5').decode('utf-8-sig')
         self.assertIn('#define   GOAT_VERSION_LABEL "1.49"', text)
@@ -129,7 +130,7 @@ class StartProtocolCandidateTests(unittest.TestCase):
         # (GOAT-EA#304) and entry B (#305), its own identity. It supersedes no candidate: B53 stays the experiments' final
         # build, and B54 has no demo or live admission until Claude-Mac rules. Every source hashes to the tree.
         b54 = json.loads((RETAINED_B54 / 'identity.json').read_text(encoding='utf-8'))
-        # B55 and B56 (the forward candidate) are B54 plus marked lines: the tree carries B56's identity, so B54's defines are
+        # B55 and B56 (the forward candidate) are B54 plus marked lines: the tree carries B57's identity, so B54's defines are
         # checked at its own commit through its sources below, not in the tree.
         self.assertEqual((b54['build_id'], b54['build_marker']), ('V1.49-BETA17-54', 'B54'))
         self.assertIsNone(b54['supersedes_candidate'])

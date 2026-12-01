@@ -41,6 +41,7 @@ function model(source=SIGNAL,{tester=false,state=null,v2=true,mode='Bias_Opens',
   DashboardEntryAllowed:()=>true,MathAbs:Math.abs,...ENUMS,
   Engine_Mode:0,Engine_Grid:0,Engine_Single:1,g_GoatSingleArmed:[true,true],   // B50 (A1): the grid engine; the single's branches are test_b50_single.cjs's
   Random_Direction:false,g_GoatRandomEpisodeBar:[0,0],   // B51 (beta-1a): no benchmark (test_b51_random.cjs)
+  BRK_Start_Seq:false,   // B57 (brk-start-seq): the switch off, so its skip and record lines read nothing (test_b57_brk_start_seq.cjs)
   Mode_Bias:ENUMS[mode],Bias_Protocol:102,
   EnumToString:v=>v===c.Bias_Protocol?'BiasProtocol_ControlTowerV2DemoRaw':v===c.Mode_Bias?mode:String(v),
   GOATUsingControlTowerBias:()=>v2,MQL_TESTER:1,MQL_OPTIMIZATION:2,MQL_FORWARD:3,MQLInfoInteger:k=>(k===1&&tester)?1:0,
@@ -105,8 +106,9 @@ try{b43Signal=unit(norm(execFileSync('git',['show',B43_SOURCE+':GOAT V1.49.mq5']
      (m,side)=>'{Sequence_Skipped_Bias_'+(side==='BUY'?'B':'S')+'++; GoatGateLog("VETO",OP_'+side+');} // B44 item 4: log only');
  // B54: entry A's term, its armed snapshot and its latch lines are marked "// B54 (spec 3.5)" / "(spec 3.6)" (PR A), entry
  // B's term and latch lines "// B54 (spec 4.3)" / "(spec 4.5" (PR B; test_b54_breakout.cjs, test_b54_orb.cjs and
- // test_b54_no_drift.cjs); the RSI2 line they follow gets its closing paren back.
- const stripped=b49bLegacy(SIGNAL).split('\n').filter(l=>!/int gate_active_[bs]=GoatGateActiveMask\(\);|GoatGateLog\("ALLOW"|\/\/ B50 \(A1\)|\/\/ B51 \(beta-1a\)|\/\/ B54 \(spec (3\.[56]|4\.3)\)|\/\/ B54 \(spec 4\.5[),]/.test(l)).join('\n')
+ // test_b54_no_drift.cjs); the RSI2 line they follow gets its closing paren back. B57 (brk-start-seq): the switch's skip
+ // and record lines are marked "// B57 (brk-start-seq" (test_b57_brk_start_seq.cjs and test_b57_no_drift.cjs).
+ const stripped=b49bLegacy(SIGNAL).split('\n').filter(l=>!/int gate_active_[bs]=GoatGateActiveMask\(\);|GoatGateLog\("ALLOW"|\/\/ B50 \(A1\)|\/\/ B51 \(beta-1a\)|\/\/ B54 \(spec (3\.[56]|4\.3)\)|\/\/ B54 \(spec 4\.5[),]|\/\/ B57 \(brk-start-seq/.test(l)).join('\n')
   .replace(/\) \/\/ B54: the term below closes the condition/g,'))')
   .replace(/\{(Sequence_Skipped_Bias_[BS])\+\+; GoatGateLog\("VETO",OP_(?:BUY|SELL)\);\} \/\/ B44 item 4: log only/g,'$1++;');
  if(b43Signal){assert.equal(stripped,b43Signal,'SignalEntryTrigger is B43 plus the log lines only');ok();}

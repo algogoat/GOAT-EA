@@ -9,9 +9,9 @@ for the whole ladder (every rung of every axis; this module only, the EA runs on
 
 Here the controller (validate_strategy, so EA_INIT_RULES over the reachable values) must give each probe and each ladder
 exactly that rule; scripts/test_b55_init.cjs runs the same files through the EA's OnInit (b50_tick_harness), so the
-mirror and the EA agree on the same files. A0 ships the switch refused (BRK_SEQ_NOT_BUILT, the block's last line): a
-probe that names it passed every earlier rule, and no probe with the switch on is 'ok'. PR A's commit that adds the
-sequence start path removes the rule and turns those probes into 'ok'.
+mirror and the EA agree on the same files. A0 shipped the switch refused (BRK_SEQ_NOT_BUILT, the block's last line), so
+no probe with the switch on was 'ok'. B57's PR A (brk-start-seq), the commit that adds the sequence start path, removed the
+rule and the EA's line together: a probe with the switch on that passes the three B55 rules (and every other) is now 'ok'.
 
 The spec's table (3.7) names a SET each rule must refuse and one it must pass, on committed files: B54's synthetic single
 (scripts/fixtures/b54-axes/brk-nbar-ends.set) and a pool sequence (scripts/fixtures/b54-pool/01-EURCAD-sequence.set), each
@@ -35,7 +35,7 @@ TABLE = json.loads((DIR / 'axes.json').read_text(encoding='utf-8'))
 SCHEMA = contracts('1.49')[0]
 B54_SOURCE = 'a8c6766243ff577bdcfc90495a6de33ce0797c88'   # B54 (V1.49-BETA17-54), the merge of GOAT-EA#306
 B55_LINES = range(5148, 5161)   # GOAT V1.49.mq5's b55-init block
-B55_RULES = ('BRK_SEQ_WITHOUT_BRK', 'BRK_SEQ_WITH_SINGLE', 'BRK_SEQ_WITH_DELAY', 'BRK_SEQ_NOT_BUILT')
+B55_RULES = ('BRK_SEQ_WITHOUT_BRK', 'BRK_SEQ_WITH_SINGLE', 'BRK_SEQ_WITH_DELAY')   # B57 PR A: BRK_SEQ_NOT_BUILT is gone
 NARROWED = 'BRK_WITHOUT_SINGLE'   # line 5128, in the b54-init block: narrowed by the switch, B54's alert and code
 B54_SINGLE = ROOT / 'scripts' / 'fixtures' / 'b54-axes' / 'brk-nbar-ends.set'
 POOL_SEQUENCE = ROOT / 'scripts' / 'fixtures' / 'b54-pool' / '01-EURCAD-sequence.set'
@@ -111,23 +111,24 @@ class B55AxisSetTests(unittest.TestCase):
             with self.subTest(file=entry['file']):
                 self.assertEqual(verdict(read_values((DIR / entry['file']).read_bytes())), entry['ladder'])
 
-    def test_every_rule_is_hit_and_the_switch_is_never_accepted(self):
+    def test_every_rule_is_hit_and_the_switch_is_accepted_only_inside_every_rule(self):
         hit = {rule for entry in TABLE['sets'] for rule in entry['probes'].values()}
         self.assertEqual(hit, set(B55_RULES) | {NARROWED, 'ok'})
-        # A0: the switch is refused as not built, so no probe with the switch on is accepted; with it off, a probe is
-        # accepted or refused by B54's rule alone.
+        self.assertNotIn('BRK_SEQ_NOT_BUILT', {rule['id'] for rule in EA_INIT_RULES})
+        # B57 PR A: with the switch on, a probe is refused by a B55 rule or accepted; with it off, it is accepted or refused by
+        # B54's rule alone.
         for entry in TABLE['sets']:
             switch = entry['lines'].get('BRK_Start_Seq', TABLE['base']['BRK_Start_Seq'])
             for probe, rule in entry['probes'].items():
                 with self.subTest(file=entry['file'], probe=probe):
                     if switch == 'true':
-                        self.assertIn(rule, B55_RULES)
+                        self.assertIn(rule, B55_RULES + ('ok',))
                     else:
                         self.assertIn(rule, ('ok', NARROWED))
-        # The two valid sequences the spec names pass every rule but the not-built one, at every probe and rung.
+        # The two valid sequences the spec names pass every rule, at every probe and rung.
         for name in ('seq-nbar-inside.set', 'seq-pday-inside.set'):
             entry = next(entry for entry in TABLE['sets'] if entry['file'] == name)
-            self.assertEqual(set(entry['probes'].values()) | {entry['ladder']}, {'BRK_SEQ_NOT_BUILT'}, name)
+            self.assertEqual(set(entry['probes'].values()) | {entry['ladder']}, {'ok'}, name)
 
 
 class SpecTableTests(unittest.TestCase):
@@ -149,7 +150,7 @@ class SpecTableTests(unittest.TestCase):
         grid = dict(self.single, Engine_Mode='0')
         self.assertEqual(verdict(grid), 'BRK_WITHOUT_SINGLE')                                                # must refuse
         self.assertEqual(verdict(dict(grid, BRK_Start_Seq='true', Delay_Trade='0', Delay_Trade_Live='0')),   # must pass it
-                         'BRK_SEQ_NOT_BUILT')                                                                # (A0; PR A: ok)
+                         'ok')                                                                               # (B57 PR A)
         self.assertEqual(verdict(self.single), 'ok')                                                         # must pass
 
     def test_brk_seq_without_brk(self):
@@ -168,7 +169,7 @@ class SpecTableTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r'Rule BRK_SEQ_WITH_DELAY .*\(reachable through the optimization range of Delay_Trade_Live\)'):
             validate_strategy(dict(inside, Delay_Trade_Live='0||0||1||1||Y'), SCHEMA)
         for name in ('seq-nbar-inside.set', 'seq-pday-inside.set'):                                          # must pass it
-            self.assertEqual(verdict(self.seq[name]), 'BRK_SEQ_NOT_BUILT', name)                             # (A0; PR A: ok)
+            self.assertEqual(verdict(self.seq[name]), 'ok', name)                                            # (B57 PR A)
 
     def test_the_third_proof_b54s_own_schema_keeps_b54s_rule(self):
         b54 = b54_schema()

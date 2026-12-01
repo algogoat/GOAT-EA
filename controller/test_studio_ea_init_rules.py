@@ -26,6 +26,26 @@ def b54_schema():
     return json.loads(blob.decode('utf-8-sig'))
 
 
+B56_SOURCE = '5a07056fce93b00656d5a45d7fe36d543660032d'   # B56 (V1.49-BETA17-56), claude-pc/b56-line, the base of the B57 line
+
+
+def b56_schema():
+    """B57 (PR A, the third proof on B56's schema): B56's own contracts/v149/inputs.json, as committed at B56_SOURCE."""
+    blob = subprocess.run(['git', 'show', B56_SOURCE + ':controller/contracts/v149/inputs.json'], cwd=REPO, capture_output=True,
+                          check=True).stdout
+    return json.loads(blob.decode('utf-8-sig'))
+
+
+def check_ea_init_with(table, values, schema):
+    """_enforce over `table` (a rule table under test): None when it accepts, else the refusal's text."""
+    from studio_ea_init_rules import _enforce
+    try:
+        _enforce(table, values, schema, EA_INIT_CODE, 'the EA refuses this SET at initialization.')
+    except ValueError as refusal:
+        return str(refusal)
+    return None
+
+
 def defaults(schema):
     return {name: schema_default(name, definition, schema['defines']) for name, definition in schema['inputs'].items()}
 
@@ -161,40 +181,34 @@ class PortedRuleTests(RuleCase):
     }
 
     # B55 (docs/b55/BREAKOUT_SEQUENCE_SPEC.md 3.7, GOAT V1.49.mq5:5148-5160): breakout A as a grid sequence's first order.
-    # SEQ is a valid breakout sequence (the grid engine, a breakout mode, the switch, both delays 0). A0 ships the switch
-    # refused (BRK_SEQ_NOT_BUILT, the block's last line), so a "good" SET with the switch on passes every rule but that one
-    # (passes_or_unbuilt): it is refused only by BRK_SEQ_NOT_BUILT, and so by no earlier rule. PR A removes that rule.
+    # SEQ is a valid breakout sequence (the grid engine, a breakout mode, the switch, both delays 0). A0 shipped the switch
+    # refused as not built (BRK_SEQ_NOT_BUILT); B57's PR A (brk-start-seq) builds the start path and removed that rule with the
+    # EA's line, so a "good" SET with the switch on now passes every rule.
     SEQ = dict(Engine_Mode='0', BRK_Mode='1', BRK_Start_Seq='true', Delay_Trade='0', Delay_Trade_Live='0')
     B55_CASES = {
-        'BRK_SEQ_WITHOUT_BRK': (dict(BRK_Start_Seq='false'), dict(BRK_Start_Seq='true')),
-        'BRK_SEQ_WITH_SINGLE': (NBAR, dict(NBAR, BRK_Start_Seq='true')),
+        'BRK_SEQ_WITHOUT_BRK': (SEQ, dict(SEQ, BRK_Mode='0')),
+        'BRK_SEQ_WITH_SINGLE': (SEQ, dict(NBAR, BRK_Start_Seq='true')),
         'BRK_SEQ_WITH_DELAY': (SEQ, dict(SEQ, Delay_Trade='1')),
-        'BRK_SEQ_NOT_BUILT': (dict(SEQ, BRK_Start_Seq='false', Engine_Mode='1', Single_SL_ATR='1.0', Mode_Bias_Exit='0'), SEQ),
     }
-    UNBUILT = {'BRK_SEQ_NOT_BUILT'}
-
-    def passes_or_unbuilt(self, **changes):
-        try:
-            validate_strategy(self.values(**changes), self.schema)
-        except ValueError as refusal:
-            found = re.search(r'Rule (\w+) \(', str(refusal))
-            self.assertTrue(found and found[1] in self.UNBUILT, str(refusal))
-            return found[1]
-        return None
 
     def test_every_ported_rule_has_a_passing_and_a_failing_set(self):
         self.assertEqual(set(self.CASES) | set(self.B50_CASES) | set(self.B54_CASES) | set(self.B55_CASES),
                          {rule['id'] for rule in EA_INIT_RULES})
-        self.assertEqual([rule['id'] for rule in EA_INIT_RULES if rule['id'].endswith('_NOT_BUILT')], ['BRK_SEQ_NOT_BUILT'],
-                         'PR B: every mode value has its term; B55 A0: the sequence switch has no start path yet')
+        self.assertEqual([rule['id'] for rule in EA_INIT_RULES if rule['id'].endswith('_NOT_BUILT')], [],
+                         'PR B: every mode value has its term; B57 PR A: the sequence switch has its start path')
         for rule_id, (good, bad) in self.B54_CASES.items():
             with self.subTest(rule=rule_id):
                 self.passes(**good)
                 self.refused(rule_id, **bad)
         for rule_id, (good, bad) in self.B55_CASES.items():
             with self.subTest(rule=rule_id):
-                self.assertEqual(self.passes_or_unbuilt(**good), 'BRK_SEQ_NOT_BUILT' if good.get('BRK_Start_Seq') == 'true' else None)
+                self.passes(**good)
                 self.refused(rule_id, **bad)
+        # B57 (PR A): both breakout modes as a sequence, the switch's every neighbour on the grid: a valid sequence each.
+        for good in (self.SEQ, dict(self.SEQ, BRK_Mode='2'), dict(self.SEQ, Reverse_Seq='true'), dict(self.SEQ, BRK_Once_Per_Level='false'),
+                     dict(self.SEQ, BRK_Mode='2', BRK_TF_='240', BRK_Buffer_ATR='0.5'), dict(self.SEQ, Allow_Opposite_Seq='false', Mode_Trade='1')):
+            with self.subTest(good=good):
+                self.passes(**good)
         # B54: a schema without the B54 group (B53's, so without B55's either) carries none of their rules and every other
         # one; a B54 schema that lost one of its inputs or labels fails closed.
         b54 = set(self.B54_CASES)
@@ -253,13 +267,13 @@ class PortedRuleTests(RuleCase):
     def test_b55_the_switch_narrows_brk_without_single_and_a_b54_schema_keeps_b54s_rule(self):
         # Spec 3.7's table for the changed rule, and spec 7's trap. Under this tree's schema: a breakout on the grid engine
         # without the switch is refused by BRK_WITHOUT_SINGLE with B54's alert (must refuse); the same SET with the switch
-        # and both delays 0 passes it (must pass: in A0 it ends at BRK_SEQ_NOT_BUILT, and so at no earlier rule); a breakout
+        # and both delays 0 passes it (must pass; B57's PR A: it passes every rule, A0's not-built refusal is gone); a breakout
         # single passes as before.
         grid = dict(BRK_Mode='1', Engine_Mode='0')
         message = self.refused('BRK_WITHOUT_SINGLE', **grid)
         self.assertIn('(GOAT V1.49.mq5:5128) fails for BRK_Mode=1 (BRK_NBar), Engine_Mode=0 (Engine_Grid), BRK_Start_Seq=false. EA alert: '
                       '"Initialization Failed: BRK_Mode needs the single-trade engine (Engine_Mode=Engine_Single)."', message)
-        self.assertEqual(self.passes_or_unbuilt(**dict(grid, BRK_Start_Seq='true', Delay_Trade='0', Delay_Trade_Live='0')), 'BRK_SEQ_NOT_BUILT')
+        self.passes(**dict(grid, BRK_Start_Seq='true', Delay_Trade='0', Delay_Trade_Live='0'))
         self.passes(**self.NBAR)
         self.refused('BRK_WITHOUT_SINGLE', **dict(grid, BRK_Mode='2'))
         # A switch on a ladder is not a thing (an sinput is never an axis): validate_strategy refuses the tuple itself.
@@ -299,6 +313,25 @@ class PortedRuleTests(RuleCase):
         with self.assertRaisesRegex(ValueError, EA_INIT_SCHEMA_CODE + ': this input schema has no Delay_Trade_Live for EA init rule '
                                     'BRK_SEQ_WITH_DELAY'):
             applicable_rules(damaged)
+        # B57 (PR A, brk-start-seq): with A0's not-built rule gone, BRK_WITHOUT_SINGLE is the only rule that refuses a breakout on
+        # the grid engine, so the trap above is what keeps B54's schema closed: with the trapped shape, B54's schema has no rule
+        # left that would refuse it (fail open); with the port's shape it refuses with B54's alert.
+        self.assertEqual([r['id'] for r in applicable_rules(b54) if r['id'] in ('BRK_WITHOUT_SINGLE', 'BRK_SEQ_NOT_BUILT')],
+                         ['BRK_WITHOUT_SINGLE'])
+        fail_open = tuple(trapped if r['id'] == 'BRK_WITHOUT_SINGLE' else r for r in EA_INIT_RULES)
+        self.assertNotIn('BRK_WITHOUT_SINGLE', [r['id'] for r in applicable_rules(b54, fail_open)])
+        self.assertIsNone(check_ea_init_with(fail_open, self.values(**grid), b54))   # the fail-open the port's shape prevents
+        self.assertIn('Rule BRK_WITHOUT_SINGLE (', check_ea_init_with(EA_INIT_RULES, self.values(**grid), b54))
+        # And on B56's own schema (5a07056, the build B57 stacks on; it declares the switch): this tree's rules, B54's refusal
+        # with the switch off, and a breakout sequence with it on valid in both modes; the grid's default delays (1, 1) refused.
+        b56 = b56_schema()
+        self.assertEqual(b56['inputs'], SCHEMAS['1.49']['inputs'])
+        self.assertEqual([r['id'] for r in applicable_rules(b56)], [r['id'] for r in applicable_rules(SCHEMAS['1.49'])])
+        self.schema = b56
+        self.refused('BRK_WITHOUT_SINGLE', **grid)
+        self.passes(**dict(grid, BRK_Start_Seq='true', Delay_Trade='0', Delay_Trade_Live='0'))
+        self.passes(**dict(grid, BRK_Mode='2', BRK_Start_Seq='true', Delay_Trade='0', Delay_Trade_Live='0'))
+        self.refused('BRK_SEQ_WITH_DELAY', **dict(grid, BRK_Start_Seq='true'))
 
     def test_the_ny_session_mirrors_the_eas_parse(self):
         # GOAT V1.49.mq5:5055-5066: one '-', one ':' per half, hours of one or two digits, two-digit minutes.
@@ -773,10 +806,12 @@ class InventoryTests(unittest.TestCase):
         # B55 (spec 3.7, A0) adds 5: 3 INIT_PARAMETERS_INCORRECT (the switch without a breakout mode, with the single engine,
         # with a delay; ported) and 2 INIT_FAILED (the switch on a live chart, not ported; the switch itself while the tree
         # has no sequence start path, ported, which PR A removes). Line 5128 is narrowed in place and adds nothing.
-        self.assertEqual((len(self.returns), len(self.removals), len(self.sites)), (112, 8, 116))
+        # B57 (PR A, brk-start-seq) removes 1: A0's not-built INIT_FAILED (5159, BRK_SEQ_NOT_BUILT), replaced in place by a
+        # three-line block, so no later OnInit line moves. Line 5070 is widened in place and adds nothing.
+        self.assertEqual((len(self.returns), len(self.removals), len(self.sites)), (111, 8, 115))
         self.assertEqual(list(self.returns.values()).count('INIT_PARAMETERS_INCORRECT'), 71)
         self.assertEqual((sum(len(r['lines']) for r in EA_INIT_RULES), sum(len(r['lines']) for r in TESTER_INIT_RULES),
-                          sum(len(e['lines']) for e in NOT_PORTED)), (61, 4, 51))
+                          sum(len(e['lines']) for e in NOT_PORTED)), (60, 4, 51))
         # The removal-only paths (no INIT_* return on the line): name mismatch, the two download removals, and
         # the unreachable removal after the dashboard-cancel return.
         self.assertEqual(sorted(self.removals - set(self.returns)), [4434, 4545, 4562, 4837])

@@ -6,14 +6,15 @@
 //    files to validate_strategy and checks the same table, so the EA and its mirror agree on every probe.
 // 2. Spec 3.7's table on committed files: B54's synthetic single (b54-axes/brk-nbar-ends.set) and a pool sequence
 //    (b54-pool/01-EURCAD-sequence.set), each as committed (must pass) and with the named lines changed (must refuse).
-// 3. The switch while the tree has no sequence start path: refused at OnInit, in the tester (the not-built line) and on a
-//    live chart (INIT_FAILED either way; the tester-only line comes first there). The tree has a start path when code
-//    outside the two init blocks reads BRK_Start_Seq; the commit that adds one removes the not-built line, or this test
-//    fails both ways. A0 has none.
+// 3. The switch and the start path: the tree has a start path when code outside the two init blocks reads BRK_Start_Seq.
+//    Without one the switch must be refused at OnInit, in the tester (A0's not-built line) and on a live chart; with one
+//    (B57's PR A, brk-start-seq: SignalEntryTrigger, the ATR handles, the helpers) a valid sequence must init in the tester.
+//    The commit that adds the path removes the not-built line, or this test fails both ways.
 // 4. The live-chart rule (NOT_PORTED): the tester-only alert on a live chart, next to its accepted neighbour (the same
 //    chart with the switch off).
 // 5. Load-bearing: mutants of the entrypoint (line 5128's narrowing dropped, line 5128 dropped, each b55-init rule
-//    disabled, the delay rule reading one delay only, the not-built line removed) must each be caught.
+//    disabled, the delay rule reading one delay only, A0's not-built line put back, the start path taken out with the
+//    not-built line still gone) must each be caught.
 // What it does not prove: compile cleanliness (MetaEditor), MT5's own SET reader, or any trade. Flags-off equality with
 // B54 on the pool is gate 0 (scripts/test_b55_gate0.cjs, controller/test_b55_gate0.py).
 'use strict';
@@ -23,7 +24,8 @@ const DIR=path.join(__dirname,'fixtures','b55-axes');
 const TABLE=JSON.parse(fs.readFileSync(path.join(DIR,'axes.json'),'utf8'));
 const CODE={INIT_FAILED:H.API_CONSTANTS.INIT_FAILED,INIT_PARAMETERS_INCORRECT:H.API_CONSTANTS.INIT_PARAMETERS_INCORRECT};
 const SEQ_LIVE='Initialization Failed: BRK_Start_Seq is tester-only in B55; use BRK_Start_Seq=false on a live chart.';
-const NOT_BUILT='BRK_SEQ_NOT_BUILT';
+// A0's refusal of the switch, which B57's PR A removed with the controller's BRK_SEQ_NOT_BUILT (the mutant below puts it back).
+const NOT_BUILT_LINE='   if(BRK_Start_Seq)                                        {Alert("Initialization Failed: BRK_Start_Seq=true is not built in this build yet (it has no sequence start path)."); return INIT_FAILED;}';
 
 // A SET as MT5 writes it (UTF-16LE with a BOM): name=value, or name=value||start||step||stop||Y/N.
 function parse(buf,name){
@@ -83,7 +85,7 @@ function table(files){
  const seq=current(files,path.join(DIR,'seq-nbar-inside.set')).values,pday=current(files,path.join(DIR,'seq-pday-inside.set')).values;
  const grid={...single,Engine_Mode:0};
  expect('BRK_WITHOUT_SINGLE must refuse brk-nbar-ends.set on the grid engine',init(files,grid),'BRK_WITHOUT_SINGLE');
- expect('BRK_WITHOUT_SINGLE must pass it with the switch and both delays 0',init(files,{...grid,BRK_Start_Seq:true,Delay_Trade:0,Delay_Trade_Live:0}),NOT_BUILT);   // A0; PR A: ok
+ expect('BRK_WITHOUT_SINGLE must pass it with the switch and both delays 0',init(files,{...grid,BRK_Start_Seq:true,Delay_Trade:0,Delay_Trade_Live:0}),'ok');   // B57 PR A (A0: not built)
  expect('BRK_WITHOUT_SINGLE must pass brk-nbar-ends.set',init(files,single),'ok');
  expect('BRK_SEQ_WITHOUT_BRK must refuse the pool sequence with the switch',init(files,{...pool,BRK_Start_Seq:true}),'BRK_SEQ_WITHOUT_BRK');
  expect('BRK_SEQ_WITHOUT_BRK must pass the pool sequence',init(files,pool),'ok');
@@ -92,8 +94,8 @@ function table(files){
  expect('BRK_SEQ_WITH_DELAY must refuse seq-nbar-inside.set with Delay_Trade=1',init(files,{...seq,Delay_Trade:1}),'BRK_SEQ_WITH_DELAY');
  expect('BRK_SEQ_WITH_DELAY must refuse seq-nbar-inside.set with Delay_Trade_Live=1',init(files,{...seq,Delay_Trade_Live:1}),'BRK_SEQ_WITH_DELAY');
  expect('BRK_SEQ_WITH_DELAY must refuse a negative delay',init(files,{...seq,Delay_Trade:-1}),'BRK_SEQ_WITH_DELAY');
- expect('BRK_SEQ_WITH_DELAY must pass seq-nbar-inside.set',init(files,seq),NOT_BUILT);   // A0; PR A: ok
- expect('BRK_SEQ_WITH_DELAY must pass seq-pday-inside.set',init(files,pday),NOT_BUILT);  // A0; PR A: ok
+ expect('BRK_SEQ_WITH_DELAY must pass seq-nbar-inside.set',init(files,seq),'ok');   // B57 PR A (A0: not built)
+ expect('BRK_SEQ_WITH_DELAY must pass seq-pday-inside.set',init(files,pday),'ok');  // B57 PR A (A0: not built)
  return problems;
 }
 
@@ -112,7 +114,7 @@ function notBuilt(files){
  const problems=[],seq=current(files,path.join(DIR,'seq-nbar-inside.set')).values;
  const tester=init(files,seq),live=init(files,seq,{tester:false});
  if(!startPath(files[H.MAIN])){
-  if(rule(tester)!==NOT_BUILT) problems.push('the tree has no sequence start path, but the tester gives '+show(tester));
+  if(tester.ok||tester.code!==CODE.INIT_FAILED) problems.push('the tree has no sequence start path, but the tester gives '+show(tester));
   if(live.ok||live.code!==CODE.INIT_FAILED) problems.push('the tree has no sequence start path, but a live chart gives '+show(live));
  }else{
   if(!tester.ok) problems.push('the tree has a sequence start path, but the tester gives '+show(tester));
@@ -139,28 +141,39 @@ assert.ok(tree[H.MAIN].indexOf('// B55:end b55-init')<tree[H.MAIN].indexOf('Goat
 const {runs}=axes(tree);
 const problems=all(tree);
 assert.deepEqual(problems,[],'b55-init on the tree');
-assert.equal(startPath(tree[H.MAIN]),false,'A0: no code outside the init blocks reads BRK_Start_Seq (the start path is PR A\'s)');
+assert.equal(startPath(tree[H.MAIN]),true,'B57 PR A: code outside the init blocks reads BRK_Start_Seq (the start path)');
+assert.ok(!tree[H.MAIN].includes(NOT_BUILT_LINE),'B57 PR A: A0\'s not-built line is gone');
 
 // 5. Mutants.
 const mutate=(from,to,count=1)=>{const n=tree[H.MAIN].split(from).length-1;assert.equal(n,count,'mutant anchor '+JSON.stringify(from));return {...tree,[H.MAIN]:tree[H.MAIN].split(from).join(to)};};
+// The start path taken out: every read of the switch outside the two init blocks reads false, the not-built line still gone.
+function withoutStartPath(main){
+ let block=null;
+ return main.split('\n').map(line=>{
+  const begin=line.match(/\/\/ (B5[45]):begin (b54-init|b55-init)\b/),end=line.match(/\/\/ (B5[45]):end (b54-init|b55-init)\b/);
+  if(begin){block=begin[2];return line;}
+  if(end){block=null;return line;}
+  if(block!==null)return line;
+  const at=line.indexOf('//'),code=at<0?line:line.slice(0,at),rest=at<0?'':line.slice(at);
+  return code.replace(/\bBRK_Start_Seq\b/g,'false')+rest;
+ }).join('\n');
+}
 const MUTANTS=[
  ['line 5128\'s narrowing dropped (B54\'s line back)',mutate('Engine_Mode!=Engine_Single && !BRK_Start_Seq)','Engine_Mode!=Engine_Single)'),'seq-nbar-inside.set current: OnInit gives BRK_WITHOUT_SINGLE'],
  ['line 5128 dropped, not just narrowed',mutate('if(BRK_Mode!=BRK_Disabled && Engine_Mode!=Engine_Single && !BRK_Start_Seq)','if(false && BRK_Mode!=BRK_Disabled && Engine_Mode!=Engine_Single && !BRK_Start_Seq)'),'grid-nbar-switch-off.set current: OnInit gives ok'],
- ['the grid-engine rule disabled (the switch on a single)',mutate('if(BRK_Start_Seq && Engine_Mode==Engine_Single)','if(false && BRK_Start_Seq && Engine_Mode==Engine_Single)'),'seq-single.set current: OnInit gives BRK_SEQ_NOT_BUILT'],
- ['the breakout-mode rule disabled',mutate('if(BRK_Start_Seq && BRK_Mode==BRK_Disabled)','if(false && BRK_Start_Seq && BRK_Mode==BRK_Disabled)'),'seq-no-mode.set current: OnInit gives BRK_SEQ_NOT_BUILT'],
- ['the delay rule dropped',mutate('if(BRK_Start_Seq && (Delay_Trade!=0 || Delay_Trade_Live!=0))','if(false && BRK_Start_Seq && (Delay_Trade!=0 || Delay_Trade_Live!=0))'),'seq-nbar-delay-trade.set current: OnInit gives BRK_SEQ_NOT_BUILT'],
- ['the delay rule reads Delay_Trade only',mutate('(Delay_Trade!=0 || Delay_Trade_Live!=0)','(Delay_Trade!=0)'),'seq-nbar-delay-live.set Delay_Trade_Live@stop: OnInit gives BRK_SEQ_NOT_BUILT'],
- ['the delay rule reads Delay_Trade_Live only',mutate('(Delay_Trade!=0 || Delay_Trade_Live!=0)','(Delay_Trade_Live!=0)'),'seq-nbar-delay-trade.set current: OnInit gives BRK_SEQ_NOT_BUILT'],
+ ['the grid-engine rule disabled (the switch on a single)',mutate('if(BRK_Start_Seq && Engine_Mode==Engine_Single)','if(false && BRK_Start_Seq && Engine_Mode==Engine_Single)'),'seq-single.set current: OnInit gives ok'],
+ ['the breakout-mode rule disabled',mutate('if(BRK_Start_Seq && BRK_Mode==BRK_Disabled)','if(false && BRK_Start_Seq && BRK_Mode==BRK_Disabled)'),'seq-no-mode.set current: OnInit gives ok'],
+ ['the delay rule dropped',mutate('if(BRK_Start_Seq && (Delay_Trade!=0 || Delay_Trade_Live!=0))','if(false && BRK_Start_Seq && (Delay_Trade!=0 || Delay_Trade_Live!=0))'),'seq-nbar-delay-trade.set current: OnInit gives ok'],
+ ['the delay rule reads Delay_Trade only',mutate('(Delay_Trade!=0 || Delay_Trade_Live!=0)','(Delay_Trade!=0)'),'seq-nbar-delay-live.set Delay_Trade_Live@stop: OnInit gives ok'],
+ ['the delay rule reads Delay_Trade_Live only',mutate('(Delay_Trade!=0 || Delay_Trade_Live!=0)','(Delay_Trade_Live!=0)'),'seq-nbar-delay-trade.set current: OnInit gives ok'],
  ['the live-chart rule disabled',mutate('if(BRK_Start_Seq && !MQLInfoInteger(MQL_TESTER))','if(false && BRK_Start_Seq && !MQLInfoInteger(MQL_TESTER))'),'the N-bar sequence on a live chart'],
- ['the not-built line removed, no start path',mutate('if(BRK_Start_Seq)                                        {Alert(','if(false && BRK_Start_Seq) {Alert('),'the tree has no sequence start path, but the tester gives ok'],
+ ['A0\'s not-built line put back beside the start path',mutate('// B57:begin brk-start-seq\n   GoatBrkSeqReset();',NOT_BUILT_LINE+'\n// B57:begin brk-start-seq\n   GoatBrkSeqReset();'),'the tree has a sequence start path, but the tester gives code'],
+ ['the start path taken out, the not-built line still gone',{...tree,[H.MAIN]:withoutStartPath(tree[H.MAIN])},'the tree has no sequence start path, but the tester gives ok'],
 ];
 for(const [name,files,want] of MUTANTS){
  const found=all(files);
  assert.ok(found.some(p=>p.includes(want)),'mutant "'+name+'" is caught ('+want+'): '+JSON.stringify(found.slice(0,3)));
 }
-// The other way: a start path without the not-built line removed (the switch read outside the init blocks) is caught too.
-{const withPath={...tree,[H.MAIN]:tree[H.MAIN].replace('// B55:end b55-init','// B55:end b55-init\n   if(BRK_Start_Seq) Print("B55 mutant: a start path");')};
- assert.equal(startPath(withPath[H.MAIN]),true);
- assert.ok(notBuilt(withPath).some(p=>p.includes('the tree has a sequence start path, but the tester gives')),'a start path beside the not-built line is caught');}
-console.log('b55_init: '+TABLE.sets.length+' axis SETs, '+runs+' OnInit probes as axes.json names; '+table(tree).length+' spec-table problems; the switch refused as not built (tester and live); '
- +live(tree).length+' live-chart problems; '+(MUTANTS.length+1)+' mutants caught');
+assert.equal(startPath(withoutStartPath(tree[H.MAIN])),false,'the start-path mutant reads the switch nowhere outside the init blocks');
+console.log('b55_init: '+TABLE.sets.length+' axis SETs, '+runs+' OnInit probes as axes.json names; '+table(tree).length+' spec-table problems; the switch accepted in the tester with the start path (B57 PR A), refused live; '
+ +live(tree).length+' live-chart problems; '+MUTANTS.length+' mutants caught');

@@ -623,12 +623,10 @@ EA_INIT_RULES = (
           'Initialization Failed: BRK_Start_Seq needs Delay_Trade=0 and Delay_Trade_Live=0 (the break opens the sequence\'s '
           'first position).',
           lambda v: bool(v['BRK_Start_Seq']) and (v['Delay_Trade'] != 0 or v['Delay_Trade_Live'] != 0)),
-    # B55 (A0, spec 3.7): the tree has no sequence start path yet, so the switch is refused here and in the EA (INIT_FAILED,
-    # the block's last line) until PR A's commit that adds the path removes both (the inventory test keeps them in step).
-    _rule('BRK_SEQ_NOT_BUILT', [5159], 'BRK_Start_Seq=true is not built in this build yet', ['BRK_Start_Seq'], {},
-          'BRK_Start_Seq (A0: the sequence start path is not built; PR A removes this rule)',
-          'Initialization Failed: BRK_Start_Seq=true is not built in this build yet (it has no sequence start path).',
-          lambda v: bool(v['BRK_Start_Seq'])),
+    # B57 (brk-start-seq, PR A of the spec; GOAT-EA#311 ruling 6789761527 Q12): the tree has the sequence start path, so A0's
+    # BRK_SEQ_NOT_BUILT (GOAT V1.49.mq5:5159, INIT_FAILED) went with the EA's not-built line, in the same commit (the inventory
+    # test keeps them in step). A breakout sequence that passes the three rules above, B54's BRK_* ranges and every other rule
+    # is valid. The live-chart rule stays NOT_PORTED (5156).
 )
 
 # OnInit refusals that depend on input values plus the strategy-tester context only. A SET can be valid on a live

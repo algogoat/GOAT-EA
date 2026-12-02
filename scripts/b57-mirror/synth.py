@@ -7,7 +7,7 @@ import os, sys, hashlib, importlib.util, tempfile, json
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-PIN_PATH = r"G:\GOAT-Build-Artifacts\claude-pc-ops\research\hunt-wave-1126\thrush-rows\tool\profiler.py"
+PIN_PATH = os.environ.get("E44C2533_PROFILER") or os.path.join(HERE, "profiler.py")   # the repo copy, byte-identical to the Ops PC's (sha checked below)
 PIN_SHA = "e44c25336c9c64cff8323a77ab34b4e6ecf769ab2a7a57dd875dfd693191de0a"
 B57_PATH = os.environ.get("B57_MIRROR_UNDER_TEST") or os.path.join(HERE, "profiler_b57.py")   # a mutant copy, for mutation runs only
 sha = lambda p: hashlib.sha256(open(p, "rb").read()).hexdigest()

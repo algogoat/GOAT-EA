@@ -243,6 +243,7 @@ class SwitchOffIsE44c2533(unittest.TestCase):
         cat = r"C:\Users\web\AppData\Local\Programs\GOAT Command Center Optimizer\resources\goat-suite\catalog\templates\Hawk Trend Breakout.set"
         aw = r"G:\GOAT-Build-Artifacts\interim-ops-20261108\round14a-cadence\abnormal-week"
         if not os.path.exists(cat): self.skipTest("catalog not installed")
+        if not os.path.isdir(aw): self.skipTest("the Ops PC's abnormal-week bars are not on this machine")
         out = []
         for mod in (PIN, B):
             m5, point, src = mod.load_m5([os.path.join(aw, "bars", "bars-t3")], "EURUSD"); m1 = mod.load_m1(os.path.join(aw, "bars-m1", "bars-t3"), "EURUSD")

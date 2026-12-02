@@ -1,0 +1,126 @@
+{
+ "purpose": "The CumPartial money test (Claude-Mac goatai#2943 7355479285 item 4): T3's 12-02 CumPartial proof pass; the BUY sequence started Friday 2026.10.23 02:36 held levels over the weekend and on Monday 10.26 17:14 partly closed a level that carried the Friday x3 charge.",
+ "bars": {
+  "file": "bars.npz",
+  "m5": {
+   "rows": 3584,
+   "first": 1791853200,
+   "last": 1793318100,
+   "slice": "[2026-10-13 00:00, 2026-10-30 00:00) server time"
+  },
+  "m1": {
+   "rows": 11014,
+   "first": 1792458000,
+   "last": 1793318340,
+   "slice": "[2026-10-20 00:00, 2026-10-30 00:00) server time"
+  },
+  "source": {
+   "export": "Ops PC G:\\GOAT-Build-Artifacts\\interim-ops-20261108\\round14a-cadence\\abnormal-week\\bars-w12-20261114 (T3 WS30, server time; the bars regression 3 ran on)",
+   "m5_npy_sha256": "b8336e8dd3bad1745dcc10f2ca4b3aa26182837ef731992fdd33080cc06e459a",
+   "m1_npy_sha256": "1abf2d9470ddf6c94f54a673aa55fa0921107fbec6f44192f4f67df0ff9fbd2e"
+  },
+  "note": "The mirror on this slice ([2026-10-20, 2026-10-30)) gives the same start, cuts (time, level, lots, price, money), swap charges and exit for the 10.23 02:36 BUY sequence as on the full window 2026.10.12-2026.11.14 (checked by make_cp_fixture.py, 12-02)."
+ },
+ "set": {
+  "file": "b57cp-nbar-built-cumpartial__current.set",
+  "sha256": "57917c1acc8319972ee344875e5e02e7547a312cfbff29b3d533046c7b271962",
+  "what": "check 3's NBar-as-built SET with hawk base db36010a's CumPartial ladder (Mode_Lots_Prog=5, Partial_Profit_Factor 20, Lots_Exponent 1.5, Lots_Factor 1.3, Max_Seq_Trades 8), BRK_Start_Seq on, Risk with the MLPS hard close, Ledger_Mode=0"
+ },
+ "receipt": {
+  "file": "swap-receipt-t3-ws30-20261202T1821Z.json",
+  "sha256": "3019b107d7e96d5647049a34f159d687cf3584f83b03d85b0a202e8c7eeb9dc2",
+  "what": "T3's live WS30 swap spec, read 2026-12-02 18:21Z; equal to the 19:42Z read that brackets the pass"
+ },
+ "deals": {
+  "file": "deals.json",
+  "sha256": "ec35717e240021e7bcc5f5236c37408bdfec5eeb10573a91ff59c5c2bbe8698c",
+  "what": "the tester's deals of the target sequence (IN buy, OUT sell) from the member's deals.json"
+ },
+ "ea": {
+  "source": "T3 12-02 19:44Z, agent Agent-127.0.0.1-3025, B57 65f12529 (terminal64 / metatester64 5.0.0.6230); hold-up fex5-b57-t3-cp-1202 member H36620f8dd350463c_00001",
+  "commission_per_lot_per_side": 0.35
+ },
+ "mirror_cuts": [
+  [
+   "2026-10-23 18:00",
+   4,
+   0.12,
+   0.1,
+   false,
+   52381.0,
+   0.5,
+   -0.04,
+   0.0,
+   0.46
+  ],
+  [
+   "2026-10-26 17:14",
+   5,
+   0.23,
+   0.08,
+   false,
+   52588.0,
+   34.48,
+   -0.03,
+   -1.89,
+   33.02
+  ]
+ ],
+ "mirror_charges": [
+  [
+   "2026-10-24 00:00",
+   6,
+   -9.93,
+   3
+  ],
+  [
+   "2026-10-27 00:00",
+   6,
+   -2.69,
+   1
+  ],
+  [
+   "2026-10-28 00:00",
+   6,
+   -2.69,
+   1
+  ]
+ ],
+ "mirror_exit": [
+  [
+   "2026-10-28 23:01",
+   "stop",
+   6
+  ]
+ ],
+ "tool": {
+  "file": "G:\\GOAT-Build-Artifacts\\claude-pc-ops\\research\\b57-cumpartial\\tools\\make_cp_fixture.py",
+  "sha256": "8403965d98d86a935bab313777134276cbec91292ef5e9f0bff74eeb2d386b89",
+  "profiler": {
+   "path": "C:\\Users\\web\\Documents\\GOAT Development Worktrees\\GOAT-EA\\b57-cumpartial-money\\scripts\\b57-mirror\\profiler_b57.py",
+   "sha256": "caa712990e79e4d32d97c21f69d0ce182d4a5649f6d480b349197a0666ae8499"
+  }
+ },
+ "rechecked": [
+  {
+   "date": "2026-12-02",
+   "profiler_sha256": "8a15c4d0094d6335af3fa6248f91350fda335f3863ca9f0e072eb82142d41970",
+   "tool": {
+    "file": "verify_cp_fixture.py (Ops PC research\\b57-cumpartial\\tools)",
+    "sha256": "bcce7ae8f5689bd2da348a2dec26388e8efda448b1c7c41693e6a1153aa4747b"
+   },
+   "result": "IDENTICAL: on this fixture's bars.npz the final profiler gives the same start, cuts (with the realized and the P/L after each), swap charges and exit for the 10.23 02:36 BUY sequence as on the full window 2026.10.12-2026.11.14",
+   "note": "a pre-commit copy of the fix"
+  },
+  {
+   "date": "2026-12-02",
+   "profiler_sha256": "6d85df4a46b0c49aa154012fa8d17e80c179825d65c3294a6d550c17e1bb2901",
+   "tool": {
+    "file": "verify_cp_fixture.py (Ops PC research\\b57-cumpartial\\tools)",
+    "sha256": "bcce7ae8f5689bd2da348a2dec26388e8efda448b1c7c41693e6a1153aa4747b"
+   },
+   "result": "IDENTICAL: on this fixture's bars.npz the final profiler gives the same start, cuts (with the realized and the P/L after each), swap charges and exit for the 10.23 02:36 BUY sequence as on the full window 2026.10.12-2026.11.14",
+   "note": "the committed profiler"
+  }
+ ]
+}

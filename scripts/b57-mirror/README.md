@@ -116,9 +116,9 @@ the profiler's command line `--b57-starts-out` round-trips into a PASS; a line i
 
 **Why.** Regression 3's one miss: NBar reversed `02eabfa6`, the BUY sequence started 11-03 06:00. The EA's sequence P/L is
 realized + the sum of POSITION_PROFIT + POSITION_SWAP over the open levels (GOAT V1.49.mq5:1941-1955). Three levels were held
-over the 11-03/11-04 rollover; the EA crossed the 500 limit at 05:03:20 and started again at 05:04. Without swap the mirror was
-still inside the limit at that tick (price P/L -492.62; the three closing deals booked -8.04 swap, the gap to the cent). It
-crossed at 05:06 and started at 05:07.
+over the 11-03/11-04 rollover; the EA crossed the MLPS limit at 05:03:20 and started again at 05:04. Without swap the mirror was
+still inside the limit at that tick; the swap booked on the three closing deals is the gap, to the cent. It crossed at 05:06 and
+started at 05:07.
 
 **What is counted.** At each server midnight every open level is charged lots x `swap_long` (buy) or `swap_short` (sell) in
 points x point x tick_value / tick_size. The day that ENDS at the midnight sets the multiplier: x3 on `swap_rollover3days`, x0

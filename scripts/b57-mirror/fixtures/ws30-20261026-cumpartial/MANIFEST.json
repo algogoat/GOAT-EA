@@ -33,7 +33,7 @@
  },
  "deals": {
   "file": "deals.json",
-  "sha256": "c955b92cba27c39f75be57cd25ea8a86b1b45af34c808dc2e62e0af85d027097",
+  "sha256": "ec35717e240021e7bcc5f5236c37408bdfec5eeb10573a91ff59c5c2bbe8698c",
   "what": "the tester's deals of the target sequence (IN buy, OUT sell) from the member's deals.json"
  },
  "ea": {

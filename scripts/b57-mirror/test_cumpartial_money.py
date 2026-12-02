@@ -33,7 +33,7 @@ DEALS = os.path.join(FIX, "deals.json")
 PINS = {SET: "57917c1acc8319972ee344875e5e02e7547a312cfbff29b3d533046c7b271962",
         REC: "3019b107d7e96d5647049a34f159d687cf3584f83b03d85b0a202e8c7eeb9dc2",
         BARS: "f4b40533786c3320e45fc561e32a77377baaf792a3416d6815c2d5d9a75032be",
-        DEALS: "c955b92cba27c39f75be57cd25ea8a86b1b45af34c808dc2e62e0af85d027097"}
+        DEALS: "ec35717e240021e7bcc5f5236c37408bdfec5eeb10573a91ff59c5c2bbe8698c"}
 NBAR_SET = os.path.join(S.HERE, "fixtures", "ws30-20261104-swap", "b57fx-c3-nbar-rev__current.set")   # regression 3's NBar reversed, Mode_Lots_Prog=1
 COM = 0.35                       # T3's WS30 commission per lot per side: every deal of the four 12-02 CumPartial passes (512 of 512)
 T0, T1 = B.mk(2026, 10, 20), B.mk(2026, 10, 30)

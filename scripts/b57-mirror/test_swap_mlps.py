@@ -131,5 +131,56 @@ class SwapSpec(unittest.TestCase):
         for x, want in ((-2.2064, -2.21), (1.224, 1.22), (1.008, 1.01), (3.152, 3.15), (-3.7824, -3.78), (0.005, 0.01), (-0.005, -0.01), (0.0, 0.0)):
             self.assertEqual(B.money_round(x), want, x)
 
+class ContractValue(unittest.TestCase):
+    """Claude-Mac goatai#2943 7355479285 item 1: with a receipt, money per 1.0 of price per lot comes from the spec
+    (trade_tick_value / trade_tick_size); a --contract-value that differs from it is refused. The pre-fix mirror ignores the
+    receipt here and uses its by-symbol table (WS30 = 1.0), so every test below fails on it."""
+    def cli(self, *extra, out=True):
+        d5 = os.path.join(_TMP, "m5cv"); os.makedirs(d5, exist_ok=True)
+        with np.load(BARS) as z: np.save(os.path.join(d5, "WS30.npy"), z["m5"])
+        o = tempfile.mktemp(suffix=".json", dir=_TMP)
+        argv = [sys.executable, "-I", "-B", "-W", "ignore::ResourceWarning", S.B57_PATH, "--set", SET, "--symbol", "WS30", "--bars", d5, "--m1", BARS,
+                "--from", "2026-11-03", "--to", "2026-11-05", "--no-variants", "--json"] + (["--b57-starts-out", o] if out else []) + list(extra)
+        r = subprocess.run(argv, capture_output=True, text=True)
+        return r, o
+    def test_spec_contract_value(self):
+        spec, _ = B.load_swap_receipt(REC, "WS30")
+        self.assertEqual(B.spec_contract_value(spec), 1.0)                                  # WS30: 1.0 / 1.0, the table's value too
+        self.assertEqual(B.spec_contract_value(dict(spec, trade_tick_value=2.5, trade_tick_size=0.5)), 5.0)
+        self.assertEqual(B.spec_contract_value(dict(spec, trade_tick_value=1.0, trade_tick_size=1e-05)), 1.0 / 1e-05)
+        for edit in (dict(trade_tick_size=0.0), dict(trade_tick_value=0.0), dict(trade_tick_value=-1.0)):
+            with self.assertRaises(B.SwapSpecRefused): B.spec_contract_value(dict(spec, **edit))
+    def test_cli_takes_the_receipts_value(self):
+        r, o = self.cli("--swap-receipt", receipt_copy(trade_tick_value=2.0))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        rep = json.loads(r.stdout); cv = json.load(open(o, encoding="utf-8"))["contract_value"]
+        self.assertEqual((cv["value"], cv["by_symbol"]), (2.0, 1.0)); self.assertTrue(cv["source"].startswith("the receipt's spec"), cv)
+        self.assertEqual(rep["entries"]["contract_value"], 2.0)                             # the value the engine ran on
+        self.assertIn("contract value: the receipt's 2 replaces the by-symbol assumption 1", rep["notes"])
+        r1, o1 = self.cli("--swap-receipt", REC)                                            # WS30 as read: 1.0 both ways, no note
+        self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
+        self.assertEqual(json.load(open(o1, encoding="utf-8"))["contract_value"]["value"], 1.0)
+        self.assertFalse([n for n in json.loads(r1.stdout)["notes"] if n.startswith("contract value")])
+    def test_cli_refuses_a_flag_that_differs(self):
+        rec = receipt_copy(trade_tick_value=2.0)
+        r, o = self.cli("--swap-receipt", rec, "--contract-value", "1.0")
+        self.assertEqual(r.returncode, 5, r.stdout + r.stderr); self.assertIn("REFUSED (contract value)", r.stdout)
+        self.assertFalse(os.path.exists(o))
+        r, o = self.cli("--swap-receipt", rec, "--contract-value", "2.0")                   # equal to the spec: runs
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr); self.assertEqual(json.load(open(o, encoding="utf-8"))["contract_value"]["value"], 2.0)
+    def test_cli_refuses_a_receipt_with_no_contract_value(self):
+        # a zero tick size or tick value is a refusal (exit 4), not a crash and not a run on a zero value
+        for edit in (dict(trade_tick_size=0.0), dict(trade_tick_value=0.0)):
+            r, o = self.cli("--swap-receipt", receipt_copy(**edit))
+            self.assertEqual(r.returncode, 4, r.stdout + r.stderr); self.assertIn("REFUSED (swap spec)", r.stdout)
+            self.assertFalse(os.path.exists(o))
+    def test_cli_without_a_receipt(self):
+        r, o = self.cli("--no-swap")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(json.load(open(o, encoding="utf-8"))["contract_value"], dict(value=1.0, by_symbol=1.0, source="by symbol (an assumption: contract_value())"))
+        r, o = self.cli("--no-swap", "--contract-value", "3.0")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(json.load(open(o, encoding="utf-8"))["contract_value"], dict(value=3.0, by_symbol=1.0, source="--contract-value"))
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

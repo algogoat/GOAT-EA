@@ -17,9 +17,24 @@ _n = [0]
 def tmp(name):
     _n[0] += 1; return os.path.join(TMP, "%03d-%s" % (_n[0], name))
 
-def mirror_file(recs, symbol="EURUSD", set_name="synthetic.set"):
-    p = tmp("mirror.json")
-    with open(p, "wb") as fh: fh.write(json.dumps(dict(set=set_name, symbol=symbol, window=None, base="M1", starts=recs), indent=1).encode("utf-8"))
+CHECKED = dict(receipt="synthetic.json", spec_sha256="0" * 64, check="the live spec in fresh.json (file sha256 %s) equals the receipt's" % ("1" * 64),
+               checked=True)                                   # the record profiler_b57.py writes with --swap-receipt and --swap-check
+NO_RECORD = object()
+def mirror_file(recs, symbol="EURUSD", set_name="synthetic.set", swap=CHECKED):
+    p = tmp("mirror.json"); doc = dict(set=set_name, symbol=symbol, window=None, base="M1", starts=recs)
+    if swap is not NO_RECORD: doc["swap"] = swap
+    with open(p, "wb") as fh: fh.write(json.dumps(doc, indent=1).encode("utf-8"))
+    return p
+
+def synthetic_receipt(symbol="EURUSD", **edit):
+    """A receipt in read_symbol_swap_receipt.py's shape for a synthetic symbol (points mode, profit currency = account currency)."""
+    spec = dict(swap_mode=1, swap_long=-5.0, swap_short=1.0, swap_rollover3days=3, trade_contract_size=100000.0, trade_tick_value=1.0,
+                trade_tick_size=1e-05, point=1e-05, digits=5, currency_base="EUR", currency_profit="USD", currency_margin="EUR",
+                trade_calc_mode=0, account_currency="USD")
+    spec.update(edit)
+    p = tmp("receipt.json")
+    with open(p, "w", encoding="utf-8") as fh:
+        json.dump(dict(exe="synthetic", symbols={symbol: dict(spec=spec, spec_sha256=S.B.swap_spec_sha(spec))}), fh)
     return p
 
 def journal(passes, path=None, bom=True):
@@ -105,6 +120,33 @@ class Harness(unittest.TestCase):
         self.assertEqual([x["day"] for x in rep["internal_checks"]["d_twice_per_day"]], ["2026.08.04", "2026.08.04"])
         rep = self.check(self.nbar, extra=[("2026.08.05 15:00:00", "Hdeadbeef_00001 Buy Sequence Ended (Trailing Stop)")])
         self.assertEqual(rep["sequence_ended_reasons"], {"Trailing Stop": 1})
+    def test_swap_record_enforced(self):
+        # Claude-Mac goatai#2943 7355479285: "check3_harness.py should refuse a mirror starts file whose swap record is unchecked,
+        # with an explicit override flag that is named in the verdict line". The pre-fix harness PASSes every one of these.
+        jf = journal([dict(symbol="EURUSD", starts=self.nbar)])
+        unchecked = [(NO_RECORD, "no swap record"), (dict(off=True, why="--no-swap", checked=False), "swap off (--no-swap)"),
+                     (dict(receipt="r.json", check="not checked (no --swap-check)", checked=False), "swap receipt not checked (not checked (no --swap-check))"),
+                     (dict(receipt="r.json", check="not checked (no --swap-check)"), "swap receipt not checked")]
+        for sw, why in unchecked:
+            mf = mirror_file(self.nbar, swap=sw); out = tmp("refused.json")
+            code, text = run("--mirror", mf, "--journal", jf, "--out", out)
+            self.assertEqual(code, 3, text); self.assertTrue(text.startswith("REFUSED: " + why), text)
+            rep = json.load(open(out, encoding="utf-8"))
+            self.assertEqual((rep["verdict"], rep["swap"]["override"]), ("REFUSED", None))
+            code, text = run("--mirror", mf, "--journal", jf, "--unchecked-swap-ok", "synthetic case, no receipt")
+            self.assertEqual(code, 0, text)
+            self.assertIn('SWAP UNCHECKED (%s' % why, text); self.assertIn('--unchecked-swap-ok "synthetic case, no receipt"', text)
+            self.assertTrue(text.startswith("PASS: mirror 2, EA 2, matched 2"), text)
+        # checked: judged with no flag, the line says so; a file written before "checked" existed counts by its check text
+        code, text = run("--mirror", mirror_file(self.nbar), "--journal", jf)
+        self.assertEqual(code, 0, text); self.assertTrue(text.rstrip().endswith("; swap checked"), text)
+        old = {k: v for k, v in CHECKED.items() if k != "checked"}
+        self.assertEqual(run("--mirror", mirror_file(self.nbar, swap=old), "--journal", jf)[0], 0)
+        # the override does not soften the comparison: a missing start still FAILs
+        code, text = run("--mirror", mirror_file(self.pday, swap=NO_RECORD), "--journal", journal([dict(symbol="EURUSD", starts=self.pday[:2] + self.pday[3:])]),
+                         "--unchecked-swap-ok", "x")
+        self.assertEqual(code, 1, text); self.assertIn("SWAP UNCHECKED", text)
+        with self.assertRaises(SystemExit): run("--mirror", mirror_file(self.nbar, swap=NO_RECORD), "--journal", jf, "--unchecked-swap-ok", " ")
     def test_passes_and_symbols(self):
         jf = journal([dict(symbol="EURUSD", starts=self.pday), dict(symbol="EURUSD", starts=self.nbar)])
         mf = mirror_file(self.nbar)
@@ -127,10 +169,32 @@ class Harness(unittest.TestCase):
         r = subprocess.run([sys.executable, "-I", "-B", "-W", "ignore::ResourceWarning", S.B57_PATH, "--set", st, "--symbol", "EURUSD", "--bars", d5,
                             "--m1", d1, "--from", "2026-08-04", "--to", "2026-08-14", "--no-variants", "--b57-starts-out", out, "--no-swap"], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr); self.assertIn("B57 start path: 2 evidence starts", r.stdout)
-        recs = json.load(open(out, encoding="utf-8"))["starts"]
+        j = json.load(open(out, encoding="utf-8")); recs = j["starts"]
         self.assertEqual(recs, self.nbar)
+        self.assertEqual((j["swap"]["off"], j["swap"]["checked"]), (True, False))
+        self.assertEqual((j["contract_value"]["value"], j["contract_value"]["source"]), (100000.0, "by symbol (an assumption: contract_value())"))
         jf = journal([dict(symbol="EURUSD", starts=recs)])
-        self.assertEqual(run("--mirror", out, "--journal", jf)[0], 0)
+        self.assertEqual(run("--mirror", out, "--journal", jf)[0], 3)             # --no-swap: refused unless named
+        self.assertEqual(run("--mirror", out, "--journal", jf, "--unchecked-swap-ok", "synthetic bars, no receipt")[0], 0)
+        # with a receipt and a fresh read equal to it: the record says checked, and the harness judges it with no flag
+        rec = synthetic_receipt(); out_c = tmp("starts-checked.json")
+        r = subprocess.run([sys.executable, "-I", "-B", "-W", "ignore::ResourceWarning", S.B57_PATH, "--set", st, "--symbol", "EURUSD", "--bars", d5,
+                            "--m1", d1, "--from", "2026-08-04", "--to", "2026-08-14", "--no-variants", "--b57-starts-out", out_c,
+                            "--swap-receipt", rec, "--swap-check", synthetic_receipt()], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        jc = json.load(open(out_c, encoding="utf-8"))
+        self.assertIs(jc["swap"]["checked"], True); self.assertTrue(jc["contract_value"]["source"].startswith("the receipt's spec"))
+        self.assertAlmostEqual(jc["contract_value"]["value"], 100000.0, places=6)
+        code, text = run("--mirror", out_c, "--journal", journal([dict(symbol="EURUSD", starts=jc["starts"])]))
+        self.assertEqual(code, 0, text); self.assertIn("swap checked", text)
+        # the receipt alone (no --swap-check) writes an unchecked record: refused
+        out_u = tmp("starts-unchecked.json")
+        r = subprocess.run([sys.executable, "-I", "-B", "-W", "ignore::ResourceWarning", S.B57_PATH, "--set", st, "--symbol", "EURUSD", "--bars", d5,
+                            "--m1", d1, "--from", "2026-08-04", "--to", "2026-08-14", "--no-variants", "--b57-starts-out", out_u,
+                            "--swap-receipt", rec], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIs(json.load(open(out_u, encoding="utf-8"))["swap"]["checked"], False)
+        self.assertEqual(run("--mirror", out_u, "--journal", jf)[0], 3)
         r2 = subprocess.run([sys.executable, "-I", "-B", S.B57_PATH, "--set", S.write_set({"Delay_Trade": 1}), "--symbol", "EURUSD", "--bars", d5,
                              "--m1", d1, "--from", "2026-08-04", "--to", "2026-08-14", "--no-swap"], capture_output=True, text=True)
         self.assertEqual(r2.returncode, 2); self.assertIn("REFUSED (OnInit)", r2.stdout)

@@ -1,0 +1,54 @@
+{
+ "exe": "G:\\MetaTrader5 Data\\Terminals\\Terminal 3 - Tester\\terminal64.exe",
+ "read_utc": "2026-12-02T18:21:06.363724+00:00",
+ "symbols": {
+  "WS30": {
+   "spec": {
+    "swap_mode": 1,
+    "swap_long": -7.88,
+    "swap_short": 3.6,
+    "swap_rollover3days": 5,
+    "trade_contract_size": 1.0,
+    "trade_tick_value": 1.0,
+    "trade_tick_size": 1.0,
+    "point": 1.0,
+    "digits": 0,
+    "currency_base": "USD",
+    "currency_profit": "USD",
+    "currency_margin": "USD",
+    "trade_calc_mode": 2,
+    "account_currency": "USD"
+   },
+   "spec_sha256": "dcc644fd5d2a71e6700c6676a4f968f2e956d23479c8f3cf06305d03a65c73dd",
+   "selected": true,
+   "path": "Indices\\Index 1\\WS30"
+  }
+ },
+ "shutdown": true,
+ "spec_fields": [
+  "swap_mode",
+  "swap_long",
+  "swap_short",
+  "swap_rollover3days",
+  "trade_contract_size",
+  "trade_tick_value",
+  "trade_tick_size",
+  "point",
+  "digits",
+  "currency_base",
+  "currency_profit",
+  "currency_margin",
+  "trade_calc_mode"
+ ],
+ "sha_rule": "sha256 of json.dumps(spec, sort_keys=True, separators=(\",\", \":\"))",
+ "terminal": {
+  "path": "G:\\MetaTrader5 Data\\Terminals\\Terminal 3 - Tester",
+  "build": 6230,
+  "connected": true
+ },
+ "account": {
+  "server": "Darwinex-Demo",
+  "demo": true,
+  "currency": "USD"
+ }
+}

@@ -12,6 +12,14 @@ required Single_SL_ATR > 0 and a bias exit other than Smart Rescue, both changed
 order, and the built SET passes validate_raw and the EA-init mirror. Negative: an undeclared name refuses; restating a declared
 default the omitted line already means refuses; and an added input that the EA would refuse at init (BRK_Mode on the grid
 engine; the single engine without its stop) refuses with the init rule, before any output exists.
+
+The case the port exists for (Claude-Mac goatai#2943 7357470579): a brk-start-seq template is the hawk base with BRK_Start_Seq=true
+and a breakout mode on the grid engine. Positive: BRK_Start_Seq=true with BRK_Mode=BRK_NBar (1), and again with BRK_PriorDay
+(2), are ADDED in declared order (BRK_Start_Seq is the last declared input, so its line ends the file), Engine_Mode stays omitted
+(declared default Engine_Grid), the source's Delay_Trade=0 and Delay_Trade_Live=0 stay as they are, and the built SET passes
+validate_set as an optimization template with the source's own search axes. Negative: each rule that guards the switch
+(GOAT V1.49.mq5:5153-5155) refuses through build-set, before any output exists: the switch without a breakout mode, the switch
+on the single engine, the switch with either delay on; and restating its declared default false refuses as a no-op.
 """
 import hashlib
 import json
@@ -27,6 +35,7 @@ HERE = Path(__file__).resolve().parent
 FIXTURE = HERE / 'fixtures' / 'build-set' / 'hw2-hawk-trend-breakout.set'
 FIXTURE_SHA256 = 'db36010a5e03c90664c97e543d391ebfc070aec1806822cf2a9468857866446a'
 SINGLE_NBAR = {'Engine_Mode': '1', 'BRK_Mode': '1', 'Single_SL_ATR': '1.5||1.0||0.5||3.0||Y', 'Mode_Bias_Exit': '0'}
+GRID_SEQ = {'BRK_Start_Seq': 'true', 'BRK_Mode': '1'}   # the brk-start-seq template: the switch and a breakout mode, grid engine
 
 
 class BuildSetDeclaredInputsTests(unittest.TestCase):
@@ -100,6 +109,56 @@ class BuildSetDeclaredInputsTests(unittest.TestCase):
             self.build({'Engine_Mode': '1', 'BRK_Mode': '1'})
         with self.assertRaisesRegex(ValueError, 'Undeclared enum'):
             self.build(SINGLE_NBAR | {'BRK_Mode': '7'})
+        self.assertEqual(sorted(p.name for p in self.root.iterdir()), ['hawk.set'])
+
+    def test_grid_sequence_started_on_a_breakout_builds_and_validates(self):
+        before = read_values(FIXTURE.read_bytes())
+        self.assertNotIn('BRK_Start_Seq', before); self.assertIn('BRK_Start_Seq', self.schema['inputs'])
+        self.assertEqual(before['Delay_Trade'].split('||')[0], '0'); self.assertEqual(before['Delay_Trade_Live'].split('||')[0], '0')
+        source_axes = validate_set(FIXTURE, self.schema, self.policy, require_optimization=True)['active_axes']
+        order = list(self.schema['inputs']); self.assertEqual(order[-1], 'BRK_Start_Seq')
+        for mode in ('1', '2'):   # BRK_NBar, BRK_PriorDay
+            with self.subTest(BRK_Mode=mode):
+                changes = GRID_SEQ | {'BRK_Mode': mode}
+                record = self.build(changes, name='seq-' + mode + '.set')
+                out = Path(record['output']['path']).read_bytes()
+                self.assertTrue(out.startswith(b'\xff\xfe'))
+                after = read_values(out)
+                self.assertEqual(after['BRK_Start_Seq'], 'true'); self.assertEqual(after['BRK_Mode'], mode)
+                # grid engine: Engine_Mode is not written, so the EA reads its declared default Engine_Grid
+                self.assertNotIn('Engine_Mode', after)
+                self.assertEqual(set(after) - set(before), {'BRK_Start_Seq', 'BRK_Mode'})
+                for key in before:
+                    if key != 'EA_Desc': self.assertEqual(after[key], before[key], key)   # both delays stay 0, as the switch needs
+                # declared order: BRK_Mode between its declared neighbours; BRK_Start_Seq, the last declared input, ends the file
+                lines = [line.split('=', 1)[0] for line in out.decode('utf-16').splitlines() if '=' in line and not line.startswith(';')]
+                i = lines.index('BRK_Mode')
+                self.assertLess(order.index(lines[i - 1]), order.index('BRK_Mode'))
+                self.assertGreater(order.index(lines[i + 1]), order.index('BRK_Mode'))
+                self.assertEqual(lines[-1], 'BRK_Start_Seq'); self.assertLess(order.index(lines[-2]), order.index('BRK_Start_Seq'))
+                text = out.decode('utf-16'); self.assertEqual(text.count('\r\n'), len(text.splitlines()))
+                added = {c['input']: c for c in record['changes'] if c.get('added')}
+                self.assertEqual(set(added), {'BRK_Start_Seq', 'BRK_Mode'})
+                self.assertIsNone(added['BRK_Start_Seq']['before']); self.assertEqual(added['BRK_Start_Seq']['declared_default'], 'false')
+                self.assertEqual(added['BRK_Mode']['declared_default'], '0')
+                self.assertIn('(absent: declared default false)', Path(record['support_path']).read_text(encoding='utf-8'))
+                # built and validated: an optimization template under the installed schema and the EA-init mirror,
+                # searching exactly the source's axes (the switch and the mode add none)
+                report = validate_set(Path(record['output']['path']), self.schema, self.policy, require_optimization=True)
+                self.assertEqual(report['kind'], 'optimization_template')
+                self.assertEqual(report['active_axes'], source_axes)
+
+    def test_switch_rules_refuse_through_build_set_before_any_output(self):
+        with self.assertRaisesRegex(ValueError, 'BRK_SEQ_WITHOUT_BRK'):
+            self.build({'BRK_Start_Seq': 'true'})
+        with self.assertRaisesRegex(ValueError, 'BRK_SEQ_WITH_SINGLE'):
+            self.build(SINGLE_NBAR | {'BRK_Start_Seq': 'true'})
+        with self.assertRaisesRegex(ValueError, 'BRK_SEQ_WITH_DELAY'):
+            self.build(GRID_SEQ | {'Delay_Trade': '1'})
+        with self.assertRaisesRegex(ValueError, 'BRK_SEQ_WITH_DELAY'):
+            self.build(GRID_SEQ | {'Delay_Trade_Live': '1'})
+        with self.assertRaisesRegex(ValueError, 'BRK_Start_Seq is omitted by the source, which already means its declared default false'):
+            self.build({'BRK_Start_Seq': 'false', 'BRK_Mode': '1'})
         self.assertEqual(sorted(p.name for p in self.root.iterdir()), ['hawk.set'])
 
 

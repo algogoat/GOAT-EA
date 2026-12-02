@@ -11,6 +11,10 @@ day on the single engine only, `:749-762`).
 **Status: regressions 1 and 2 pass; regression 3 cannot run yet** (B57 has not been run with the switch on). Its harness is
 built and tested on synthetic journals. By O14 the rows wait on all three: **no rows yet.**
 
+**Update 2026-12-02.** Regression 3 ran on T3's first-EX5 check 3 passes: 84 of 85 starts at tolerance 0. The one miss
+(NBar reversed, 11-04) was swap: the EA's MLPS P/L counts it and this mirror left it out. The mirror now counts swap (section
+**Swap** below); regression 3 runs once more on the same four passes, tolerance 0. Rows stay off until it is 85 of 85.
+
 ## What the mirror copies
 
 EA source: GOAT-EA `claude-pc/b57-line` at `2c47895d7`. That commit is not in the local clone; it was read through the GitHub
@@ -60,7 +64,7 @@ from `e44c2533` is 120 added and 6 changed lines, every one marked "B57 mirror".
 7. **OnInit:** only the input-only refusals of the breakout blocks. The grid's general rules (b57:4990, 4995) and the chart-period
    rules (5134-5135; the chart is M1) are not repeated, as `e44c2533` checks them for no SET.
 8. **Unchanged from `e44c2533`'s NOT_IMPLEMENTED list** for every SET: news and bias gates (off in the templates), rollover block,
-   `Gate_Recheck`, max spread, margin and equity stops, swap, commission, slippage.
+   `Gate_Recheck`, max spread, margin and equity stops, commission, slippage. (Swap was on this list until 12-02; see **Swap**.)
 
 Checked and exact: `Allow_Opposite_Seq` reads `Seq_X.Traded` in the EA and `other.active` here. `Traded` is set and cleared with
 `Active` for a real sequence (b57:916, 2718), and the switch forbids virtual ones, so the two agree.
@@ -85,9 +89,11 @@ It cannot run yet: B57 has not been run with the switch on. When check 3's four 
 reversed; spec 6.4 check 3; symbol and window by O15):
 
 ```
-python -I -B profiler_b57.py --set <the pass's SET> --symbol <S> --bars <M5 folder> --m1 <M1 folder> --from <d0> --to <d1> --no-variants --b57-starts-out mirror-<pass>.json
+python -I -B profiler_b57.py --set <the pass's SET> --symbol <S> --bars <M5 folder> --m1 <M1 folder> --from <d0> --to <d1> --no-variants --b57-starts-out mirror-<pass>.json --swap-receipt <receipt of the passes' swap spec> --swap-check <a fresh read of it>
 python -I -B check3_harness.py --mirror mirror-<pass>.json --journal <Agent-...\logs\yyyymmdd.log> --pass <n> [--once-per-day] --out check3-<pass>.json
 ```
+
+(Since 12-02 the profiler refuses to run without either `--swap-receipt` or `--no-swap`.)
 
 The M1 bars must be the terminal's own history for that symbol and window (exported before the check, P&L-blind). The harness:
 - parses the MetaTester agent log (UTF-16, tab-separated), splits it into passes at "testing of ... started" and reads the build
@@ -105,6 +111,57 @@ start one minute late, a changed level, a wrong side or signal, a missing compan
 beside a Lvl 02, two starts on one D, two passes without `--pass` and a pass on another symbol each fail for their own reason;
 the profiler's command line `--b57-starts-out` round-trips into a PASS; a line in the shape of a real agent log
 (`Agent-127.0.0.1-3024\logs\20261201.log`) parses.
+
+## Swap (2026-12-02, Claude-Mac goatai#2943 7354336655)
+
+**Why.** Regression 3's one miss: NBar reversed `02eabfa6`, the BUY sequence started 11-03 06:00. The EA's sequence P/L is
+realized + the sum of POSITION_PROFIT + POSITION_SWAP over the open levels (GOAT V1.49.mq5:1941-1955). Three levels were held
+over the 11-03/11-04 rollover; the EA crossed the 500 limit at 05:03:20 and started again at 05:04. Without swap the mirror was
+still inside the limit at that tick (price P/L -492.62; the three closing deals booked -8.04 swap, the gap to the cent). It
+crossed at 05:06 and started at 05:07.
+
+**What is counted.** At each server midnight every open level is charged lots x `swap_long` (buy) or `swap_short` (sell) in
+points x point x tick_value / tick_size. The day that ENDS at the midnight sets the multiplier: x3 on `swap_rollover3days`, x0
+on Saturday and Sunday, x1 otherwise. Each charge is rounded to the cent. The charges sit on the level (POSITION_SWAP) and count
+in the MLPS P/L only; locks, trails, TP and SL are prices and do not move.
+
+**Checked against the tester.** Every WS30 position on T3's 12-02 B57 passes (check 3's four, the check 5 lane pass and check
+6) that was held overnight: 96 of 96 booked swaps equal this rule to the cent. That covers Monday to Thursday nights, and
+multi-night holds, which are rounded per night (two nights of 0.34 x 3.6 booked 2.44, not 2.45). Reading the triple day as the
+day that STARTS at the midnight matched none of the 32 positions held over a Thursday night. No position was held over a weekend,
+so the Friday x3 and the weekend x0 are taken from the spec and have not yet been seen in a pass.
+
+**Where the rates come from.** The tester applies the symbol's current spec to the whole test, so the rates are the terminal's
+live spec when the passes ran. They are read into a receipt (Ops PC `research\swap-spec-reads\read_symbol_swap_receipt.py`: SDK
+read-only, demo account, refuses another terminal; spec sha256 over the canonical JSON). `--swap-receipt` names the receipt. It
+is refused if its recorded spec sha is not its spec's own, if a field is missing, if the mode is not points (1), or if the profit
+currency is not the account currency. Broker swap drifts, so a later run also passes `--swap-check <a fresh read>`. Any
+difference in any spec field refuses the run (exit 4, the fields named); it never runs on new values silently. The result and the
+`--b57-starts-out` file carry the receipt's file sha, the spec sha and the check result. The 12-02 receipt: T3, WS30, read
+18:21Z; swap_mode 1, long -7.88, short 3.6, triple day 5 (Friday); spec sha `dcc644fd`, file sha `3019b107`.
+
+**Not modelled.**
+- Commission. With Ledger_Mode=0 (every catalog SET) the EA counts no commission on open levels. A closing deal's profit +
+  commission + swap goes into the realized part (main:1589-1605). Before a sequence ends, that happens only on a CumPartial
+  (Mode_Lots_Prog=5) partial close or unwind, where the mirror's realized P/L is price only.
+- The swap share of a partly closed level. The mirror keeps a pro-rata share; this is not checked against the tester.
+- Ledger_Mode PositionJoin (opening commission and DEAL_FEE).
+
+A CumPartial run with swap on carries a note that says so. Regression 3's four SETs are Mode_Lots_Prog=1, where none of this
+applies.
+
+**Test.** `test_swap_mlps.py` (11 tests) uses the case itself as its fixture (`fixtures/ws30-20261104-swap`). That is a slice of
+T3's WS30 export (M5 10-27..11-04, M1 11-03..11-04), the SET and the receipt, all pinned by sha. On this slice the mirror gives
+the same 11-03..11-04 exits, starts and charges as on the full window. The test asserts:
+- the MLPS exit at 05:03;
+- the EA's restart line at 05:04 (SELL signal, BUY side, bar 04:00, close 51422, level 51521);
+- the charge of -8.04 on three levels at the 11-04 midnight;
+- the 05:06 / 05:07 miss when swap is left out;
+- the command line with a matching and a drifted `--swap-check`;
+- the receipt refusals, the night multipliers and the rounding.
+
+Run against the pre-fix mirror (`B57_MIRROR_UNDER_TEST=<92750eba>`), the case fails: exit 05:06 where the EA's is 05:03, and no
+swap charged.
 
 ## Unit tests and mutation check
 

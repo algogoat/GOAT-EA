@@ -125,15 +125,19 @@ class Harness(unittest.TestCase):
         with open(os.path.join(d5, "meta.json"), "w") as fh: json.dump({"symbols": {"EURUSD": {"point": 1e-05}}}, fh)
         out = tmp("starts.json"); st = S.write_set()
         r = subprocess.run([sys.executable, "-I", "-B", "-W", "ignore::ResourceWarning", S.B57_PATH, "--set", st, "--symbol", "EURUSD", "--bars", d5,
-                            "--m1", d1, "--from", "2026-08-04", "--to", "2026-08-14", "--no-variants", "--b57-starts-out", out], capture_output=True, text=True)
+                            "--m1", d1, "--from", "2026-08-04", "--to", "2026-08-14", "--no-variants", "--b57-starts-out", out, "--no-swap"], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr); self.assertIn("B57 start path: 2 evidence starts", r.stdout)
         recs = json.load(open(out, encoding="utf-8"))["starts"]
         self.assertEqual(recs, self.nbar)
         jf = journal([dict(symbol="EURUSD", starts=recs)])
         self.assertEqual(run("--mirror", out, "--journal", jf)[0], 0)
         r2 = subprocess.run([sys.executable, "-I", "-B", S.B57_PATH, "--set", S.write_set({"Delay_Trade": 1}), "--symbol", "EURUSD", "--bars", d5,
-                             "--m1", d1, "--from", "2026-08-04", "--to", "2026-08-14"], capture_output=True, text=True)
+                             "--m1", d1, "--from", "2026-08-04", "--to", "2026-08-14", "--no-swap"], capture_output=True, text=True)
         self.assertEqual(r2.returncode, 2); self.assertIn("REFUSED (OnInit)", r2.stdout)
+        # neither --swap-receipt nor --no-swap: argparse refuses before any bar is read (swap is never left out silently)
+        r3 = subprocess.run([sys.executable, "-I", "-B", S.B57_PATH, "--set", st, "--symbol", "EURUSD", "--bars", d5,
+                             "--m1", d1, "--from", "2026-08-04", "--to", "2026-08-14"], capture_output=True, text=True)
+        self.assertEqual(r3.returncode, 2); self.assertIn("one of the arguments --swap-receipt --no-swap is required", r3.stderr)
     def test_real_agent_log_shape(self):
         # a line copied in the shape of a real MetaTester agent log (Tester\\...\\Agent-127.0.0.1-3024\\logs, 2026-12-01)
         text = ("\ufeffCS\t0\t00:01:20.494\tTester\tEURCAD,M1: testing of Experts\\GOAT-EA\\GOAT V1.49.ex5 from 2026.10.12 00:00 to 2026.11.07 00:00 started with inputs:\r\n"

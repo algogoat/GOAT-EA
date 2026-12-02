@@ -48,7 +48,7 @@ NOT_IMPLEMENTED = [
  "Delay_Trade / virtual sequences (main:2582-2603, 9065, 9073): all catalog and pool SETs have Delay_Trade=0; a SET with a delay is flagged and run as if 0.",
  "Rollover_Block_Minutes (clock:231), Clock_NewYork sessions, Server_Clock_Model other than NYClose, Random_Direction, Gate_Recheck, Max_Spread_Points, Min_Margin_Level_PC, equity/daily loss stops, Lots_Prog_Peak / PeakSmart ladders, Single trailing / partial close.",
  "Lot normalisation to the broker's volume step and the RiskperSeq start-lot solver: lots are in units of the start lot (a ladder leg below --minlot-units is treated as below the volume minimum).",
- "Commission and fees. With Ledger_Mode=0 the EA's sequence P/L counts no commission on open levels (main:1952) and adds a closing deal's profit + commission + swap to the realized part (main:1589-1605); before the sequence ends that happens only on a CumPartial partial close or unwind, where the mirror's realized P/L is price only (no commission, no swap share). Ledger_Mode PositionJoin (opening commission and DEAL_FEE, main:1636-1648) is not modelled either. Slippage and real ticks are not modelled. Exits are simulated on the 4-tick bar path, so a sequence's end (and the next start) can differ from the tester by a bar.",
+ "Commission and fees. With Ledger_Mode=0 the EA's sequence P/L counts no commission on open levels (main:1952) and adds a closing deal's profit + commission + swap to the realized part (main:1589-1605); before the sequence ends that happens only on a CumPartial partial close or unwind. With a swap receipt the mirror books those closes as the tester does (--commission-per-lot; the profit, the commission and the level's swap share, each to the cent, checked on T3's four 12-02 CumPartial passes); with --no-swap their realized P/L is the price move only (e44c2533's arithmetic). Ledger_Mode PositionJoin (opening commission and DEAL_FEE, main:1636-1648) is not modelled. Slippage and real ticks are not modelled. Exits are simulated on the 4-tick bar path, so a sequence's end (and the next start) can differ from the tester by a bar.",
 ]
 B57_EA = ("GOAT-EA claude-pc/b57-line 2c47895d7 (= 63b7876c2 for the EA files): GOAT V1.49.mq5 blob 3473643d, "
           "GOAT_Inputs_Definitions.mqh blob 7d64e53f, docs/b55/BREAKOUT_SEQUENCE_SPEC.md blob 991ce455")
@@ -552,7 +552,8 @@ class Checks:
 class Seq:
     __slots__ = ("side", "active", "lv_p", "lv_l", "lv_e", "trades", "g", "lp", "tp_size", "sl_size", "tsl", "lock", "tp", "sl_level",
                  "sl_b", "last", "retrace", "retr_trig", "realized", "risk_u", "plan", "atr", "start_t", "single", "entry", "be_done", "legs", "entry_bar",
-                 "lv_s")                                    # lv_s: swap money charged to each level so far (POSITION_SWAP)
+                 "lv_s",                                    # lv_s: swap money charged to each level so far (POSITION_SWAP)
+                 "realized_m")                              # realized_m: the closing deals' money so far, with swap on (main:1589-1605)
     def __init__(self, side): self.side = side; self.active = False
 
 def grid_valid(p, level_count, grid, gmin, gmax):          # main:10513-10527
@@ -585,6 +586,14 @@ def plan_lots(p):                                           # main:1344-1525, in
     cums = []; c = 0.0
     for l in raw: c = max(c + l, 0.0); cums.append(c)
     return raw, cums
+def mid_sequence_closes(p):
+    """True when the SET can close lots before its sequence ends (closeLots, main:3004-3079): every CumPartial SET
+    (Mode_Lots_Prog=5: the retrace partial close at Partial_Profit_Factor, and an unwind when the dynamic next lot is negative),
+    or a planned ladder level below zero (an unwind, main:2646-2668). Only these book closing deals into the sequence's realized
+    P/L while it runs."""
+    if p.i("Mode_Lots_Prog") == 5: return True
+    raw, _ = plan_lots(p)
+    return any(x < 0 for x in raw[1:])
 
 def contract_value(symbol, price, rates=None):
     """Account money (USD) per 1.0 of price per 1.0 lot, BY SYMBOL: an ASSUMPTION. FX = 100000 units of the base at fixed
@@ -665,10 +674,13 @@ def swap_mults(prev_day, day, r3):
 def money_round(x):                                         # NormalizeDouble(x, 2): to the cent, half away from zero
     return math.copysign(math.floor(abs(x) * 100.0 + 0.5 + 1e-9) / 100.0, x)
 
-def run_engine(C, p, comb_buy, comb_sell, cv=None, vstep=0.01, vmin=0.01, swap=None):
+def run_engine(C, p, comb_buy, comb_sell, cv=None, vstep=0.01, vmin=0.01, swap=None, commission=None):
     """The start / add / exit loop on the 4-tick path of each base bar. Returns starts [(t, side)], legs, exits.
     swap: None (no swap; e44c2533's arithmetic exactly) or swap_model()'s dict: open levels are charged at each server
-    midnight and the charges count in the MLPS P/L (main:1952)."""
+    midnight and the charges count in the MLPS P/L (main:1952). With swap on, a close before the sequence ends (a CumPartial
+    partial close or an unwind) adds its closing deal's money to the realized P/L as the tester books it and the EA reads it:
+    the profit to the cent, the commission (commission: money per lot per side, required when such a close happens), and the
+    level's swap, all of it if the whole level closes, else a pro-rata share to the cent, the level keeping the rest."""
     M = C.M; point = M.point; n = C.n
     cv_sym = contract_value(M.symbol, float(C.c[-1]) if n else 1.0)   # the by-symbol assumption, reported beside the value used
     if cv is None: cv = getattr(M, "cv", None) or cv_sym
@@ -704,7 +716,7 @@ def run_engine(C, p, comb_buy, comb_sell, cv=None, vstep=0.01, vmin=0.01, swap=N
         b57_bar = C.b57_bar.tolist(); b57_close = C.b57_close.tolist(); b57_lvl = {sd_: C.b57_level[sd_].tolist() for sd_ in (BUY, SELL)}
         b57_mode = p.i("BRK_Mode"); b57_seq_bar = [0, 0]; b57_log = []; b57_blocked = [0, 0]; b57_refused = [0]
     sq = [Seq(BUY), Seq(SELL)]; armed = [True, True]; latch_orb = [0, 0]; latch_brk = [0, 0]
-    starts = []; exits = []; legs = 0; refused = 0; stopout = False; cur_day = -1; start_lots = []; swap_log = []
+    starts = []; exits = []; legs = 0; refused = 0; stopout = False; cur_day = -1; start_lots = []; swap_log = []; cut_log = []
     sub = C.base_min == 5 and os.environ.get("PF_SUBCHECK", "1") == "1"   # M5 base: the signal and sequence checks also run on the 3 later ticks of the bar (stand-ins for the M1 checks inside it)
 
     def norm(x):                                               # NormalizedLots (main:944-958)
@@ -725,7 +737,7 @@ def run_engine(C, p, comb_buy, comb_sell, cv=None, vstep=0.01, vmin=0.01, swap=N
         s.sl_b = s.sl_level                                     # every position's SL is rewritten to Level_SL (main:2886-2900)
         return True
     def standing(s): return sum(x for x in s.lv_l if x > 0)
-    def close_lots(s, req, px):                                # closeLots (main:3004-3079)
+    def close_lots(s, req, px, t):                             # closeLots (main:3004-3079)
         req = math.floor((req + vstep * 0.5) / vstep) * vstep
         guard = 64
         while req >= vmin - 1e-9 and guard > 0:
@@ -746,11 +758,26 @@ def run_engine(C, p, comb_buy, comb_sell, cv=None, vstep=0.01, vmin=0.01, swap=N
             full = (pv - cut) < vmin + 1e-9
             if cut < vmin - 1e-9: full = True
             if full: cut = pv
-            s.realized += cut * ((px - s.lv_e[pick]) if s.side == BUY else (s.lv_e[pick] - px))
-            # Swap: a closed level leaves the P/L; a partly closed one keeps a pro-rata share of its swap (CumPartial only,
-            # not checked against the tester; the closed share and the deal's commission are NOT added to realized).
-            s.lv_s[pick] = 0.0 if full else s.lv_s[pick] * (pv - cut) / pv
+            dpx = (px - s.lv_e[pick]) if s.side == BUY else (s.lv_e[pick] - px)
+            s.realized += cut * dpx
+            if swap is None:                                       # e44c2533's arithmetic (no swap: lv_s stays 0)
+                s.lv_s[pick] = 0.0 if full else s.lv_s[pick] * (pv - cut) / pv
+            else:
+                # The closing deal, as the tester books it; the EA adds DEAL_PROFIT + DEAL_COMMISSION + DEAL_SWAP of every OUT
+                # deal to the sequence's realized P/L (Ledger_Mode=0, main:1589-1605). Checked on T3's four 12-02 CumPartial
+                # passes: a whole level books all the swap it carries (112 of 112), a partial close books the pro-rata share
+                # rounded to the cent and the position keeps the rest (7 of 7), every deal's commission is the rate x lots
+                # rounded to the cent (512 of 512), and each cut's price is the deal's (68 of 68).
+                if commission is None:
+                    raise ValueError("a close before the sequence ends needs the commission per lot (--commission-per-lot)")
+                carried = s.lv_s[pick]
+                share = round(carried, 2) if full else money_round(carried * cut / pv)
+                prof = money_round(cut * dpx * cv); com = money_round(-commission * cut)
+                s.realized_m = round(s.realized_m + prof + com + share, 2)
+                s.lv_s[pick] = 0.0 if full else round(carried - share, 2)
             s.lv_l[pick] = 0.0 if full else pv - cut; req -= cut
+            if swap is not None:                                   # the deal, and the sequence's money P/L just after it at its price: what the MLPS reads
+                cut_log.append((t, s.side, s.start_t, pick, pv, cut, full, px, prof, com, share, s.realized_m, pl_units(s, px, px)))
     def end(s, t, why):
         s.active = False; exits.append((t, s.side, why, s.start_t, s.legs))
     def start(s, i, t, level, a):
@@ -780,7 +807,7 @@ def run_engine(C, p, comb_buy, comb_sell, cv=None, vstep=0.01, vmin=0.01, swap=N
         s.active = True; s.single = False; s.atr = a; s.g = g; s.lp = size_of(lp_v, a, point); s.tp_size = size_of(tp_v, a, point)
         s.sl_size = size_of(sl_v, a, point); s.tsl = size_of(tsl_v, a, point)
         s.lv_p = [level]; s.lv_l = [l0]; s.lv_e = [level]; s.lv_s = [0.0]; s.trades = 1; s.last = level; s.retrace = 0.0; s.retr_trig = False; s.realized = 0.0
-        s.risk_u = l0; s.plan = (gmin, gmax, ln); s.start_t = t; s.legs = 1; s.sl_b = None; s.be_done = False
+        s.realized_m = 0.0; s.risk_u = l0; s.plan = (gmin, gmax, ln); s.start_t = t; s.legs = 1; s.sl_b = None; s.be_done = False
         update_lock(s); starts.append((t, s.side)); legs += 1; start_lots.append(l0)
         return True
     def start_single(s, i, t, price, a, spr):
@@ -792,7 +819,7 @@ def run_engine(C, p, comb_buy, comb_sell, cv=None, vstep=0.01, vmin=0.01, swap=N
         sg = 1 if s.side == BUY else -1
         s.active = True; s.single = True; s.atr = a; s.entry = price; s.sl_b = price - sg * size_sl; s.tp = price + sg * size_tp if size_tp > 0 else None
         s.lock = 9e18 if s.side == BUY else -9e18; s.lv_p = [price]; s.lv_l = [1.0]; s.lv_e = [price]; s.lv_s = [0.0]; s.trades = 1; s.last = price; s.realized = 0.0
-        s.risk_u = 1.0; s.start_t = t; s.legs = 1; s.be_done = False; s.retrace = 0.0; s.retr_trig = False; s.tsl = 0.0; s.plan = (0.0, 0.0, [1.0])
+        s.realized_m = 0.0; s.risk_u = 1.0; s.start_t = t; s.legs = 1; s.be_done = False; s.retrace = 0.0; s.retr_trig = False; s.tsl = 0.0; s.plan = (0.0, 0.0, [1.0])
         starts.append((t, s.side)); legs += 1
         return True
     def add_level(s, i, t, level, px_close):
@@ -815,7 +842,7 @@ def run_engine(C, p, comb_buy, comb_sell, cv=None, vstep=0.01, vmin=0.01, swap=N
         else:
             lots = norm(s.plan[2][min(lc, N - 1)])
         if lots < 0 and -lots >= vmin:                           # unwind (main:2646-2668)
-            close_lots(s, -lots, px_close); s.trades += 1; s.lv_p.append(level); s.lv_l.append(0.0); s.lv_e.append(level); s.lv_s.append(0.0); s.last = level
+            close_lots(s, -lots, px_close, t); s.trades += 1; s.lv_p.append(level); s.lv_l.append(0.0); s.lv_e.append(level); s.lv_s.append(0.0); s.last = level
             if not update_lock(s): end(s, t, "unwound flat")
             return
         if abs(lots) < vmin: return                             # main:2682-2686 (a zero order opens nothing)
@@ -826,10 +853,11 @@ def run_engine(C, p, comb_buy, comb_sell, cv=None, vstep=0.01, vmin=0.01, swap=N
         if lmode == 5 and not s.retr_trig: s.retrace = prev      # main:2731
         update_lock(s)
     def pl_units(s, bid, ask):                                  # the sequence's money P/L: realized + open (main:1941-1955)
-        px = bid if s.side == BUY else ask; sg = 1 if s.side == BUY else -1; v = s.realized; sw = 0.0
+        px = bid if s.side == BUY else ask; sg = 1 if s.side == BUY else -1; sw = 0.0
+        v = s.realized if swap is None else 0.0                 # with swap on, realized is the closing deals' money (realized_m)
         for q in range(len(s.lv_l)):
             if s.lv_l[q] > 0: v += s.lv_l[q] * sg * (px - s.lv_e[q]); sw += s.lv_s[q]   # POSITION_PROFIT + POSITION_SWAP (main:1952)
-        return v * cv + sw
+        return v * cv + sw if swap is None else v * cv + sw + s.realized_m
 
     for i in range(n):
         t = T[i]; spr = SP[i]; o = O[i]; c = Cc[i]
@@ -954,7 +982,7 @@ def run_engine(C, p, comb_buy, comb_sell, cv=None, vstep=0.01, vmin=0.01, swap=N
                             st = standing(s); cut = norm(st * ppf)
                             if cut > st: cut = norm(st)
                             if cut > 0:
-                                close_lots(s, cut, bid)
+                                close_lots(s, cut, bid, t)
                                 if not update_lock(s): end(s, t, "retrace flat"); continue
                             s.retr_trig = True; nxt = [x for x in s.lv_p if x > s.retrace + point]; s.retrace = min(nxt) if nxt else 0.0
                         if ask < s.last - grid_valid(p, len(s.lv_p), s.g, gmin, gmax) and (not rsi_on or rsig[i] == BUY) and not stopout:
@@ -964,13 +992,14 @@ def run_engine(C, p, comb_buy, comb_sell, cv=None, vstep=0.01, vmin=0.01, swap=N
                             st = standing(s); cut = norm(st * ppf)
                             if cut > st: cut = norm(st)
                             if cut > 0:
-                                close_lots(s, cut, ask)
+                                close_lots(s, cut, ask, t)
                                 if not update_lock(s): end(s, t, "retrace flat"); continue
                             s.retr_trig = True; nxt = [x for x in s.lv_p if x < s.retrace - point]; s.retrace = max(nxt) if nxt else 0.0
                         if bid > s.last + grid_valid(p, len(s.lv_p), s.g, gmin, gmax) and (not rsi_on or rsig[i] == SELL) and not stopout:
                             add_level(s, i, t, bid, ask)
     out = dict(starts=starts, legs=legs, exits=exits, refused=refused, start_lots=start_lots, cv=cv, cv_by_symbol=cv_sym)
     if swap is not None: out["swap_log"] = swap_log          # (midnight, side, sequence start, levels charged, money, multiplier)
+    if swap is not None: out["cut_log"] = cut_log            # (time, side, sequence start, level, lots before, cut, whole, price, profit, commission, swap, realized after, P/L after)
     if b57: out["b57"] = dict(log=b57_log, blocked_same_bar=b57_blocked[0], blocked_day_latch=b57_blocked[1], refused_attempts=b57_refused[0], pip_only_sizes=b57_pip)
     return out
 
@@ -989,12 +1018,17 @@ def pick_primary(C, p, want=None):
 def episodes(mask):
     e = mask & ~np.r_[False, mask[:-1]]; return np.cumsum(e) * mask, int(e.sum())
 
-def profile(M, set_path, t0, t1, primary=None, overrides=None, loo=True, keep_entries=False, swap=None):
-    """swap: None, or swap_model()'s dict (plus any receipt fields, copied to the result's "swap" record)."""
+def profile(M, set_path, t0, t1, primary=None, overrides=None, loo=True, keep_entries=False, swap=None, commission=None):
+    """swap: None, or swap_model()'s dict (plus any receipt fields, copied to the result's "swap" record).
+    commission: money per lot per side on each closing deal; with swap on it is required when the SET can close lots before
+    its sequence ends (mid_sequence_closes), and those closes count in the realized P/L as the tester books them."""
     d, head = read_set(set_path); p = P(d, overrides); notes = []
     if b57_switch(p) and b57_init_refusal(p): raise B57InitRefused(b57_init_refusal(p))   # B57 mirror: OnInit refuses it, so it never runs
-    if swap is not None and p.i("Mode_Lots_Prog") == 5:
-        notes.append("CumPartial: a partial close's commission and swap share are not added to the realized P/L, and a partly closed level keeps a pro-rata share of its swap (not checked against the tester)")
+    if swap is not None and mid_sequence_closes(p):
+        if commission is None: raise ValueError("this SET closes lots before its sequence ends: with swap on it needs the commission per lot")
+        notes.append("closes before the sequence ends (%s) count in the realized P/L as the tester books them: the profit to the cent, "
+                     "commission %g per lot per side, the level's swap (all of it on a whole level, else a pro-rata share to the cent)" % (
+                         "CumPartial" if p.i("Mode_Lots_Prog") == 5 else "unwind", commission))
     C = Checks(M, p, t0, t1, notes)
     weeks = (t1 - t0) / (7.0 * D)
     if C.n == 0: return dict(set=os.path.basename(set_path), error="no bars in the window")
@@ -1010,10 +1044,11 @@ def profile(M, set_path, t0, t1, primary=None, overrides=None, loo=True, keep_en
     mt = p.i("Mode_Trade"); side_on = {BUY: mt in (0, 1), SELL: mt in (0, 2)}
     if p.b("Reverse_Seq"): side_on = {BUY: mt in (0, 2), SELL: mt in (0, 1)}
     comb = {BUY: C.comb(BUY), SELL: C.comb(SELL)}
-    base_run = run_engine(C, p, comb[BUY], comb[SELL], swap=swap)
+    base_run = run_engine(C, p, comb[BUY], comb[SELL], swap=swap, commission=commission)
     if swap is not None:
         res["swap"] = dict({k: v for k, v in swap.items() if k not in ("buy", "sell", "r3")}, buy_per_lot_per_night=swap["buy"],
                            sell_per_lot_per_night=swap["sell"], rollover3days=swap["r3"], charges=len(base_run["swap_log"]))
+        res["closes_before_end"] = dict(possible=mid_sequence_closes(p), commission_per_lot_per_side=commission, cuts=len(base_run["cut_log"]))
     # in-order funnel, in primary-signal EPISODES (a run of consecutive checks on which the primary reads one side)
     if prim:
         ep = {}; nprim = 0
@@ -1059,7 +1094,7 @@ def profile(M, set_path, t0, t1, primary=None, overrides=None, loo=True, keep_en
                           start_lot_median=(float(np.median(base_run["start_lots"])) if base_run["start_lots"] else None), contract_value=base_run["cv"])
     M.cv_by_symbol = base_run["cv_by_symbol"]                 # for main()'s contract-value record only: res stays e44c2533's on switch-off SETs
     if keep_entries: res["_starts"] = starts; res["_exits"] = base_run["exits"]
-    if keep_entries and swap is not None: res["_swap_log"] = base_run["swap_log"]
+    if keep_entries and swap is not None: res["_swap_log"] = base_run["swap_log"]; res["_cut_log"] = base_run["cut_log"]
     if "b57" in base_run:                                     # B57 mirror: present only on a switch-on SET
         g = base_run["b57"]
         res["b57_start_path"] = dict(on=True, ea=B57_EA, evidence_starts=len(g["log"]), blocked_same_bar=g["blocked_same_bar"],
@@ -1082,7 +1117,7 @@ def profile(M, set_path, t0, t1, primary=None, overrides=None, loo=True, keep_en
             if b57_switch(p2) and b57_init_refusal(p2):           # B57 mirror: e.g. "BRK off" with the switch on is refused at OnInit (b57:5153)
                 res["b57_start_path"]["loo_refused"][name] = b57_init_refusal(p2); continue
             C2 = Checks(M, p2, t0, t1, [])
-            r2 = run_engine(C2, p2, C2.comb(BUY), C2.comb(SELL), swap=swap)
+            r2 = run_engine(C2, p2, C2.comb(BUY), C2.comb(SELL), swap=swap, commission=commission)
             out[name] = dict(starts=len(r2["starts"]), legs_est=r2["legs"], starts_per_13w=round(len(r2["starts"]) * 13 / weeks, 1),
                              legs_per_13w=round(r2["legs"] * 13 / weeks, 1), delta_starts=len(r2["starts"]) - nst)
         res["one_term_off"] = out
@@ -1121,6 +1156,9 @@ def text_report(r):
     L.append("%s on %s  %s..%s (%.1f weeks, base %s, %s engine)" % (r["set"], r["symbol"], r["window"][0], r["window"][1], r["weeks"], r["base"], r["engine"]))
     for n_ in r["notes"]: L.append("  NOTE: " + n_)
     if "contract_value" in r: L.append("  contract value %s per 1.0 of price per lot: %s" % (r["contract_value"]["value"], r["contract_value"]["source"]))
+    if (r.get("closes_before_end") or {}).get("possible"):
+        cb = r["closes_before_end"]
+        L.append("  closes before the sequence ends: %d, booked into the realized P/L with commission %s per lot per side" % (cb["cuts"], cb["commission_per_lot_per_side"]))
     L.append("  %-16s %-58s %9s %9s" % ("term", "detail", "in", "out"))
     for row in r["funnel"]:
         L.append("  %-16s %-58s %9s %9d" % (row["term"], row["detail"][:58], "" if row["signals_in"] is None else row["signals_in"], row["signals_out"]))
@@ -1152,8 +1190,16 @@ def main():
     sw.add_argument("--swap-receipt", default=None, help="receipt of the symbol's live swap spec on the terminal that ran the passes (read_symbol_swap_receipt.py); the MLPS P/L counts swap from it")
     sw.add_argument("--no-swap", action="store_true", help="no swap in the MLPS P/L (the mirror before 12-02); recorded in the output")
     ap.add_argument("--swap-check", default=None, help="a fresh receipt of the live spec: the run is refused unless its spec equals --swap-receipt's (broker swap drifts)")
+    ap.add_argument("--commission-per-lot", type=float, default=None,
+                    help="the account's commission in money per lot per side, charged on every deal and rounded to the cent (the "
+                         "12-02 T3 passes: WS30 0.35). With --swap-receipt it is required for a SET that closes lots before its "
+                         "sequence ends (CumPartial, or an unwind): those closing deals count in the realized P/L (else refused, exit 6)")
     a = ap.parse_args()
     if a.swap_check and not a.swap_receipt: ap.error("--swap-check needs --swap-receipt")
+    if a.commission_per_lot is not None and not (a.commission_per_lot >= 0 and math.isfinite(a.commission_per_lot)):
+        ap.error("--commission-per-lot must be a finite amount >= 0")
+    if a.commission_per_lot is not None and a.no_swap:
+        ap.error("--commission-per-lot needs --swap-receipt (with --no-swap the mirror is e44c2533's arithmetic: a cut counts its price move only)")
     swap = None; cv_rec = None
     if a.swap_receipt:
         try:
@@ -1171,22 +1217,31 @@ def main():
         if a.contract_value is not None and not math.isclose(a.contract_value, cv_rec, rel_tol=1e-12, abs_tol=0.0):
             print("REFUSED (contract value): --contract-value %r differs from the receipt's trade_tick_value / trade_tick_size = %r" % (a.contract_value, cv_rec))
             return 5
+        # Closes before the sequence ends book money into the realized P/L (Claude-Mac goatai#2943 7355479285 item 4): with swap
+        # on, such a SET needs the commission; it is never taken as 0 silently.
+        if a.commission_per_lot is None and mid_sequence_closes(P(read_set(a.set)[0], None)):
+            print("REFUSED (commission): this SET closes lots before its sequence ends (Mode_Lots_Prog=5 or an unwind), so the closing "
+                  "deals' commission counts in the MLPS P/L: give --commission-per-lot (money per lot per side)")
+            return 6
     m5, point, src = load_m5(a.bars, a.symbol); m1 = load_m1(a.m1, a.symbol)
     M = Market(a.symbol, m5, point, m1)
     if cv_rec is not None: M.cv = cv_rec
     elif a.contract_value: M.cv = a.contract_value
+    com = a.commission_per_lot if swap is not None else None
     try:
-        r = profile(M, a.set, parse_date(a.t0), parse_date(a.t1), primary=a.primary, loo=not a.no_variants, keep_entries=bool(a.b57_starts_out), swap=swap)
+        r = profile(M, a.set, parse_date(a.t0), parse_date(a.t1), primary=a.primary, loo=not a.no_variants, keep_entries=bool(a.b57_starts_out), swap=swap,
+                    commission=com)
     except B57InitRefused as e:                               # B57 mirror: the EA refuses the SET at OnInit
         print("REFUSED (OnInit): %s" % e); return 2
     if swap is None: r["swap"] = dict(off=True, why="--no-swap", checked=False)
+    if com is not None: r["commission"] = dict(per_lot_per_side=com, source="--commission-per-lot")
     e_ = r.get("entries") or {}; by_sym = getattr(M, "cv_by_symbol", None)
     r["contract_value"] = dict(value=e_.get("contract_value"), by_symbol=by_sym,
                                source=("the receipt's spec, trade_tick_value / trade_tick_size (%s)" % os.path.basename(a.swap_receipt)) if cv_rec is not None
                                       else ("--contract-value" if a.contract_value else "by symbol (an assumption: contract_value())"))
     if cv_rec is not None and by_sym is not None and not math.isclose(cv_rec, by_sym, rel_tol=1e-9):
         r.setdefault("notes", []).append("contract value: the receipt's %g replaces the by-symbol assumption %g" % (cv_rec, by_sym))
-    r.pop("_swap_log", None)
+    r.pop("_swap_log", None); cuts = r.pop("_cut_log", None)
     r["bar_sources"] = src; r["not_implemented"] = NOT_IMPLEMENTED
     if "b57_start_path" in r: r["b57_mirror"] = B57_MIRROR
     if a.b57_starts_out:
@@ -1194,7 +1249,11 @@ def main():
         if recs is None: print("no B57 start path on this SET (BRK_Start_Seq is off)"); return 3
         with open(a.b57_starts_out, "xb") as fh:
             fh.write(json.dumps(dict(set=r["set"], symbol=r["symbol"], window=r["window"], base=r["base"], ea=B57_EA, swap=r["swap"],
-                                     contract_value=r["contract_value"], starts=recs), indent=1).encode("utf-8"))
+                                     contract_value=r["contract_value"], commission=r.get("commission"), starts=recs,
+                                     cuts=[dict(time=ts(c[0]), side=SIDE[c[1]], seq_start=ts(c[2]), level=c[3], lots_before=round(c[4], 2), cut=round(c[5], 2),
+                                                whole=bool(c[6]), price=c[7], profit=c[8], commission=c[9], swap=c[10], realized_after=c[11],
+                                                pl_after=round(c[12], 2))
+                                           for c in (cuts or [])]), indent=1).encode("utf-8"))
     print(json.dumps(r, indent=1) if a.json else text_report(r))
     return 0
 

@@ -20,5 +20,8 @@ scripts/fixtures/b55-axes/** -text
 # A candidate build's full MetaEditor compile log (UTF-16LE), byte-exact as compile-receipt.json's compile_log_sha256 binds it
 # (scripts/candidate_compile_receipt.py): never normalise it.
 candidate-builds/*/compile.log -text
+# The B57 start-path mirror and the pinned e44c2533 profiler it extends, byte-identical to the copies that produced the
+# 12-02 regression (sha256 pinned in scripts/b57-mirror/README.md and synth.py), and their fixtures: never normalise them.
+scripts/b57-mirror/** -text
 # build-set declared-input fixture (Claude-Mac goatai#2943 7213040506): the hunt hawk base SET, byte-identical (UTF-16 LE BOM, CRLF).
 controller/fixtures/build-set/** -text

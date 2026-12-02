@@ -6,7 +6,15 @@ Compares the mirror's start list (profiler_b57.py --b57-starts-out) with the EA'
 
     python -I -B check3_harness.py --mirror <starts.json> --journal <agent or terminal log> [--pass N] [--symbol S]
                                    [--from yyyy.mm.dd] [--to yyyy.mm.dd] [--tolerance-minutes 0] [--keys-only] [--out report.json]
-Exit 0 = PASS, 1 = FAIL, 2 = cannot judge (no pass found, several passes and no --pass, or a symbol/window mismatch).
+                                   [--unchecked-swap-ok "<reason>"]
+Exit 0 = PASS, 1 = FAIL, 2 = cannot judge (no pass found, several passes and no --pass, or a symbol/window mismatch),
+3 = REFUSED: the mirror file's swap record is unchecked (see below).
+
+The swap record (Claude-Mac goatai#2943 7355479285: "The check must be enforced, not optional"). The mirror's MLPS P/L counts
+swap from a receipt of the live spec, and broker swap drifts, so a starts file is judged only when its record says the receipt
+was checked against a fresh read (profiler_b57.py --swap-receipt with --swap-check: "checked": true). A file with no swap
+record, with swap off (--no-swap) or with an unchecked receipt is REFUSED, unless --unchecked-swap-ok "<reason>" is given;
+then it is judged and the verdict line names the flag, the record and the reason.
 
 Journal format (MetaTester agent log, UTF-16 LE with BOM, or UTF-8): "<code>\\t0\\t<local time>\\t<source>\\t<message>", the EA's
 lines with source "GOAT V1.49 (<SYM>,<TF>)" and message "<server yyyy.mm.dd hh:mm:ss>   <text>". A pass starts at the Tester line
@@ -130,6 +138,15 @@ def compare(mirror, ea, tol, keys_only):
                 match=(ok_keys and (keys_only or not price_diff)),
                 match_with_tolerance=(len(near) == sum(m_only.values()) == sum(e_only.values()) and (keys_only or not price_diff)))
 
+CHECKED_TEXT = "the live spec in "      # profiler_b57.py's check text when --swap-check passed (files written before "checked" existed)
+def swap_record_problem(sw):
+    """None when the mirror file's swap record says the receipt was checked against a fresh read of the live spec; else why not."""
+    if not isinstance(sw, dict): return "no swap record (a mirror file from before the swap fix)"
+    if sw.get("off"): return "swap off (%s)" % (sw.get("why") or "--no-swap")
+    if sw.get("checked") is True: return None
+    if "checked" not in sw and str(sw.get("check", "")).startswith(CHECKED_TEXT): return None
+    return "swap receipt not checked (%s)" % (sw.get("check") or "no check recorded")
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--mirror", required=True); ap.add_argument("--journal", required=True)
@@ -138,12 +155,25 @@ def main(argv=None):
     ap.add_argument("--tolerance-minutes", type=int, default=0); ap.add_argument("--keys-only", action="store_true")
     ap.add_argument("--once-per-day", action="store_true", help="the SET is PriorDay with BRK_Once_Per_Level=true")
     ap.add_argument("--out", default=None)
+    ap.add_argument("--unchecked-swap-ok", dest="swap_ok", metavar="REASON", default=None,
+                    help="judge a mirror file whose swap record is absent, off or unchecked; the reason is named in the verdict line and the report")
     a = ap.parse_args(argv)
     mj = json.load(open(a.mirror, encoding="utf-8")); mirror = mj["starts"]
     sym = a.symbol or mj.get("symbol")
+    swap_problem = swap_record_problem(mj.get("swap"))
+    if a.swap_ok is not None and not a.swap_ok.strip(): ap.error("--unchecked-swap-ok needs a reason")
+    swap_rec = dict(record=mj.get("swap"), problem=swap_problem, override=a.swap_ok)
+    if swap_problem and a.swap_ok is None:
+        why = "%s; the mirror file is judged only when its swap receipt was checked against a fresh read (--swap-check), or with --unchecked-swap-ok \"<reason>\"" % swap_problem
+        if a.out:
+            with open(a.out, "xb") as fh: fh.write(json.dumps(dict(verdict="REFUSED", why=why, journal=a.journal, mirror=a.mirror, swap=swap_rec), indent=1).encode("utf-8"))
+        print("REFUSED: " + why); return 3
+    swap_line = ("swap checked" if not swap_problem else
+                 "SWAP UNCHECKED (%s), judged under --unchecked-swap-ok \"%s\"" % (swap_problem, a.swap_ok))
     passes = parse_journal(a.journal)
     def stop(code, why):
-        r = dict(verdict="CANNOT_JUDGE", why=why, journal=a.journal, mirror=a.mirror, passes=[{k: v for k, v in p.items() if k != "lines"} for p in passes])
+        r = dict(verdict="CANNOT_JUDGE", why=why, journal=a.journal, mirror=a.mirror, passes=[{k: v for k, v in p.items() if k != "lines"} for p in passes],
+                 swap=swap_rec)
         if a.out:
             with open(a.out, "xb") as fh: fh.write(json.dumps(r, indent=1).encode("utf-8"))
         print("CANNOT_JUDGE: " + why); return code
@@ -165,13 +195,14 @@ def main(argv=None):
     else: verdict = "FAIL"
     rep = dict(verdict=verdict, journal=a.journal, mirror=a.mirror, mirror_set=mj.get("set"), symbol=sym, pass_no=(a.pass_no or 1),
                pass_header={k: v for k, v in P.items() if k != "lines"}, window=[d0, d1], tolerance_minutes=a.tolerance_minutes,
-               keys_only=a.keys_only, comparison=cmp_, internal_checks=chk, internal_ok=internal_ok, sequence_ended_reasons=dict(ended))
+               keys_only=a.keys_only, comparison=cmp_, internal_checks=chk, internal_ok=internal_ok, sequence_ended_reasons=dict(ended),
+               swap=swap_rec)
     if a.out:
         with open(a.out, "xb") as fh: fh.write(json.dumps(rep, indent=1).encode("utf-8"))
-    print("%s: mirror %d, EA %d, matched %d, mirror-only %d, EA-only %d, close/level differ %d, near %d; internal %s %s" % (
+    print("%s: mirror %d, EA %d, matched %d, mirror-only %d, EA-only %d, close/level differ %d, near %d; internal %s %s; %s" % (
         verdict, cmp_["mirror_starts"], cmp_["ea_starts"], cmp_["matched"], len(cmp_["mirror_only"]), len(cmp_["ea_only"]),
         len(cmp_["close_or_level_differ"]), len(cmp_["near_within_tolerance"]), "ok" if internal_ok else "FAILED",
-        "" if internal_ok else {k: len(v) for k, v in chk.items() if v}))
+        "" if internal_ok else {k: len(v) for k, v in chk.items() if v}, swap_line))
     return 0 if verdict == "PASS" else 1
 
 if __name__ == "__main__":

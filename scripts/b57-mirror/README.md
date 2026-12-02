@@ -95,6 +95,18 @@ python -I -B check3_harness.py --mirror mirror-<pass>.json --journal <Agent-...\
 
 (Since 12-02 the profiler refuses to run without either `--swap-receipt` or `--no-swap`.)
 
+**Contract value** (money per 1.0 of price per lot; Claude-Mac goatai#2943 7355479285). With a receipt, it is the receipt's
+`trade_tick_value / trade_tick_size`. A `--contract-value` that differs from it is refused (exit 5, both values named); a zero,
+negative or non-finite tick value or size is refused (exit 4). Without a receipt (`--no-swap`) it is `--contract-value` when
+given, else `contract_value()`, a by-symbol assumption. The result and the `--b57-starts-out` file record the value, the by-symbol
+value and the source; when the receipt's value differs from the by-symbol one, the result carries a note. WS30's is 1.0 both ways.
+
+**The swap record is enforced.** The harness refuses (verdict REFUSED, exit 3) a mirror file whose swap record is not checked:
+no record (a file from before the swap fix), swap off (`--no-swap`), or a receipt given without `--swap-check`. A file is
+checked when the profiler ran with `--swap-receipt` and a `--swap-check` that matched. `--unchecked-swap-ok "<reason>"` judges
+such a file anyway; the reason must not be blank and the verdict line names it (`SWAP UNCHECKED (...), judged under
+--unchecked-swap-ok "..."`). A checked file's verdict line ends `swap checked`.
+
 The M1 bars must be the terminal's own history for that symbol and window (exported before the check, P&L-blind). The harness:
 - parses the MetaTester agent log (UTF-16, tab-separated), splits it into passes at "testing of ... started" and reads the build
   line `GOAT_BUILD_ID`;
@@ -106,11 +118,15 @@ The M1 bars must be the terminal's own history for that symbol and window (expor
 - verdict PASS (exit 0) only at tolerance 0. `--tolerance-minutes N` reports near matches as PASS_WITH_TOLERANCE, never PASS.
 
 Tested on synthetic journals written the way MetaTester writes them, from the mirror's own starts on synthetic bars
-(`test_check3_harness.py`, 10 tests): an untouched journal passes (UTF-16 and UTF-8); a missing start, an extra (stale) start, a
+(`test_check3_harness.py`, 11 tests): an untouched journal passes (UTF-16 and UTF-8); a missing start, an extra (stale) start, a
 start one minute late, a changed level, a wrong side or signal, a missing companion line, a Lvl 01 without evidence, a start
 beside a Lvl 02, two starts on one D, two passes without `--pass` and a pass on another symbol each fail for their own reason;
 the profiler's command line `--b57-starts-out` round-trips into a PASS; a line in the shape of a real agent log
-(`Agent-127.0.0.1-3024\logs\20261201.log`) parses.
+(`Agent-127.0.0.1-3024\logs\20261201.log`) parses. The swap record: a file with no record, with swap off, or with a receipt
+and no check is REFUSED (exit 3) and judged only under `--unchecked-swap-ok`, named in the verdict line; a blank reason is an
+argument error; through the profiler's own command line, `--no-swap` gives 3 and then PASS under the flag, and a receipt with a
+matching `--swap-check` gives PASS with no flag. Against the pre-change harness (`ed14f370`), the two tests that cover this fail
+and the other nine pass.
 
 ## Swap (2026-12-02, Claude-Mac goatai#2943 7354336655)
 
@@ -150,7 +166,7 @@ difference in any spec field refuses the run (exit 4, the fields named); it neve
 A CumPartial run with swap on carries a note that says so. Regression 3's four SETs are Mode_Lots_Prog=1, where none of this
 applies.
 
-**Test.** `test_swap_mlps.py` (11 tests) uses the case itself as its fixture (`fixtures/ws30-20261104-swap`). That is a slice of
+**Test.** `test_swap_mlps.py` (16 tests) uses the case itself as its fixture (`fixtures/ws30-20261104-swap`). That is a slice of
 T3's WS30 export (M5 10-27..11-04, M1 11-03..11-04), the SET and the receipt, all pinned by sha. On this slice the mirror gives
 the same 11-03..11-04 exits, starts and charges as on the full window. The test asserts:
 - the MLPS exit at 05:03;
@@ -158,10 +174,13 @@ the same 11-03..11-04 exits, starts and charges as on the full window. The test 
 - the charge of -8.04 on three levels at the 11-04 midnight;
 - the 05:06 / 05:07 miss when swap is left out;
 - the command line with a matching and a drifted `--swap-check`;
-- the receipt refusals, the night multipliers and the rounding.
+- the receipt refusals, the night multipliers and the rounding;
+- the contract value: taken from the receipt's tick value / tick size; a `--contract-value` that differs is refused (exit 5);
+  a receipt with a zero tick size or tick value is refused (exit 4); without a receipt the flag, else the by-symbol value, is
+  used and recorded.
 
 Run against the pre-fix mirror (`B57_MIRROR_UNDER_TEST=<92750eba>`), the case fails: exit 05:06 where the EA's is 05:03, and no
-swap charged.
+swap charged. Against the pre-change profiler (`2477d7d9`), the five contract-value tests fail and the other eleven pass.
 
 ## Unit tests and mutation check
 

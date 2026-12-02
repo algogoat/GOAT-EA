@@ -587,8 +587,10 @@ def plan_lots(p):                                           # main:1344-1525, in
     return raw, cums
 
 def contract_value(symbol, price, rates=None):
-    """Account money (USD) per 1.0 of price per 1.0 lot. FX = 100000 units of the base; metals and indices are the usual
-    contract sizes and an ASSUMPTION here (only the lot rounding and the below-minimum-lot rule depend on it)."""
+    """Account money (USD) per 1.0 of price per 1.0 lot, BY SYMBOL: an ASSUMPTION. FX = 100000 units of the base at fixed
+    conversion rates; metals and indices are the usual contract sizes. Since the MLPS P/L counts money (#371), the exit minute
+    depends on it as well as the lot rounding, so a run with a swap receipt takes the value from the receipt's spec instead
+    (spec_contract_value, Claude-Mac goatai#2943 7355479285); this table is used only without one."""
     s = symbol.upper(); rates = rates or {}
     if s == "XAUUSD": return 100.0
     if s == "XAGUSD": return 5000.0
@@ -641,6 +643,14 @@ def swap_model(spec):
         raise SwapSpecRefused("profit currency %s is not the account currency %s: the conversion is not modelled" % (spec["currency_profit"], spec["account_currency"]))
     pv = float(spec["point"]) * float(spec["trade_tick_value"]) / float(spec["trade_tick_size"])
     return dict(buy=float(spec["swap_long"]) * pv, sell=float(spec["swap_short"]) * pv, r3=int(spec["swap_rollover3days"]))
+def spec_contract_value(spec):
+    """Account money per 1.0 of price per 1.0 lot from a receipt's spec: SYMBOL_TRADE_TICK_VALUE / SYMBOL_TRADE_TICK_SIZE as
+    the terminal reported them at the read (the tick value is in the deposit currency). Replaces contract_value()'s by-symbol
+    assumption whenever a receipt is given (Claude-Mac goatai#2943 7355479285); refused when the two fields give no value."""
+    tv, tsz = float(spec["trade_tick_value"]), float(spec["trade_tick_size"])
+    if not (tv > 0 and tsz > 0 and math.isfinite(tv) and math.isfinite(tsz)):
+        raise SwapSpecRefused("trade_tick_value %r / trade_tick_size %r give no contract value" % (spec["trade_tick_value"], spec["trade_tick_size"]))
+    return tv / tsz
 def swap_mults(prev_day, day, r3):
     """Multipliers for the server midnights between day indexes prev_day and day (server time // 86400), one per midnight:
     the day ENDING at it is charged x3 on swap_rollover3days (ENUM_DAY_OF_WEEK, 0 = Sunday), x0 on Saturday and Sunday,
@@ -660,7 +670,8 @@ def run_engine(C, p, comb_buy, comb_sell, cv=None, vstep=0.01, vmin=0.01, swap=N
     swap: None (no swap; e44c2533's arithmetic exactly) or swap_model()'s dict: open levels are charged at each server
     midnight and the charges count in the MLPS P/L (main:1952)."""
     M = C.M; point = M.point; n = C.n
-    if cv is None: cv = getattr(M, "cv", None) or contract_value(M.symbol, float(C.c[-1]) if n else 1.0)
+    cv_sym = contract_value(M.symbol, float(C.c[-1]) if n else 1.0)   # the by-symbol assumption, reported beside the value used
+    if cv is None: cv = getattr(M, "cv", None) or cv_sym
     T = C.T.tolist(); O = C.o.tolist(); Hh = C.h.tolist(); L = C.l.tolist(); Cc = C.c.tolist(); SP = C.spr.tolist()
     act = C.act.tolist(); friok = C.fri_ok.tolist(); decok = C.dec_ok.tolist(); atr = C.atr.tolist(); dow = C.dow.tolist(); mod = C.mod.tolist()
     endm = C.end_min.tolist(); cb = comb_buy.tolist(); cs = comb_sell.tolist()
@@ -958,7 +969,7 @@ def run_engine(C, p, comb_buy, comb_sell, cv=None, vstep=0.01, vmin=0.01, swap=N
                             s.retr_trig = True; nxt = [x for x in s.lv_p if x < s.retrace - point]; s.retrace = max(nxt) if nxt else 0.0
                         if bid > s.last + grid_valid(p, len(s.lv_p), s.g, gmin, gmax) and (not rsi_on or rsig[i] == SELL) and not stopout:
                             add_level(s, i, t, bid, ask)
-    out = dict(starts=starts, legs=legs, exits=exits, refused=refused, start_lots=start_lots, cv=cv)
+    out = dict(starts=starts, legs=legs, exits=exits, refused=refused, start_lots=start_lots, cv=cv, cv_by_symbol=cv_sym)
     if swap is not None: out["swap_log"] = swap_log          # (midnight, side, sequence start, levels charged, money, multiplier)
     if b57: out["b57"] = dict(log=b57_log, blocked_same_bar=b57_blocked[0], blocked_day_latch=b57_blocked[1], refused_attempts=b57_refused[0], pip_only_sizes=b57_pip)
     return out
@@ -1046,6 +1057,7 @@ def profile(M, set_path, t0, t1, primary=None, overrides=None, loo=True, keep_en
                           starts_by_4w_block=per_block, min_4w_block=min(per_block), median_4w_block=float(np.median(per_block)),
                           exits=dict(why), refused_stop_inside_spread=base_run["refused"],
                           start_lot_median=(float(np.median(base_run["start_lots"])) if base_run["start_lots"] else None), contract_value=base_run["cv"])
+    M.cv_by_symbol = base_run["cv_by_symbol"]                 # for main()'s contract-value record only: res stays e44c2533's on switch-off SETs
     if keep_entries: res["_starts"] = starts; res["_exits"] = base_run["exits"]
     if keep_entries and swap is not None: res["_swap_log"] = base_run["swap_log"]
     if "b57" in base_run:                                     # B57 mirror: present only on a switch-on SET
@@ -1108,6 +1120,7 @@ def text_report(r):
     L = []
     L.append("%s on %s  %s..%s (%.1f weeks, base %s, %s engine)" % (r["set"], r["symbol"], r["window"][0], r["window"][1], r["weeks"], r["base"], r["engine"]))
     for n_ in r["notes"]: L.append("  NOTE: " + n_)
+    if "contract_value" in r: L.append("  contract value %s per 1.0 of price per lot: %s" % (r["contract_value"]["value"], r["contract_value"]["source"]))
     L.append("  %-16s %-58s %9s %9s" % ("term", "detail", "in", "out"))
     for row in r["funnel"]:
         L.append("  %-16s %-58s %9s %9d" % (row["term"], row["detail"][:58], "" if row["signals_in"] is None else row["signals_in"], row["signals_out"]))
@@ -1130,7 +1143,10 @@ def main():
     ap.add_argument("--m1", default=None, help="optional .npz with M1 bars (key B_m1 / m1) in server time")
     ap.add_argument("--from", dest="t0", required=True); ap.add_argument("--to", dest="t1", required=True)
     ap.add_argument("--primary", default=None); ap.add_argument("--json", action="store_true"); ap.add_argument("--no-variants", action="store_true")
-    ap.add_argument("--contract-value", type=float, default=None, help="account money per 1.0 of price per lot (default: by symbol)")
+    ap.add_argument("--contract-value", type=float, default=None,
+                    help="account money per 1.0 of price per lot. With --swap-receipt the value is the receipt's trade_tick_value / "
+                         "trade_tick_size and this flag must equal it (else refused, exit 5); without a receipt it replaces the "
+                         "by-symbol assumption")
     ap.add_argument("--b57-starts-out", default=None, help="B57 mirror: write the start-evidence records of a BRK_Start_Seq SET to this JSON file (create-only)")
     sw = ap.add_mutually_exclusive_group(required=True)      # swap is never left out silently: a receipt, or --no-swap said out loud
     sw.add_argument("--swap-receipt", default=None, help="receipt of the symbol's live swap spec on the terminal that ran the passes (read_symbol_swap_receipt.py); the MLPS P/L counts swap from it")
@@ -1138,26 +1154,38 @@ def main():
     ap.add_argument("--swap-check", default=None, help="a fresh receipt of the live spec: the run is refused unless its spec equals --swap-receipt's (broker swap drifts)")
     a = ap.parse_args()
     if a.swap_check and not a.swap_receipt: ap.error("--swap-check needs --swap-receipt")
-    swap = None
+    swap = None; cv_rec = None
     if a.swap_receipt:
         try:
             pinned = load_swap_receipt(a.swap_receipt, a.symbol); check = "not checked (no --swap-check)"
             if a.swap_check:
                 swap_check(pinned, load_swap_receipt(a.swap_check, a.symbol), a.symbol)
                 check = "the live spec in %s (file sha256 %s) equals the receipt's" % (os.path.basename(a.swap_check), hashlib.sha256(open(a.swap_check, "rb").read()).hexdigest())
-            swap = swap_model(pinned[0])
+            cv_rec = spec_contract_value(pinned[0]); swap = swap_model(pinned[0])   # the value first: swap_model divides by the tick size
         except SwapSpecRefused as e:
             print("REFUSED (swap spec): %s" % e); return 4
         swap.update(receipt=os.path.basename(a.swap_receipt), receipt_sha256=hashlib.sha256(open(a.swap_receipt, "rb").read()).hexdigest(),
-                    spec_sha256=pinned[1], check=check)
+                    spec_sha256=pinned[1], check=check, checked=bool(a.swap_check))
+        # Contract value from the receipt (Claude-Mac goatai#2943 7355479285): the money the MLPS P/L compares with Risk depends on
+        # it, so with a receipt the spec's value is used and a --contract-value that differs from it is refused, never chosen.
+        if a.contract_value is not None and not math.isclose(a.contract_value, cv_rec, rel_tol=1e-12, abs_tol=0.0):
+            print("REFUSED (contract value): --contract-value %r differs from the receipt's trade_tick_value / trade_tick_size = %r" % (a.contract_value, cv_rec))
+            return 5
     m5, point, src = load_m5(a.bars, a.symbol); m1 = load_m1(a.m1, a.symbol)
     M = Market(a.symbol, m5, point, m1)
-    if a.contract_value: M.cv = a.contract_value
+    if cv_rec is not None: M.cv = cv_rec
+    elif a.contract_value: M.cv = a.contract_value
     try:
         r = profile(M, a.set, parse_date(a.t0), parse_date(a.t1), primary=a.primary, loo=not a.no_variants, keep_entries=bool(a.b57_starts_out), swap=swap)
     except B57InitRefused as e:                               # B57 mirror: the EA refuses the SET at OnInit
         print("REFUSED (OnInit): %s" % e); return 2
-    if swap is None: r["swap"] = dict(off=True, why="--no-swap")
+    if swap is None: r["swap"] = dict(off=True, why="--no-swap", checked=False)
+    e_ = r.get("entries") or {}; by_sym = getattr(M, "cv_by_symbol", None)
+    r["contract_value"] = dict(value=e_.get("contract_value"), by_symbol=by_sym,
+                               source=("the receipt's spec, trade_tick_value / trade_tick_size (%s)" % os.path.basename(a.swap_receipt)) if cv_rec is not None
+                                      else ("--contract-value" if a.contract_value else "by symbol (an assumption: contract_value())"))
+    if cv_rec is not None and by_sym is not None and not math.isclose(cv_rec, by_sym, rel_tol=1e-9):
+        r.setdefault("notes", []).append("contract value: the receipt's %g replaces the by-symbol assumption %g" % (cv_rec, by_sym))
     r.pop("_swap_log", None)
     r["bar_sources"] = src; r["not_implemented"] = NOT_IMPLEMENTED
     if "b57_start_path" in r: r["b57_mirror"] = B57_MIRROR
@@ -1165,7 +1193,8 @@ def main():
         recs = r.pop("_b57_starts", None); r.pop("_starts", None); r.pop("_exits", None)
         if recs is None: print("no B57 start path on this SET (BRK_Start_Seq is off)"); return 3
         with open(a.b57_starts_out, "xb") as fh:
-            fh.write(json.dumps(dict(set=r["set"], symbol=r["symbol"], window=r["window"], base=r["base"], ea=B57_EA, swap=r["swap"], starts=recs), indent=1).encode("utf-8"))
+            fh.write(json.dumps(dict(set=r["set"], symbol=r["symbol"], window=r["window"], base=r["base"], ea=B57_EA, swap=r["swap"],
+                                     contract_value=r["contract_value"], starts=recs), indent=1).encode("utf-8"))
     print(json.dumps(r, indent=1) if a.json else text_report(r))
     return 0
 

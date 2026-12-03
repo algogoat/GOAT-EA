@@ -34,10 +34,25 @@ result from MT5's own single-test report (studio_tester_report), never from EA o
   any report's sha256) is kept create-only as ``<alias>.init-refusal.json``. Anything else fails closed: a test expected
   to refuse that runs is ``failed``, one with no proof and no report is ``missing_output`` (with the fast-fail rules).
   An ordinary test is unchanged: a SET the mirror refuses is refused at prepare, and a run without a result fails.
+* **The EA's sequence capture** (GOAT-EA#340, the loser-prediction backcast: Claude-Mac goatai#2750 6869716658 path (i)).
+  A test with ``capture: true`` (a JSON boolean; anything else is refused) runs the EA's own sequence capture over the
+  hold-up window, exactly as a catch-up capture does (studio_catchup ``_member``): ``EA_Desc=<alias>@{mode=EXPORT}`` and
+  ``Sequence_Export_*`` (id ``holdup-<nonce>-<n>``, the window, Model 4) in the startup config only, the frozen .set
+  unchanged, and a source-inputs snapshot staged create-only in ``GOATSequencePending\\<id>`` (the export's own
+  ``.goatseq\\source-inputs.set`` when it has one, else the frozen SET's bytes, as a build migration does). Refused at
+  prepare: a Model other than 4, an expected init refusal, a SET without its own SAMPLE and FWD header windows, and a
+  window that overlaps SAMPLE or FWD (the weeks the SET was fitted on); BOOS and FOOS may be overlapped and are labelled.
+  After MT5 closes, the report is checked against the inputs the capture ran, the EA's unit (SET, CSV and ``.goatseq``
+  with ``deals.csv``: ``sequence_id``, ``sequence_direction``) must be complete, its run id and requested window the
+  test's, and its exported inputs the config's (``check_retest_inputs``); then it is moved create-only into
+  ``<hold-up>\\<alias>\\`` and the result names it with its hashes, the window labels and MT5's history quality (below
+  100 % real ticks is stated, never hidden). Anything else fails the test closed; a capture is never re-run under the
+  same id (its namespace already holds ``run.csv``).
 
 ``native_launch_qualified: false`` until the owner-lane T3 proof.
 """
-from datetime import date, timedelta
+import csv
+from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 import hashlib
 import json
@@ -50,7 +65,7 @@ import uuid
 
 from campaign_ledger import sha
 from studio_bridge import write_json
-from studio_evidence import parse_header, parse_stem, read_json_bounded
+from studio_evidence import parse_header, parse_stem, read_export, read_json_bounded, server_msc
 import studio_fast_fail as fast_fail
 from studio_heldout import HeldOutRefused
 from studio_seed import SeedRunner, digest
@@ -64,9 +79,15 @@ MODE = 'HoldupTest'
 RESULT_SCHEMA = 'goat-holdup-result-v1'
 PLAN_KEYS = frozenset(('schema_version', 'job_timeout_seconds', 'tests'))
 TEST_KEYS = frozenset(('set_path', 'set_sha256', 'window', 'tester'))
-TEST_OPTIONAL = frozenset(('symbol', 'period', 'strategy_ref', 'expect_init_refusal'))   # B57 (C4): expect_init_refusal
+TEST_OPTIONAL = frozenset(('symbol', 'period', 'strategy_ref', 'expect_init_refusal', 'capture'))   # B57 (C4); GOAT-EA#340
 EXPECT_KEY = 'expect_init_refusal'                 # B57 (C4): the plan's boolean, and the member's expected rule
 EXPECT_CODE = 'HOLDUP_EXPECT_INIT_REFUSAL'
+CAPTURE_KEY = 'capture'                            # GOAT-EA#340: the plan's boolean, and the member's capture record
+CAPTURE_CODE = 'HOLDUP_CAPTURE'
+CAPTURE_MODEL = 4                                  # the EA's sequence capture runs only on real ticks (GoatTraceInit)
+FITTED = ('SAMPLE', 'FWD')                         # the weeks an export was fitted on: never captured by a hold-up
+MAX_SNAPSHOT = 1024 * 1024                         # the export's source-inputs.set, as studio_catchup reads it
+SEQUENCE_COLUMNS = ('sequence_id', 'sequence_direction')
 REFUSAL_STATUS = 'verified_init_refusal'
 REFUSAL_SCHEMA = 'goat-holdup-init-refusal-v1'
 TESTER_KEYS = frozenset(('Model', 'ExecutionMode', 'Deposit', 'Currency', 'Leverage'))
@@ -106,6 +127,16 @@ def relation_of(window_start, window_end, exposure):
     if window_start >= exposure['end']:
         return 'after_selection'
     return 'overlaps_selection'
+
+
+def window_labels(window_start, window_end, windows):
+    """GOAT-EA#340: where ``[window_start, window_end)`` sits against each of the SET's own header windows
+    (``{kind: {start, end}}``, both days inclusive, as the EA writes them): ``before``, ``after`` or ``overlaps``."""
+    labels = {}
+    for kind, window in sorted(windows.items()):
+        first, last = date.fromisoformat(window['start']), date.fromisoformat(window['end']) + timedelta(days=1)
+        labels[kind] = 'before' if window_end <= first else 'after' if window_start >= last else 'overlaps'
+    return labels
 
 
 def expected_init_refusal(values, schema, label):
@@ -265,6 +296,46 @@ class HoldupRunner(SeedRunner):
         return dict(start=start, end=end, basis='seed promotion (seed window)',
                     windows=dict(SEED=dict(start=start.isoformat(), end=end.isoformat())))
 
+    def _capture(self, label, alias, nonce, index, source, raw, exposure, start, end, tester):
+        """GOAT-EA#340: one capture test's record and source-inputs snapshot, or a refusal before any write.
+
+        The window must miss the SET's own SAMPLE and FWD (the weeks it was fitted on), so the SET must carry them (an export
+        header); BOOS and FOOS may be overlapped and are labelled. The inputs are the catch-up capture's (studio_catchup
+        ``_member``), with no window metadata in ``EA_Desc``: the export's windows do not describe a hold-up window, so the EA
+        labels none. MT5 and the EA are not long-path aware, so their capture paths must stay plain (as a catch-up's)."""
+        from studio_catchup import MAX_PATH, OUTPUT_PATH_ROOM, attempt_token
+        windows = (exposure or {}).get('windows') or {}
+        if not str((exposure or {}).get('basis') or '').startswith('export SET header') or not set(FITTED) <= set(windows):
+            raise ValueError(CAPTURE_CODE + ': ' + label + ": a capture test needs the SET's own SAMPLE and FWD windows (an export "
+                             'SET header) to prove its window misses the weeks the SET was fitted on; this SET names '
+                             + (', '.join(sorted(windows)) or 'none'))
+        labels = window_labels(start, end, windows)
+        fitted = [kind for kind in FITTED if labels[kind] == 'overlaps']
+        if fitted:
+            raise ValueError(CAPTURE_CODE + ': %s: the window [%s, %s) overlaps the SET\'s %s, the weeks it was fitted on; a capture '
+                             'test runs only outside SAMPLE and FWD' % (label, start.isoformat(), end.isoformat(), ' and '.join(
+                                 '%s %s..%s' % (kind, windows[kind]['start'], windows[kind]['end']) for kind in fitted)))
+        capture_id = 'holdup-' + nonce + '-' + str(index + 1).zfill(5)
+        token = attempt_token(capture_id)
+        common = Path(self.c.install['common_files_root'])
+        for path, room, what in ((common / 'GOATSequencePending' / capture_id / 'source-inputs.set', 0, 'capture inputs'),
+                                 (common / 'TEMP' / 'SQ' / token, 1 + OUTPUT_PATH_ROOM, "EA's sequence unit")):
+            if len(os.path.abspath(path)) + room > MAX_PATH:
+                raise ValueError(CAPTURE_CODE + ': ' + label + ': the %s path in Common Files would pass the %d-character limit MT5 '
+                                 'and the EA can use (%s)' % (what, MAX_PATH, path))
+        # The export's own snapshot when it has one (as a catch-up capture), else the frozen SET's bytes (as a build migration).
+        sibling = source.with_name(source.name[:-4] + '.goatseq') / 'source-inputs.set' if source.name.lower().endswith('.set') else None
+        try:
+            found = sibling is not None and sibling.is_file() and sibling.stat().st_size <= MAX_SNAPSHOT
+            snapshot, origin = (sibling.read_bytes(), 'capture') if found else (raw, 'original_set')
+        except OSError:
+            snapshot, origin = raw, 'original_set'
+        inputs = dict(EA_Desc=alias + '@{mode=EXPORT}', Sequence_Export_Enabled='true', Sequence_Export_Id=capture_id,
+                      Sequence_Export_Start=tester['FromDate'], Sequence_Export_End=tester['ToDate'],
+                      Sequence_Export_Model=str(CAPTURE_MODEL))
+        return dict(capture_id=capture_id, attempt_token=token, inputs=inputs, window_labels=labels,
+                    source_inputs_origin=origin, source_inputs_sha256=hashlib.sha256(snapshot).hexdigest()), snapshot
+
     def _freeze(self, root, plan):
         tests = self._plan(plan)
         from studio_installed_build import refuse_pre_b38
@@ -284,11 +355,18 @@ class HoldupRunner(SeedRunner):
             label = 'Test %d' % (index + 1)
             if not isinstance(test, dict) or not TEST_KEYS <= set(test) or set(test) - TEST_KEYS - TEST_OPTIONAL:
                 raise ValueError(label + ' requires set_path, set_sha256, window and tester (optional: symbol, period, strategy_ref, '
-                                 'expect_init_refusal)')
+                                 'expect_init_refusal, capture)')
             # B57 (C4): a JSON boolean only (a string, number or null is malformed); false is an ordinary test.
             expect = test.get(EXPECT_KEY, False)
             if type(expect) is not bool:
                 raise ValueError(EXPECT_CODE + ': ' + label + ': expect_init_refusal must be true or false, not ' + repr(expect)[:60])
+            # GOAT-EA#340: the EA's sequence capture, a JSON boolean too; false is an ordinary test.
+            capture = test.get(CAPTURE_KEY, False)
+            if type(capture) is not bool:
+                raise ValueError(CAPTURE_CODE + ': ' + label + ': capture must be true or false, not ' + repr(capture)[:60])
+            if capture and expect:
+                raise ValueError(CAPTURE_CODE + ': ' + label + ': a test expected to refuse at init never trades, so it has no '
+                                 'sequence to capture; ask for one or the other')
             strategy_ref = validate_ref(test.get('strategy_ref'), label)
             if not isinstance(test['set_path'], str) or not Path(test['set_path']).is_absolute():
                 raise ValueError(label + ': set_path must be an absolute .set path')
@@ -347,6 +425,9 @@ class HoldupRunner(SeedRunner):
                           UseCloud=0, Visual=0, ShutdownTerminal=1, ReplaceReport=0,
                           Report='MQL5\\Files\\GOATStudio\\HoldupReports\\' + alias + '.htm')
             _validate_single_pass(tester)
+            if capture and facts['Model'] != CAPTURE_MODEL:
+                raise ValueError(CAPTURE_CODE + ': ' + label + ": the EA's sequence capture runs only on real ticks (Model 4), as a "
+                                 'catch-up capture does; this test asks Model %r' % (facts['Model'],))
             frozen_text, count = re.subn(r'(?m)^EA_Desc=[^\r\n]*', lambda _: 'EA_Desc=' + alias, text)
             if count != 1:
                 raise ValueError(label + ': the SET needs exactly one EA_Desc line')
@@ -354,16 +435,25 @@ class HoldupRunner(SeedRunner):
             frozen_values = read_values(frozen)
             if {k: v for k, v in frozen_values.items() if k != 'EA_Desc'} != {k: v for k, v in values.items() if k != 'EA_Desc'}:
                 raise ValueError(label + ': freezing changed a trading value')
-            identity = sha([variant_id(values), symbol, period, tester['FromDate'], tester['ToDate'], split and split.isoformat(), facts])
+            # A capture test is its own test beside a plain one of the same SET and window (GOAT-EA#340); a plain test's
+            # identity is unchanged.
+            identity = sha([variant_id(values), symbol, period, tester['FromDate'], tester['ToDate'], split and split.isoformat(), facts]
+                           + (['capture'] if capture else []))
             if identity in identities:
                 raise ValueError(label + ' repeats another test (same values, symbol, period, window and tester)')
             identities.add(identity)
+            exposure = self._exposure(source, text, raw)
+            relation = relation_of(start, end, exposure)
+            run_values, capture_record, snapshot = frozen_values, None, None
+            if capture:   # GOAT-EA#340: refused here unless the window misses SAMPLE and FWD; nothing is written yet
+                capture_record, snapshot = self._capture(label, alias, nonce, index, source, raw, exposure, start, end, tester)
+                run_values = dict(frozen_values, **capture_record['inputs'])
             # [Charts]: every member runs MT5 on GOAT Research, never the monitor profile (studio_research_profile).
-            # [TesterInputs]: the frozen values, then every input this build declares that the SET omits, pinned to its
-            # compiled default. MT5 runs an omitted input at the value the terminal last used, so without this a run
-            # inherits another run's state (GOAT-EA#250: sequence export ON under an earlier catch-up's id).
-            # The .set file and its sha stay the frozen bytes; only the startup config carries the pins.
-            tester_inputs = dict(frozen_values, **tester_report.omitted_input_defaults(frozen_values, self.c.schema))
+            # [TesterInputs]: the frozen values (with a capture test's export inputs), then every input this build declares
+            # that the SET omits, pinned to its compiled default. MT5 runs an omitted input at the value the terminal last
+            # used, so without this a run inherits another run's state (GOAT-EA#250: sequence export ON under an earlier
+            # catch-up's id). The .set file and its sha stay the frozen bytes; only the startup config carries the pins.
+            tester_inputs = dict(run_values, **tester_report.omitted_input_defaults(run_values, self.c.schema))
             sections = {'Common': {'Login': account['login'], 'Server': account['server']}, 'Charts': {'ProfileLast': 'GOAT Research'},
                         'Experts': {'Enabled': 0, 'AllowLiveTrading': 0}, 'Tester': tester, 'TesterInputs': tester_inputs}
             ini = ''
@@ -374,8 +464,6 @@ class HoldupRunner(SeedRunner):
                         raise ValueError(label + ': unsafe startup value ' + key)
                     ini += key + '=' + str(value) + '\r\n'
             config = ini.encode('utf-16')
-            exposure = self._exposure(source, text, raw)
-            relation = relation_of(start, end, exposure)
             set_path = root / (alias + '.set')
             config_path = Path(install['terminal_data_root']) / 'config/GOATStudio/Holdups' / (alias + '.ini')
             member = dict(member_id=identity, index=index, alias=alias, account=account, tester=tester, frame_target=1,
@@ -393,8 +481,13 @@ class HoldupRunner(SeedRunner):
                 member['strategy_ref'] = strategy_ref
             if expected is not None:
                 member[EXPECT_KEY] = expected   # B57 (C4): the rule, its EA lines and its alert; only these members carry the key
-            members.append(member)
             payloads.extend([(set_path, frozen), (config_path, config)])
+            if capture_record is not None:
+                # GOAT-EA#340: only capture members carry the key; the snapshot is kept create-only beside the frozen SET.
+                staged = root / (alias + '.source-inputs.set')
+                member[CAPTURE_KEY] = dict(capture_record, source_inputs_path=str(staged))
+                payloads.append((staged, snapshot))
+            members.append(member)
         # Held-out lock (GOAT-EA#145): no member of a locked strategy may read its window (again before each launch).
         from studio_heldout_guard import check_seed_jobs
         check_seed_jobs(self.c, plan, members)
@@ -414,6 +507,10 @@ class HoldupRunner(SeedRunner):
                        source_path=member['source_path'], source_sha256=member['source_sha256'], named_by=member['named_by'])
         if member.get(EXPECT_KEY):   # B57 (C4)
             preview[EXPECT_KEY] = dict(rule=member[EXPECT_KEY]['rule'], alert=member[EXPECT_KEY]['alert'])
+        if member.get(CAPTURE_KEY):  # GOAT-EA#340
+            capture = member[CAPTURE_KEY]
+            preview[CAPTURE_KEY] = dict(capture_id=capture['capture_id'], window_labels=capture['window_labels'],
+                                        source_inputs_origin=capture['source_inputs_origin'])
         return preview
 
     def prepare(self, batch_id, plan):
@@ -493,14 +590,141 @@ class HoldupRunner(SeedRunner):
                 deals = Path(result['deals_path'])
                 if deals.parent != root or not deals.is_file() or digest(deals) != result['deals_sha256']:
                     raise ValueError('Retained hold-up deal list changed: ' + item['alias'])
+                captured = result.get(CAPTURE_KEY)
+                if captured:   # GOAT-EA#340: the moved unit, checked like the deal list on every read
+                    from studio_catchup import plain
+                    folder = Path(plain(captured['folder']))
+                    for field in ('manifest', 'deals', 'set'):
+                        path = Path(captured[field + '_path'])
+                        if folder.parent != root or not plain(path).startswith(str(folder) + os.sep) or not path.is_file() \
+                                or digest(path) != captured[field + '_sha256']:
+                            raise ValueError('Retained hold-up capture changed: ' + item['alias'] + ' (' + field + ')')
         return root, manifest, state
+
+    # ---- GOAT-EA#340: the EA's sequence capture -------------------------------------------------------
+    def _pending(self, capture):
+        """The EA's capture namespace (GoatTraceInit): Common Files\\GOATSequencePending\\<capture id>."""
+        return Path(self.c.install['common_files_root']) / 'GOATSequencePending' / capture['capture_id']
+
+    def _units(self, capture):
+        """The EA's unit SETs in this capture's attempt folder (Common Files\\TEMP\\SQ\\<token>, studio_catchup)."""
+        folder = Path(self.c.install['common_files_root']) / 'TEMP' / 'SQ' / capture['attempt_token']
+        return sorted(p for p in folder.glob('*.set') if p.is_file()) if folder.is_dir() else []
+
+    def _retry_blocked(self, spec):
+        """A capture test whose first attempt already wrote its native capture cannot be re-run under the same capture id
+        (GoatTraceInit refuses a namespace holding run.csv), as a catch-up capture (Codex P2 on GOAT-EA#363)."""
+        capture = spec.get(CAPTURE_KEY)
+        if capture and (self._pending(capture) / 'run.csv').exists():
+            return ('its EA had already written its native capture (GOATSequencePending\\%s\\run.csv) and a re-run under the same '
+                    'capture id is refused' % capture['capture_id'])
+        return None
+
+    def _stray_output(self, root, spec):
+        """A pending capture test's output before its start also includes its native capture and any unit of its attempt."""
+        found = super()._stray_output(root, spec)
+        capture = spec.get(CAPTURE_KEY)
+        if capture:
+            run = self._pending(capture) / 'run.csv'
+            found += ([str(run)] if run.exists() else []) + [str(p) for p in self._units(capture)]
+        return found
+
+    def _stage_capture(self, spec):
+        """Stage the EA's source-inputs snapshot (GoatTraceInit refuses without it), create-only, before any process effect."""
+        capture = spec[CAPTURE_KEY]
+        raw = Path(capture['source_inputs_path']).read_bytes()
+        if hashlib.sha256(raw).hexdigest() != capture['source_inputs_sha256']:
+            raise ValueError(CAPTURE_CODE + ': the frozen capture inputs changed since prepare: ' + capture['source_inputs_path'])
+        pending = self._pending(capture)
+        target = pending / 'source-inputs.set'
+        if (pending / 'run.csv').exists():
+            raise ValueError(CAPTURE_CODE + ': the capture namespace %s already holds a native capture; a capture id is never '
+                             're-run' % capture['capture_id'])
+        if target.exists():
+            if target.read_bytes() != raw:
+                raise ValueError(CAPTURE_CODE + ': the capture namespace %s already holds different inputs' % capture['capture_id'])
+            return
+        pending.mkdir(parents=True, exist_ok=True)
+        with target.open('xb') as stream:
+            stream.write(raw)
+
+    def _collect_capture(self, spec, report, root):
+        """The EA's unit of one capture test: checked like a catch-up capture, then moved create-only into
+        ``<hold-up>\\<alias>\\``. An earlier interrupted collection that already moved it is read where it lies."""
+        from studio_catchup import CatchupRunner, OUTPUT_PATH_ROOM, _tester_inputs_section, check_retest_inputs, io_path
+        capture, tester = spec[CAPTURE_KEY], spec['tester']
+        folder = io_path(root / spec['alias'], OUTPUT_PATH_ROOM)
+        units = self._units(capture)
+        if not units and folder.is_dir():
+            units = sorted(p for p in folder.glob('*.set') if p.is_file())
+        if len(units) != 1:
+            raise ValueError(CAPTURE_CODE + ': expected exactly one sequence unit from the capture pass (Common Files\\TEMP\\SQ\\%s), '
+                             'found %d' % (capture['attempt_token'], len(units)))
+        unit = units[0]
+        retest = read_export(unit)
+        if (retest['symbol'], retest['period'], retest['alias']) != (tester['Symbol'], tester['Period'], spec['alias']):
+            raise ValueError(CAPTURE_CODE + ': the sequence unit names %s %s %s, not this test' % (retest['symbol'], retest['period'], retest['alias']))
+        sequence = retest.get('capture')
+        if not sequence or sequence['run_id'] != capture['capture_id']:
+            raise ValueError(CAPTURE_CODE + ': the sequence capture is missing or belongs to another attempt'
+                             + ('' if not retest['problems'] else ' (' + '; '.join(retest['problems'])[:300] + ')'))
+        window = tuple(server_msc(datetime.strptime(tester[key], '%Y.%m.%d').date()) for key in ('FromDate', 'ToDate'))
+        if (sequence['requested_start_msc'], sequence['requested_end_msc']) != window:
+            raise ValueError(CAPTURE_CODE + ': the capture window differs from the frozen test window')
+        if not sequence['complete']:
+            raise ValueError(CAPTURE_CODE + ': the capture is not complete (%s%s), so the test keeps no result'
+                             % (sequence['status'], ': ' + sequence['reason'] if sequence['reason'] else ''))
+        config = Path(spec['config_path']).read_bytes()
+        if hashlib.sha256(config).hexdigest() != spec['config_sha256']:
+            raise ValueError('The hold-up startup config changed since it was prepared: ' + spec['config_path'])
+        try:
+            exported = read_values(unit.read_bytes())
+        except (OSError, ValueError, UnicodeError):
+            exported = None
+        try:
+            compared = check_retest_inputs(_tester_inputs_section(config), exported, report['inputs'], self.c.schema)
+        except ValueError as exc:
+            raise ValueError(CAPTURE_CODE + ': the capture did not run the inputs its config set: ' + str(exc)) from None
+        # The deal rows carry the sequence ids the backcast needs (GOAT-EA#340): read where the EA wrote them, before the move.
+        deals = Path(sequence['path']).parent / 'deals.csv'
+        if not deals.is_file():
+            raise ValueError(CAPTURE_CODE + ': the capture has no deals.csv')
+        with deals.open(encoding='utf-8', newline='') as stream:
+            reader = csv.DictReader(stream)
+            missing = [name for name in SEQUENCE_COLUMNS if name not in (reader.fieldnames or [])]
+            if missing:
+                raise ValueError(CAPTURE_CODE + ': the capture deals.csv has no ' + ' or '.join(missing) + ' column')
+            rows, sequences = 0, set()
+            for row in reader:
+                rows += 1
+                sequences.add(row['sequence_id'])
+        deals_sha256 = digest(deals)
+        moved = unit if unit.parent == folder else CatchupRunner._move(self, unit, folder)
+        kept = read_export(moved)
+        sequence = kept.get('capture') or {}
+        manifest_path = Path(sequence.get('path') or moved.with_name(moved.name[:-4] + '.goatseq') / 'manifest.json')
+        deals = manifest_path.parent / 'deals.csv'
+        if not sequence.get('complete') or not deals.is_file() or digest(deals) != deals_sha256:
+            raise ValueError(CAPTURE_CODE + ': the moved capture is not the unit that was checked')
+        return dict(capture_id=capture['capture_id'], folder=str(folder), set_path=str(moved), set_sha256=digest(moved),
+                    manifest_path=str(manifest_path), manifest_sha256=digest(manifest_path), deals_path=str(deals),
+                    deals_sha256=digest(deals), deal_rows=rows, sequence_count=len(sequences - {''}),
+                    status=sequence['status'], build_id=sequence.get('build_id'), server=sequence.get('server'),
+                    requested=dict(start=spec['window']['start'], end=spec['window']['end']),
+                    observed_msc=dict(start=sequence['observed_start_msc'], end=sequence['observed_end_msc']),
+                    window_labels=capture['window_labels'], inputs_compared=compared,
+                    source_inputs_origin=capture['source_inputs_origin'], source_inputs_sha256=capture['source_inputs_sha256'])
 
     def _before_start(self, spec):
         """A pre-B38 EA never starts a hold-up member (goatai#2350 6089668580): its evidence could not be attributed to a
-        build (studio_installed_build.refuse_pre_b38). Otherwise the seed checks."""
+        build (studio_installed_build.refuse_pre_b38). Otherwise the seed checks, then a capture test's snapshot
+        (GOAT-EA#340)."""
         from studio_installed_build import refuse_pre_b38
         refuse_pre_b38(self.c.install)
-        return super()._before_start(spec)
+        started = super()._before_start(spec)
+        if spec.get(CAPTURE_KEY):
+            self._stage_capture(spec)
+        return started
 
     def _installed_build_id(self):
         """The one installed-build resolver (studio_installed_build via CatchupRunner): the build of the installed
@@ -532,8 +756,12 @@ class HoldupRunner(SeedRunner):
                              'expected to refuse that runs is a failure.' % (expected['rule'], expected['alert'],
                                                                              report['settings'].get('expert'), report['settings'].get('symbol'),
                                                                              report['settings'].get('period'), trades))
+        capture = spec.get(CAPTURE_KEY)
         try:
-            checks = tester_report.check(report, values=spec['values'], schema=self.c.schema,
+            # GOAT-EA#340: a capture test ran its frozen values plus the capture inputs its config set, so MT5's report must
+            # show exactly those (EA_Desc=<alias>@{mode=EXPORT} and Sequence_Export_*); a plain test is unchanged.
+            checks = tester_report.check(report, values=dict(spec['values'], **capture['inputs']) if capture else spec['values'],
+                                         schema=self.c.schema,
                                          expert=Path(self.c.install['ea_relative_path'].replace('\\', '/')).stem,
                                          symbol=tester['Symbol'], period=tester['Period'], from_date=tester['FromDate'],
                                          to_date=tester['ToDate'], deposit=tester['Deposit'], currency=tester['Currency'],
@@ -544,6 +772,9 @@ class HoldupRunner(SeedRunner):
             if fast_fail.names_nothing(report):
                 raise fast_fail.EmptyReport(str(exc)) from None
             raise
+        # GOAT-EA#340: the EA's unit is checked and moved before anything of the test is kept, so a capture that fails
+        # leaves no result (the member fails with the reason; its capture id is never re-run).
+        captured = self._collect_capture(spec, report, root) if capture else None
         copy = root / (spec['alias'] + '.report.htm')
         self._retain(Path(path).read_bytes(), copy)
         if digest(copy) != report['sha256']:
@@ -568,6 +799,17 @@ class HoldupRunner(SeedRunner):
                            tester['Symbol'], tester['Period'], spec['window']['start'], spec['window']['end'], figures['net'],
                            figures['trades'], figures['profit_factor'], figures['equity_dd_relative_pct'],
                            report['history_quality_text'], evidence_reason or ('Offered as %s evidence (%s).' % (evidence['role'], evidence['level']))))
+        extra = {}
+        if captured:
+            # GOAT-EA#340: MT5's history quality is stated with the capture; below 100 % real ticks is said, never hidden.
+            full = quality is not None and quality >= 100
+            captured.update(history_quality_pct=quality, history_quality_text=report['history_quality_text'], history_quality_full=full)
+            summary[CAPTURE_KEY] = dict(capture_id=captured['capture_id'], deal_rows=captured['deal_rows'],
+                                        sequence_count=captured['sequence_count'], history_quality_full=full)
+            summary['plain'] += ' Sequence capture %s: %d deal row(s) in %d sequence(s)%s.' % (
+                captured['capture_id'], captured['deal_rows'], captured['sequence_count'],
+                '' if full else '; MT5 history quality was %s, below 100%% real ticks' % report['history_quality_text'])
+            extra[CAPTURE_KEY] = captured
         return dict(schema=RESULT_SCHEMA, schema_version=1, status='verified_holdup_test', holdup_id=manifest['batch_id'],
                     alias=spec['alias'], member_id=spec['member_id'], path=str(copy), sha256=report['sha256'],
                     mt5_report_path=str(path), deals_path=str(deals_path), deals_sha256=digest(deals_path),
@@ -583,7 +825,7 @@ class HoldupRunner(SeedRunner):
                     metrics=figures, per_week=per_week, daily=daily, segments=segments, checks=checks,
                     relation=spec['relation'], evidence=evidence, evidence_reason=evidence_reason, strategy_ref=spec.get('strategy_ref'),
                     writes=dict(export=False, promotion=False, library=False, ledger=False, catalog=False),
-                    native_launch_qualified=False, scope=SCOPE, summary=summary)
+                    native_launch_qualified=False, scope=SCOPE, summary=summary, **extra)
 
     def _kept_refusal_lines(self):
         """Every agent-log line any hold-up test already keeps as init-refusal evidence (``<alias>.init-refusal.json`` in

@@ -3,7 +3,8 @@
 Each guard that keeps a hold-up result honest is removed in a temporary copy of controller/, and the
 hold-up tests must fail: the hash binding, the frozen-inputs check, the report's own reconciliation,
 the refusals (search axis, AI bias, held-out reveal, unfinished week, held-out lock), the history
-quality floor, the trial-journal peek and the held-out redaction of hold-up replies.
+quality floor, the trial-journal peek, the held-out redaction of hold-up replies, and the EA's sequence
+capture in a hold-up test (GOAT-EA#340: its refusals, inputs, staging, collection checks and re-reads).
 The repository is never modified. Works with an embedded Python that ignores cwd.
 """
 import shutil
@@ -33,8 +34,12 @@ MUTATIONS = [
     ('held-out lock not enforced at prepare', HOLDUP, "        check_seed_jobs(self.c, plan, members)\n", "\n"),
     ('evidence offered below the quality floor', HOLDUP, "    if quality < QUALITY_FLOOR:", "    if False:"),
     ('MT5 inputs never compared', REPORT,
-     "    differ = [name for name in values if name in reported and not _same_input(name, values[name], reported[name], definitions.get(name))]",
+     "    differ = [name for name in values if name in reported and not _same_input(\n"
+     "        name, values[name], reported[name], definitions.get(name) or RUNTIME_INPUT_DEFAULTS.get(name, (None, None))[1])]",
      "    differ = []"),
+    # GOAT-EA#340: a runtime input a run sets (a capture's Sequence_Export_*) is compared by its declared type.
+    ('a set runtime input compared as text', REPORT,
+     "definitions.get(name) or RUNTIME_INPUT_DEFAULTS.get(name, (None, None))[1])]", "definitions.get(name))]"),
     # GOAT-EA#250: an input the SET omits is accepted only at its compiled default, and the runner pins it there.
     ('omitted MT5 inputs never refused', REPORT, "    if unset:\n        problems.append('MT5 ran input(s)", "    if False:\n        problems.append('MT5 ran input(s)"),
     ('an omitted input accepted at any value', REPORT, "    return None if _same_input(name, default, ran, definition) else",
@@ -42,8 +47,8 @@ MUTATIONS = [
     ('an unknown input waved through', REPORT, "        return '%s ran %s (not an input GOAT knows)' % (name, ran)", "        return None"),
     ('an unreadable default waved through', REPORT, "            return '%s ran %s (its default is unknown)' % (name, ran)", "            return None"),
     ('the runner pins nothing', HOLDUP,
-     "            tester_inputs = dict(frozen_values, **tester_report.omitted_input_defaults(frozen_values, self.c.schema))",
-     "            tester_inputs = dict(frozen_values)"),
+     "            tester_inputs = dict(run_values, **tester_report.omitted_input_defaults(run_values, self.c.schema))",
+     "            tester_inputs = dict(run_values)"),
     ('epoch datetimes never read', REPORT, "            if re.fullmatch(r'\\d{1,12}', text):", "            if False:"),
     ('report settings never compared', REPORT, "        if str(settings[key]) != str(value):", "        if False:"),
     ('deal balance chain not checked', REPORT, "    if not chain:", "    if False:"),
@@ -56,12 +61,43 @@ MUTATIONS = [
     ('retained deal list not verified on read', HOLDUP,
      "                if deals.parent != root or not deals.is_file() or digest(deals) != result['deals_sha256']:", "                if False:"),
     ('a stale retained deal list accepted', HOLDUP,
-     "            if target.read_bytes() != raw:", "            if False:"),
+     "            if target.read_bytes() != raw:\n                raise ValueError('A different retained copy already exists: '",
+     "            if False:\n                raise ValueError('A different retained copy already exists: '"),
     ('hold-up tests are not peeks', 'studio_trial_journal.py',
      "            windows = [w for w in (_window(role, _day(window.get('start')), _day(window.get('end')), relation=relation),) if w]",
      "            windows = []"),
     ('hold-up replies not redacted under a lock', 'studio_heldout_guard.py',
      "            for folder in ('seeds', 'catchups', 'holdups'):", "            for folder in ('seeds', 'catchups'):"),
+    # GOAT-EA#340: the EA's sequence capture in a hold-up test.
+    ('a capture over the fitted weeks accepted', HOLDUP, "        if fitted:\n", "        if False:\n"),
+    ('a capture on another model accepted', HOLDUP, "            if capture and facts['Model'] != CAPTURE_MODEL:", "            if False:"),
+    ('the capture inputs never set', HOLDUP,
+     "                run_values = dict(frozen_values, **capture_record['inputs'])", "                run_values = frozen_values"),
+    ('the snapshot never staged', HOLDUP, "        if spec.get(CAPTURE_KEY):\n            self._stage_capture(spec)",
+     "        if False:\n            self._stage_capture(spec)"),
+    ('the snapshot staged from edited inputs', HOLDUP,
+     "        if hashlib.sha256(raw).hexdigest() != capture['source_inputs_sha256']:", "        if False:"),
+    ('a snapshot staged over a native capture', HOLDUP, "        if (pending / 'run.csv').exists():", "        if False:"),
+    ('a staged snapshot of other inputs kept', HOLDUP,
+     "            if target.read_bytes() != raw:\n                raise ValueError(CAPTURE_CODE + ': the capture namespace %s already holds different inputs'",
+     "            if False:\n                raise ValueError(CAPTURE_CODE + ': the capture namespace %s already holds different inputs'"),
+    ('a capture id re-run after its native capture', HOLDUP,
+     "        if capture and (self._pending(capture) / 'run.csv').exists():", "        if False:"),
+    ("a capture test's report read against the frozen values only", HOLDUP,
+     "values=dict(spec['values'], **capture['inputs']) if capture else spec['values']", "values=spec['values']"),
+    ('a unit of another attempt accepted', HOLDUP,
+     "        if not sequence or sequence['run_id'] != capture['capture_id']:", "        if not sequence:"),
+    ('a capture of another window accepted', HOLDUP,
+     "        if (sequence['requested_start_msc'], sequence['requested_end_msc']) != window:", "        if False:"),
+    ('an incomplete capture accepted', HOLDUP, "        if not sequence['complete']:", "        if False:"),
+    ("the capture's own inputs never compared", HOLDUP,
+     "            compared = check_retest_inputs(_tester_inputs_section(config), exported, report['inputs'], self.c.schema)",
+     "            compared = 0"),
+    ('deal rows without sequence ids accepted', HOLDUP,
+     "            if missing:\n                raise ValueError(CAPTURE_CODE + ': the capture deals.csv has no '",
+     "            if False:\n                raise ValueError(CAPTURE_CODE + ': the capture deals.csv has no '"),
+    ('a retained capture not verified on read', HOLDUP, "                if captured:   # GOAT-EA#340: the moved unit",
+     "                if False:   # GOAT-EA#340: the moved unit"),
 ]
 
 

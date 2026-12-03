@@ -25,3 +25,7 @@ candidate-builds/*/compile.log -text
 scripts/b57-mirror/** -text
 # build-set declared-input fixture (Claude-Mac goatai#2943 7213040506): the hunt hawk base SET, byte-identical (UTF-16 LE BOM, CRLF).
 controller/fixtures/build-set/** -text
+# The queue hold reader's real-comment fixtures (gh's exact bytes) and its v1 reader, sha256-pinned in hold-reader.test.ps1:
+# never normalise them (goatai#2943 7377135933, 7363668676 item 10).
+docs/operations/queue/fixtures/** -text
+docs/operations/queue/hold-reader.v1-20261203.ps1 -text

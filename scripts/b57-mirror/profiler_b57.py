@@ -34,6 +34,7 @@ IMPLEMENTED = [
  "Grid sizes frozen at the start from the ATR (iMA(ATR_Method, ATR_Period) of iATR(1) on ATR_TF): grid, lock, TP=TP_Pips*LP, SL, TSL and their floors (main:4655-4671, 4991-4996, 5034-5042, 10467-10553)",
  "Grid adds on the sequence cadence (new M1 bar): price beyond Level_Last -/+ GRID_VALID(level) and (RSI off or RSI_Sig on the side) (main:8317-8392, 10513-10527)",
  "Lots ladder shape (Start, Last, Cum, Cum2, CumPartial) with Lots_Max / Lots_Max_Cum, CumPartial dynamic next lot, unwind on a negative lot, CumPartial retrace partial close (main:1344-1525, 2391-2453, 2571-2776, 3004-3079)",
+ "Start lot: FixedLots = Lots_Input; RiskperSeq = SolveStartLotsByRisk (main:1285-1331), the lot on the volume-step grid whose plan's largest cumulative loss (FindCumLoss, main:2551-2568, at the contract value) is nearest Risk; every lot normalised as NormalizedLots does (main:944-958). The grid is fixed: see NOT_IMPLEMENTED",
  "Lock level = lots-weighted entry +/- Lock_Profit_Size*Lock_Factor(count), trailing stop from the lock (Trail_Lock / Trail_Lock_Pro, min step), TP, SL (main:2778-2860, 2923-2997, 8205-8219)",
  "Sequence MLPS hard close in ladder units; CloseAtMaxLevels (main:1985-2009, 2551-2568, 2766-2774)",
  "Swap in the sequence P/L that MLPS reads (main:1941-1955: POSITION_PROFIT + POSITION_SWAP per open level): at each server midnight every open level is charged lots x swap_long / swap_short (points mode) x the point value, x3 when the day ending at that midnight is swap_rollover3days, x0 for Saturday and Sunday, each charge rounded to the cent; the rates come from a receipt of the terminal's live symbol spec (--swap-receipt), checked against a fresh read (--swap-check). Checked against the tester's booked swap: 96 of 96 overnight positions on T3's 12-02 WS30 passes (none was held over a weekend, so the x3 / x0 days are coded from the spec, not yet seen in a pass)",
@@ -47,7 +48,7 @@ NOT_IMPLEMENTED = [
  "News and AI-bias gates (main:7614-7930): every catalog and pool SET has Mode_News=1 (News_Disabled) and Mode_Bias=1 (Bias_Disabled); a SET with either on is flagged, the gate is not applied.",
  "Delay_Trade / virtual sequences (main:2582-2603, 9065, 9073): all catalog and pool SETs have Delay_Trade=0; a SET with a delay is flagged and run as if 0.",
  "Rollover_Block_Minutes (clock:231), Clock_NewYork sessions, Server_Clock_Model other than NYClose, Random_Direction, Gate_Recheck, Max_Spread_Points, Min_Margin_Level_PC, equity/daily loss stops, Lots_Prog_Peak / PeakSmart ladders, Single trailing / partial close.",
- "Lot normalisation to the broker's volume step and the RiskperSeq start-lot solver: lots are in units of the start lot (a ladder leg below --minlot-units is treated as below the volume minimum).",
+ "The symbol's own volume limits: the EA reads SYMBOL_VOLUME_STEP, _MIN and _MAX (main:946-948, 1288-1290); the mirror uses a 0.01 step and a 0.01 minimum for every symbol and no maximum. ScaledLots' equity scaling (main:1120, 4924) is not modelled: such a SET runs Lots_Input x 100. (This entry used to say lots were in units of the start lot with no RiskperSeq solver; the solver was already here. Claude-Mac, GOAT-EA#374 review 2/4.)",
  "Commission and fees. With Ledger_Mode=0 the EA's sequence P/L counts no commission on open levels (main:1952) and adds a closing deal's profit + commission + swap to the realized part (main:1589-1605); before the sequence ends that happens only on a CumPartial partial close or unwind. With a swap receipt the mirror books those closes as the tester does (--commission-per-lot; the profit, the commission and the level's swap share, each to the cent, checked on T3's four 12-02 CumPartial passes); with --no-swap their realized P/L is the price move only (e44c2533's arithmetic). Ledger_Mode PositionJoin (opening commission and DEAL_FEE, main:1636-1648) is not modelled. Slippage and real ticks are not modelled. Exits are simulated on the 4-tick bar path, so a sequence's end (and the next start) can differ from the tester by a bar.",
 ]
 B57_EA = ("GOAT-EA claude-pc/b57-line 2c47895d7 (= 63b7876c2 for the EA files): GOAT V1.49.mq5 blob 3473643d, "
@@ -770,11 +771,14 @@ def run_engine(C, p, comb_buy, comb_sell, cv=None, vstep=0.01, vmin=0.01, swap=N
                 # rounded to the cent (512 of 512), and each cut's price is the deal's (68 of 68).
                 if commission is None:
                     raise ValueError("a close before the sequence ends needs the commission per lot (--commission-per-lot)")
+                # Every amount goes to the cent by one rule, money_round (NormalizeDouble's half away from zero), never Python's
+                # round(): its operands here are already whole cents plus float noise, so the two cannot differ, but one rule
+                # keeps it that way (Claude-Mac, GOAT-EA#374 review 1/4).
                 carried = s.lv_s[pick]
-                share = round(carried, 2) if full else money_round(carried * cut / pv)
+                share = money_round(carried) if full else money_round(carried * cut / pv)
                 prof = money_round(cut * dpx * cv); com = money_round(-commission * cut)
-                s.realized_m = round(s.realized_m + prof + com + share, 2)
-                s.lv_s[pick] = 0.0 if full else round(carried - share, 2)
+                s.realized_m = money_round(s.realized_m + prof + com + share)
+                s.lv_s[pick] = 0.0 if full else money_round(carried - share)
             s.lv_l[pick] = 0.0 if full else pv - cut; req -= cut
             if swap is not None:                                   # the deal, and the sequence's money P/L just after it at its price: what the MLPS reads
                 cut_log.append((t, s.side, s.start_t, pick, pv, cut, full, px, prof, com, share, s.realized_m, pl_units(s, px, px)))

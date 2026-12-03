@@ -69,6 +69,13 @@ from `e44c2533` is 120 added and 6 changed lines, every one marked "B57 mirror".
    `Gate_Recheck`, max spread, margin and equity stops, commission, slippage. (Swap was on this list until 12-02; see **Swap**.
    Commission is counted where the EA's MLPS P/L counts it, on a close before the sequence ends; see **Closes before a sequence
    ends**.)
+9. **Volume limits.** Lots are normalised as `NormalizedLots` does (main:944-958) and a RiskperSeq start lot is solved as
+   `SolveStartLotsByRisk` does (main:1285-1331), on a fixed grid: step 0.01, minimum 0.01, no maximum, for every symbol. The EA
+   reads the symbol's `SYMBOL_VOLUME_STEP`, `_MIN` and `_MAX` (main:946-948, 1288-1290). On Darwinex-Demo the volume of every
+   deal in the 12-02 B57 Banker hold-ups is a whole multiple of 0.01 (103,069 deals on 23 symbols); a symbol with a coarser
+   step or a higher minimum would get other lots here than in the tester. The `NOT_IMPLEMENTED` entry for lots
+   said, until GOAT-EA#374's review, that lots were in units of the start lot with no RiskperSeq solver; the solver was already
+   here (`e44c2533`'s note, `profiler.py:40`, is stale the same way and stays as pinned).
 
 Checked and exact: `Allow_Opposite_Seq` reads `Seq_X.Traded` in the EA and `other.active` here. `Traded` is set and cleared with
 `Active` for a real sequence (b57:916, 2718), and the switch forbids virtual ones, so the two agree.
@@ -220,6 +227,9 @@ commission 0.35 per lot per side. The four passes are check 3's SETs (NBar and P
   - a whole close books all it carries (112 of 112);
   - a close with nothing carried books 0 (147 of 147);
   - every deal's commission is the rate x lots, to the cent (266 of 266 closing, 246 of 246 opening).
+- **How far the pro-rata rule is shown** (Claude-Mac, GOAT-EA#374 review 3/4): it rests on those 7 partial closes, all on one
+  symbol (WS30, these four passes), beside the 112 whole closes. No partial close on any other symbol, or in another account
+  currency, has been checked against the tester. A row or a check that applies it elsewhere relies on WS30's 7.
 - Regression 3 with the fix: 31, 15, 16 and 11 starts, all matched at tolerance 0. The fix moves no start on these four passes;
   the mirror before it matched them too.
 - The fix against the tester:

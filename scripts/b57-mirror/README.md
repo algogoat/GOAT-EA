@@ -545,6 +545,10 @@ keeps `e44c2533`'s statements. A held start is reported:
 to the frozen ones, so their (b)-again verdicts stand. GBPCAD changed: 46 starts, 1 of them held (11:09 SELL, tick 0). The harness
 on (b) again's pass 8 gives PASS: mirror 46, EA 46, matched 46, mirror-only 0, EA-only 0.
 
+The two proofs above are unchanged on `879448b3` (Ops PC `research\b57-conv-check\bench-eo-879448b3` and `regression3-879448b3`):
+- the 10 runs at tolerance 0: 10 PASS, 509 of 509 starts and 147 of 147 cuts;
+- regression 3: the four first-EX5 check 3 passes, 85 of 85 starts; T3's four CumPartial passes, 73 starts and 68 of 68 cuts.
+
 **Test.** `test_event_order.py` (8 tests) uses the case itself as its fixture (`fixtures/gbpcad-20261026-event-order`,
 MANIFEST.json). The fixture is a slice of T3's export `bars-t3-bagain-20261203`: GBPCAD and its conversion symbol USDCAD, M5 from
 10-19 and M1 from 10-23, to 10-27. It also holds the SET, the rows' swap receipt and T3's live read it is checked against, and

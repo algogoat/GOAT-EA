@@ -51,7 +51,7 @@ NOT_IMPLEMENTED = [
  "MACD term: 'MACD - GOAT 2.ex5' is a compiled resource with no source in the repo (main:176, 5160-5161, 8896-8929). It is NOT modelled: a SET with MACD_Mode on is profiled WITHOUT it and flagged (its counts are an upper bound).",
  "News and AI-bias gates (main:7614-7930): every catalog and pool SET has Mode_News=1 (News_Disabled) and Mode_Bias=1 (Bias_Disabled); a SET with either on is flagged, the gate is not applied.",
  "Delay_Trade / virtual sequences (main:2582-2603, 9065, 9073): all catalog and pool SETs have Delay_Trade=0; a SET with a delay is flagged and run as if 0.",
- "Rollover_Block_Minutes (clock:231), Clock_NewYork sessions, Server_Clock_Model other than NYClose, Random_Direction, Gate_Recheck, Max_Spread_Points, Min_Margin_Level_PC, equity/daily loss stops, Lots_Prog_Peak / PeakSmart ladders, Single trailing / partial close.",
+ "Rollover_Block_Minutes (clock:231), Clock_NewYork sessions, Server_Clock_Model other than NYClose, Random_Direction, Gate_Recheck, Max_Spread_Points, Min_Margin_Level_PC, equity/daily loss stops, Lots_Prog_Peak / PeakSmart ladders, Single trailing / partial close (main:9352-9474, 9482-9734: a single SET that sets Single_Trail_Start_ATR, Single_Trail_ATR or Single_Partial_ATR is flagged and its count is a lower bound, count_bound \"lower\", or \"neither\" with the MACD term on; Claude-Mac goatai#2943 7368102794, 7374516773).",
  "The symbol's own volume limits: the EA reads SYMBOL_VOLUME_STEP, _MIN and _MAX (main:946-948, 1288-1290); the mirror uses a 0.01 step and a 0.01 minimum for every symbol and no maximum. ScaledLots' equity scaling (main:1120, 4924) is not modelled: such a SET runs Lots_Input x 100. (This entry used to say lots were in units of the start lot with no RiskperSeq solver; the solver was already here. Claude-Mac, GOAT-EA#374 review 2/4.)",
  "Commission and fees. The P/L the EA's MLPS reads is SequenceRealizedPL + each open position's POSITION_PROFIT + POSITION_SWAP (CurrentSequencePL, main:1941-1955): no commission on open levels. With Ledger_Mode=0 (Legacy, the default) a CumPartial partial close or an unwind never reaches SequenceRealizedPL: closeLots sends it from a fresh CTrade, magic 0 (main:3012-3013, 3059), and AccumulateSequenceDealPL books MAGIC1's deals only (main:1599), so the MLPS reads the open positions alone (item 5, mlps_counts_closes: 8 of 8 tester breaches of 12-03, 4 of them after cuts; on the B57 path; a switch-off SET keeps e44c2533's realized + open). With a swap receipt the mirror still books those closes as the tester does, for the money it reports (--commission-per-lot; the profit, the commission and the level's swap share, each to the cent, checked on T3's four 12-02 CumPartial passes); with --no-swap their realized P/L is the price move only (e44c2533's arithmetic). Ledger_Mode PositionJoin: the closes carry MAGIC1 and the MLPS counts them, as modelled; its opening commission and DEAL_FEE (main:1636-1648) are not modelled. Slippage and real ticks are not modelled. Exits are simulated on the 4-tick bar path, so a sequence's end (and the next start) can differ from the tester by a bar.",
 ]
@@ -138,6 +138,21 @@ class P:
     def i(self, k): return int(float(self.raw[k]))
     def b(self, k): return str(self.raw[k]).strip().lower() in ("true", "1")
     def s(self, k): return str(self.raw[k])
+
+# The single engine's trail and partial close are not modelled (Claude-Mac goatai#2943 7368102794 ruling 2, 7374516773). In the
+# EA a trail moves the stop only in the trade's favour (main:9359-9361, 9465-9468) and a partial close takes part of the
+# position once (main:9482-9483), so a trade ends no later than here: the SET is flagged and its count is a lower bound.
+# OnInit refuses all three inputs on the grid (main:5097, 5102), so only a single SET is flagged.
+SINGLE_UNMODELLED = ("Single_Trail_Start_ATR", "Single_Trail_ATR", "Single_Partial_ATR")
+SINGLE_UNMODELLED_NOTE = "Single trail/partial not modelled: the count is a lower bound"
+def single_unmodelled(p):
+    """The trail and partial-close inputs a single SET sets (main:9352-9474 trail, 9482-9734 partial close); [] otherwise."""
+    return [k for k in SINGLE_UNMODELLED if p.f(k) != 0.0] if p.i("Engine_Mode") == 1 else []
+def count_bound(p):
+    """The row's mark: "lower" for a flagged single SET, "neither" when the MACD term (an upper bound, see NOT_IMPLEMENTED)
+    is on as well, None otherwise. With None the result carries no count_bound, so every unflagged output is unchanged."""
+    if not single_unmodelled(p): return None
+    return "neither" if "MACD" in enabled_terms(p) else "lower"
 
 # ---------------- B57 mirror: the switch and its OnInit refusals ------------------------------------------------------
 def b57_switch(p):                        # B57 mirror: BRK_Start_Seq, default false (defs:1016); not in DEFAULTS, so e44c2533's inputs are untouched
@@ -457,6 +472,8 @@ class Checks:
         if p.i("Clock_Mode") != 0 or p.i("Server_Clock_Model") != 0: notes.append("Clock_Mode/Server_Clock_Model not default: NOT modelled")
         if p.i("Signal_Sample_Period") not in (99, 1): notes.append("Signal_Sample_Period=%d (tick/second): profiled on the M1 bar cadence" % p.i("Signal_Sample_Period"))
         if p.i("Mode_Lots_Prog") in (4, 6): notes.append("Lots_Prog_Peak/PeakSmart ladder not modelled (run as Cum)")
+        su = single_unmodelled(p)
+        if su: notes.append("%s (%s; main:9352-9474 trail, 9482-9734 partial close)" % (SINGLE_UNMODELLED_NOTE, ", ".join("%s=%g" % (k, p.f(k)) for k in su)))
     def atr0(self, i, ticks):
         """Item 4: ATR_Buf[0] as GetSize fills it at a tick of check i (main:10678-10680: CopyBuffer of ATR_MA_handle at shift 1,
         then at shift 0 over it), the iMA(ATR_Method, ATR_Period) of iATR(1) on ATR_TF at shift 0. The forming bar's true range
@@ -1282,6 +1299,8 @@ def profile(M, set_path, t0, t1, primary=None, overrides=None, loo=True, keep_en
                                         friday="%02d:%02d-%02d:%02d" % (C.win_fr[0] // 60, C.win_fr[0] % 60, C.win_fr[1] // 60, C.win_fr[1] % 60),
                                         Trade_Friday=p.b("Trade_Friday"), Action_Dayend=p.i("Action_Dayend"), Action_Friday=p.i("Action_Friday"),
                                         Allow_Opposite_Seq=p.b("Allow_Opposite_Seq"), Mode_Trade=p.i("Mode_Trade")))
+    cb = count_bound(p)
+    if cb: res["count_bound"] = cb      # the row's mark (Claude-Mac goatai#2943 7374516773); absent on every unflagged SET
     mt = p.i("Mode_Trade"); side_on = {BUY: mt in (0, 1), SELL: mt in (0, 2)}
     if p.b("Reverse_Seq"): side_on = {BUY: mt in (0, 2), SELL: mt in (0, 1)}
     comb = {BUY: C.comb(BUY), SELL: C.comb(SELL)}

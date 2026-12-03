@@ -88,6 +88,14 @@ from `e44c2533` is 120 added and 6 changed lines, every one marked "B57 mirror".
    step or a higher minimum would get other lots here than in the tester. The `NOT_IMPLEMENTED` entry for lots
    said, until GOAT-EA#374's review, that lots were in units of the start lot with no RiskperSeq solver; the solver was already
    here (`e44c2533`'s note, `profiler.py:40`, is stale the same way and stays as pinned).
+10. **The single engine's trail and partial close** (main:9352-9474, 9482-9734) are not modelled. A single SET that sets
+    `Single_Trail_Start_ATR`, `Single_Trail_ATR` or `Single_Partial_ATR` is flagged (Claude-Mac goatai#2943 7368102794 ruling 2,
+    7374516773): the note "Single trail/partial not modelled: the count is a lower bound", with the inputs it sets, and the row
+    is marked `count_bound: "lower"` (`"neither"` if the MACD term, an upper bound, is on as well; absent on every other SET).
+    In the EA a trail moves the stop only in the trade's favour (main:9359-9361, 9465-9468) and a partial close takes part of
+    the position once (main:9482-9483), so a trade ends no later than here. The rule that goes with it (section 15): a row
+    flagged as a lower bound gets a tester row before it is left out if it is within 20% under the bar (104 to 129); the tester
+    row decides, and the bar stays 130. OnInit refuses the three inputs on the grid (main:5097, 5102), so no grid SET is flagged.
 
 Checked and exact: `Allow_Opposite_Seq` reads `Seq_X.Traded` in the EA and `other.active` here. `Traded` is set and cleared with
 `Active` for a real sequence (b57:916, 2718), and the switch forbids virtual ones, so the two agree.
@@ -505,12 +513,15 @@ remove one rule from the engine:
 
 Each is killed by its own engine test and by no other.
 
-**All six test files: 103 tests pass** (`test_profiler_b57.py` 24, `test_check3_harness.py` 11, `test_swap_mlps.py` 16,
+**All six test files: 104 tests pass** (`test_profiler_b57.py` 25, `test_check3_harness.py` 11, `test_swap_mlps.py` 16,
 `test_cumpartial_money.py` 12, `test_profit_conversion.py` 26, `test_tester_exact.py` 14).
 
 ## Unit tests and mutation check
 
-`test_profiler_b57.py` (24 tests, synthetic bars from `synth.py`; times are server time on Wed 2026-08-05 unless named):
+`test_profiler_b57.py` (25 tests, synthetic bars from `synth.py`; times are server time on Wed 2026-08-05 unless named):
+- **single trail/partial flag** (what could not be mirrored, item 10): the D1-hunt fixture `08-dipper` (trail and partial set)
+  is flagged with its three inputs and marked `count_bound: "lower"`, or `"neither"` with MACD on as well; `11-dipper-plain`,
+  the same single SET with plain exits (no trail, partial or break-even; the TP at 2R), has no flag and no mark;
 - **stale break:** NBar H1; the 11:00 start takes profit at 11:01. The mirror's starts are 11:00 (bar 10:00) and 12:00 (the next
   break bar, 11:00); `e44c2533` restarts at 11:02 on the stale break;
 - **PriorDay with the latch:** two up-crosses and two down-crosses of Tuesday's range on Wednesday, one up-cross on Thursday:

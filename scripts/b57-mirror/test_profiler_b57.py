@@ -264,5 +264,22 @@ class SwitchOffIsE44c2533(unittest.TestCase):
             out.append(canon(mod.profile(M, cat, mod.mk(2026, 8, 8), mod.mk(2026, 11, 7), loo=True, keep_entries=True)))
         self.assertEqual(out[0], out[1])
 
+FIX_D1 = os.path.normpath(os.path.join(HERE, "..", "fixtures", "hunt-d1"))
+class SingleTrailPartialFlag(unittest.TestCase):
+    """Claude-Mac goatai#2943 7374516773: a single SET that sets Single_Trail_Start_ATR, Single_Trail_ATR or Single_Partial_ATR
+    is flagged and its row marked a lower bound. The two D1-hunt fixtures are the same single SET but for the exits: 08-dipper
+    trails and closes a part, 11-dipper-plain does neither."""
+    def test_dipper_flagged_plain_not(self):
+        m1 = random_walk(np.random.default_rng(7))
+        p08 = os.path.join(FIX_D1, "08-dipper-tp-d1trend-single.set"); p11 = os.path.join(FIX_D1, "11-dipper-tp-d1trend-single-plain.set")
+        r08 = run(B, market(B, m1), p08); r11 = run(B, market(B, m1), p11)
+        self.assertEqual((r08["engine"], r11["engine"]), ("single", "single"))
+        f08 = [n for n in r08["notes"] if n.startswith(B.SINGLE_UNMODELLED_NOTE)]
+        self.assertEqual(f08, [B.SINGLE_UNMODELLED_NOTE + " (Single_Trail_Start_ATR=2, Single_Trail_ATR=3, Single_Partial_ATR=4; "
+                                                         "main:9352-9474 trail, 9482-9734 partial close)"])
+        self.assertEqual(r08["count_bound"], "lower")
+        self.assertEqual([n for n in r11["notes"] if "trail/partial" in n], []); self.assertNotIn("count_bound", r11)
+        self.assertEqual(B.count_bound(B.P(B.read_set(p08)[0], {"MACD_Mode": 1})), "neither")   # MACD's upper bound as well: neither
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

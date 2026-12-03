@@ -105,17 +105,30 @@ class NBarOncePerBar(unittest.TestCase):
         rb = run(B, market(B, p.build()), st)
         self.assertEqual(b57(rb), [("2026.08.05 10:00", "SELL", "SELL", "2026.08.05 09:00"),
                                    ("2026.08.05 11:21", "BUY", "BUY", "2026.08.05 10:00")])
+    ATR_SET = {"BRK_TF_": 15, "ATR_Period": 1, "Grid_Size": -2, "Active_Time_Weekday": 1, "Active_Time_ASIA": "10:20-22:30",
+               "Active_Time_Friday": 1}
     def test_refused_order_records_nothing(self):
-        # ATR-sized grid, ATR_Period=1 on M5. Session from 10:20. The 10:00 M15 bar breaks; the M5 bar 10:15 is flat, so the
-        # first checks (10:20-10:24) read ATR 0 and the start is refused (SizesUnavailable); 10:25 reads ATR > 0 and starts
-        # on the SAME trigger bar, which the refusals did not mark.
-        p = Path(); p.set_level(at(W, 10, 14), 1.10050); p.flat(at(W, 10, 15), at(W, 10, 20))
-        st = write_set({"BRK_TF_": 15, "ATR_Period": 1, "Grid_Size": -2, "Active_Time_Weekday": 1, "Active_Time_ASIA": "10:20-22:30",
-                        "Active_Time_Friday": 1})
-        rb = run(B, market(B, p.build()), st)
-        self.assertEqual(b57(rb), [("2026.08.05 10:25", "BUY", "BUY", "2026.08.05 10:00")])
-        self.assertEqual(rb["b57_start_path"]["refused_attempts"], 5)
+        # ATR-sized grid, ATR_Period=1 (SMA) on M5. Session from 10:20. The 10:00 M15 bar breaks; the M5 bar 10:15 is flat.
+        # A grid start reads ATR at shift 0 through GetSize's ATR_Buf (fix item 4), refreshed only when the quote moved since
+        # its last refresh while no sequence runs: 10:20 reads the forming 10:20 bar at its first tick, still the flat 10:15
+        # close (ATR 0: refused, SizesUnavailable); 10:21 and 10:22 open at that same quote (no refresh: refused); 10:23 opens
+        # a pip higher and refreshes over 10:20-10:22's range, 1.10049-1.10061 (ATR 0.00012), and starts on the SAME trigger
+        # bar, which the three refusals did not mark.
+        p = Path(); p.set_level(at(W, 10, 14), 1.10050); p.flat(at(W, 10, 15), at(W, 10, 20)); p.set_level(at(W, 10, 22), 1.10060)
+        rb = run(B, market(B, p.build()), write_set(self.ATR_SET))
+        self.assertEqual(b57(rb), [("2026.08.05 10:23", "BUY", "BUY", "2026.08.05 10:00")])
+        self.assertEqual(rb["b57_start_path"]["refused_attempts"], 3)
         self.assertFalse(rb["b57_start_path"]["pip_only_sizes"])
+    def test_atr_buf_refreshes_only_on_a_new_quote(self):
+        # Fix item 4 (GetSize, main:10654-10683): the same bars without the 10:22 move. Every check from 10:20 to 10:29, the
+        # 10:00 bar's last, opens at 1.10050: ATR_Buf keeps the 0 it read at 10:20, so all ten starts are refused and nothing
+        # is recorded. e44c2533 reads the closed M5 bar (shift 1): 10:25 reads the 10:20 bar's range and starts.
+        p = Path(); p.set_level(at(W, 10, 14), 1.10050); p.flat(at(W, 10, 15), at(W, 10, 20)); m1 = p.build()
+        st = write_set(self.ATR_SET)
+        rb = run(B, market(B, m1), st)
+        self.assertEqual(b57(rb), [])
+        self.assertEqual(rb["b57_start_path"]["refused_attempts"], 10)
+        self.assertEqual(starts(run(PIN, market(PIN, m1), st))[:1], [("2026.08.05 10:25", "BUY")])
     def test_pip_only_start_never_refused_for_atr(self):
         # The same bars with every size in pips: GetSize never reads ATR (b57:10631-10642), so the first check (10:20) starts,
         # although ATR reads 0 there; e44c2533 refuses on ATR 0 whatever the sizes and starts at 10:25.

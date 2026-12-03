@@ -75,7 +75,7 @@ class Fixed:
     the two values apart on bars whose own profit currency is the account's."""
     def __init__(self, P, L, swap_pts=(-7.88, 3.6), point=1.0):      # WS30's receipt: swap -7.88 / 3.6 points, point 1.0
         self.P = list(P); self.L = list(L); self.swap_pts = {B.BUY: swap_pts[0], B.SELL: swap_pts[1]}; self.point = point; self.bound = None
-    def bind(self, T, base_min=5): self.bound = (len(T), base_min)
+    def bind(self, T, base_min=5, exact=False): self.bound = (len(T), base_min)   # exact: ProfitConversion.bind's item-5 switch, nothing to do here
     def at(self, i, k, bid, ask): return self.P[k], self.L[k]
 
 def ws30(npz, conv=None, cv=1.0):
@@ -154,6 +154,20 @@ class TheRule(unittest.TestCase):
         self.assertEqual(pc.bound, dict(base="M1", checks=3, without_own_bar=1))
         pc.bind([t, t + 300], 5)                                                 # a run on M5 reads the M5 bars
         self.assertEqual((pc.bid, pc.bound), ([[140.0] * 4, [140.0] * 4], dict(base="M5", checks=2, without_own_bar=1)))
+
+    def test_bind_on_the_b57_path_quotes_as_the_tester(self):
+        # Fix item 5 (exact, the B57 path): the quotes are prices of the conversion symbol's digits (a stored 149.90800000000002
+        # reads 149.908), and the ask carries the tester's spread: a zero spread field takes the last non-zero one (tester_spread)
+        t = B.mk(2026, 8, 5, 10, 0)
+        m1 = B._struct(np.array([t, t + 60, t + 120], np.int64), [150.0, 150.5, 150.0], [150.6, 150.7, 150.2], [np.nextafter(149.908, 200.0), 149.8, 149.95],
+                       [150.5, 150.0, 150.1], np.array([8, 0, 10], np.int64))
+        pc = B.ProfitConversion(fx_spec("GBPJPY", "JPY", 0.001, 0.6, 3), "GBPJPY", "USDJPY"); pc.attach(quote_bars([t], [140.0], 8), 0.001, m1)
+        pc.bind([t, t + 60, t + 120], 1, True)
+        self.assertEqual(pc.bid[0], [150.0, 149.908, 150.6, 150.5])
+        for i, sp in ((0, 8), (1, 8), (2, 10)):                                  # the 10:01 bar's field 0 quotes 10:00's 8
+            self.assertEqual(pc.ask[i], [round(x + sp * 0.001, 3) for x in pc.bid[i]])
+        pc.bind([t, t + 60, t + 120], 1)                                         # off the B57 path: item 1's stored quotes and field
+        self.assertEqual(pc.bid[0][1], np.nextafter(149.908, 200.0)); self.assertEqual(pc.ask[1], [x + 0 * 0.001 for x in pc.bid[1]])
 
     def test_the_profit_value_is_never_above_the_loss_value(self):
         rnd = random.Random(1203); T = [B.mk(2026, 8, 5) + 60 * i for i in range(200)]
@@ -290,7 +304,8 @@ class Synthetic(unittest.TestCase):
 
     def test_the_mlps_pl_converts_each_open_level_by_its_own_sign(self):
         # A CumPartial BUY sequence of three levels; its retrace cut closes the top level at a loss and leaves one level just
-        # under water and one in profit. The P/L just after the cut (what the MLPS reads) books each by its own sign.
+        # under water and one in profit. The P/L just after the cut, as the tester books it (the cut log's; what the MLPS reads
+        # under Ledger_PositionJoin), converts each by its own sign.
         m1 = brk_path(WED, ((11, 1, 1.09800), (11, 2, 1.09500), (11, 5, 1.09800)))
         set_path = S.write_set(dict(Mode_Trade=1, Max_Seq_Trades=3, Sequence_MLPS_Hard_Close="false", Mode_Lots=0, Lots=0.1, Mode_Lots_Prog=5,
                                     Lots_Exponent=2.0, Lots_Factor=1.0, Partial_Profit_Factor=25, Grid_Exponent=1.0, Grid_Factor=1.0))

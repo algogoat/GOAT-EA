@@ -53,7 +53,7 @@ NOT_IMPLEMENTED = [
  "Delay_Trade / virtual sequences (main:2582-2603, 9065, 9073): all catalog and pool SETs have Delay_Trade=0; a SET with a delay is flagged and run as if 0.",
  "Rollover_Block_Minutes (clock:231), Clock_NewYork sessions, Server_Clock_Model other than NYClose, Random_Direction, Gate_Recheck, Max_Spread_Points, Min_Margin_Level_PC, equity/daily loss stops, Lots_Prog_Peak / PeakSmart ladders, Single trailing / partial close.",
  "The symbol's own volume limits: the EA reads SYMBOL_VOLUME_STEP, _MIN and _MAX (main:946-948, 1288-1290); the mirror uses a 0.01 step and a 0.01 minimum for every symbol and no maximum. ScaledLots' equity scaling (main:1120, 4924) is not modelled: such a SET runs Lots_Input x 100. (This entry used to say lots were in units of the start lot with no RiskperSeq solver; the solver was already here. Claude-Mac, GOAT-EA#374 review 2/4.)",
- "Commission and fees. With Ledger_Mode=0 the EA's sequence P/L counts no commission on open levels (main:1952) and adds a closing deal's profit + commission + swap to the realized part (main:1589-1605); before the sequence ends that happens only on a CumPartial partial close or unwind. With a swap receipt the mirror books those closes as the tester does (--commission-per-lot; the profit, the commission and the level's swap share, each to the cent, checked on T3's four 12-02 CumPartial passes); with --no-swap their realized P/L is the price move only (e44c2533's arithmetic). Ledger_Mode PositionJoin (opening commission and DEAL_FEE, main:1636-1648) is not modelled. Slippage and real ticks are not modelled. Exits are simulated on the 4-tick bar path, so a sequence's end (and the next start) can differ from the tester by a bar.",
+ "Commission and fees. The P/L the EA's MLPS reads is SequenceRealizedPL + each open position's POSITION_PROFIT + POSITION_SWAP (CurrentSequencePL, main:1941-1955): no commission on open levels. With Ledger_Mode=0 (Legacy, the default) a CumPartial partial close or an unwind never reaches SequenceRealizedPL: closeLots sends it from a fresh CTrade, magic 0 (main:3012-3013, 3059), and AccumulateSequenceDealPL books MAGIC1's deals only (main:1599), so the MLPS reads the open positions alone (item 5, mlps_counts_closes: 8 of 8 tester breaches of 12-03, 4 of them after cuts; on the B57 path; a switch-off SET keeps e44c2533's realized + open). With a swap receipt the mirror still books those closes as the tester does, for the money it reports (--commission-per-lot; the profit, the commission and the level's swap share, each to the cent, checked on T3's four 12-02 CumPartial passes); with --no-swap their realized P/L is the price move only (e44c2533's arithmetic). Ledger_Mode PositionJoin: the closes carry MAGIC1 and the MLPS counts them, as modelled; its opening commission and DEAL_FEE (main:1636-1648) are not modelled. Slippage and real ticks are not modelled. Exits are simulated on the 4-tick bar path, so a sequence's end (and the next start) can differ from the tester by a bar.",
 ]
 B57_EA = ("GOAT-EA claude-pc/b57-line 2c47895d7 (= 63b7876c2 for the EA files): GOAT V1.49.mq5 blob 3473643d, "
           "GOAT_Inputs_Definitions.mqh blob 7d64e53f, docs/b55/BREAKOUT_SEQUENCE_SPEC.md blob 991ce455")
@@ -209,6 +209,49 @@ def load_m1(path, symbol):
         r = np.load(f); return _struct(r["time"], r["open"], r["high"], r["low"], r["close"], r["spread"])
     return None
 
+def tester_spread(sp):
+    """Item 5: the spread the tester quotes on a bar's generated ticks ("1 minutes OHLC"). A bar's spread field is the smallest
+    real-tick spread of its minute, 0 when one tick had ask = bid (81 of 81 minutes read from T3's real ticks); the tester never
+    quotes that 0: it carries the last non-zero field forward. T3's two 12-03 checks, every journal quote of the 10 assets:
+    74 of 74 in zero-field minutes equal the last non-zero field before them, 1,101 of 1,101 in the other minutes equal their
+    own field. Leading zeros, with nothing before them, stay 0."""
+    sp = np.asarray(sp).astype(np.int64)
+    idx = np.where(sp > 0, np.arange(len(sp)), -1)
+    idx = np.maximum.accumulate(idx) if len(sp) else idx
+    return np.where(idx >= 0, sp[np.maximum(idx, 0)], 0)
+
+# ---------------- B57 mirror: the tester-exact rules (fix items 2-5) ------------------------------------------------------
+# What the tester and the EA do where e44c2533 approximates, read from T3's 12-03 checks (Claude-Mac goatai#2943 7365561752
+# item 1, 7370692163 item 3). They run on the B57 path only (tester_exact: GoatBrkSeqOn): a switch-off SET runs e44c2533's
+# statements and stays byte-equal to it (Regression 1). Each rule is a function here so its test reads the rule itself.
+def tester_exact(p):
+    return b57_seq_on(p)
+
+def trail_stop(side, quote, tsl, point, digits):
+    """Item 2: the stop a trailing step sends, NormalizeDouble(bid - Size_TSL, _Digits) clamped to NormalizeDouble(bid -
+    MIN_SPLVL x _Point, _Digits) (main:2940/2948; a sell's from the ask, main:2970/2978; MIN_SPLVL = max(stops level, freeze
+    level, 1), taken as 1 point): always a price the symbol can quote."""
+    if side == BUY: return min(round(quote - tsl, digits), round(quote - point, digits))
+    return max(round(quote + tsl, digits), round(quote + point, digits))
+
+def modify_refused(side, tp, sl, bid, ask):
+    """Item 3: the broker refuses a position's TP/SL rewrite when either is on the wrong side of the market (stops level 0:
+    a buy's TP below the bid or SL above it, a sell's TP above the ask or SL below it; the tester journals "failed modify
+    ... [Invalid stops]"). None is an unset TP or SL."""
+    if side == BUY: return not ((tp is None or tp >= bid) and (sl is None or sl <= bid))
+    return not ((tp is None or tp <= ask) and (sl is None or sl >= ask))
+
+def mlps_counts_closes(p):
+    """Item 5: whether the P/L the MLPS reads counts a close made before the sequence ends (a CumPartial partial close or an
+    unwind). Only under Ledger_PositionJoin: under Ledger_Legacy (the default, and an omitted input's value, defs:842-845)
+    closeLots sends the close from a fresh CTrade, magic 0 (main:3012-3013, 3059), and AccumulateSequenceDealPL books
+    MAGIC1's deals only (main:1599), so SequenceRealizedPL never sees it and CurrentSequencePL (main:1941-1955) is the open
+    positions' POSITION_PROFIT + POSITION_SWAP. T3's two 12-03 checks: every MLPS breach with its deals, 8 of 8, printed the
+    profit + swap of the positions it closed and nothing else; 4 of them followed cuts in the same sequence (XAUUSD 10-14 and
+    11-11, XAGUSD 11-12, NDX 11-05, cuts of -31.26, -1.40, -45.68 and -37.58), none of which is in the printed P/L.
+    Ledger_Mode is not in DEFAULTS (e44c2533's inputs)."""
+    return int(float(p.raw.get("Ledger_Mode", 0))) == 1
+
 def aggregate(src, tfsec):
     t = src["time"]; key = t - t % tfsec
     starts = np.flatnonzero(np.r_[True, key[1:] != key[:-1]]); ends = np.r_[starts[1:], len(t)]
@@ -283,9 +326,11 @@ def bands(c, n, dev):
         m = (cs[n:] - cs[:-n]) / n; v = (cs2[n:] - cs2[:-n]) / n - m * m
         sd[n - 1:] = np.sqrt(np.maximum(v, 0.0))
     return mid + dev * sd, mid - dev * sd
-def atr_ma(h, l, c, n, method_goat):      # ENUM_MODE_MA: 0 EMA, 1 SMA, 2 LWMA on iATR(period 1) (main:5034-5042)
+def true_range(h, l, c):                  # iATR(period 1): a bar's true range against the previous close (the first bar reads 0)
     tr = np.zeros(len(c)); tr[1:] = np.maximum(h[1:], c[:-1]) - np.minimum(l[1:], c[:-1])
-    return ma(tr, n, {0: 1, 1: 0, 2: 3}.get(method_goat, 0))
+    return tr
+def atr_ma(h, l, c, n, method_goat):      # ENUM_MODE_MA: 0 EMA, 1 SMA, 2 LWMA on iATR(period 1) (main:5034-5042)
+    return ma(true_range(h, l, c), n, {0: 1, 1: 0, 2: 3}.get(method_goat, 0))
 
 # ---------------- per-timeframe term signals ---------------------------------------------------------------------------
 def trade_mode_map(trend, mode):          # main:8815-8827 (the same for ADX 8846-8858)
@@ -378,7 +423,7 @@ class Checks:
         self.i0 = i0; self.i1 = i1; self.base = base
         T = base["time"][i0:i1].astype(np.int64); self.T = T; self.n = len(T)
         self.o = base["open"][i0:i1]; self.h = base["high"][i0:i1]; self.l = base["low"][i0:i1]; self.c = base["close"][i0:i1]
-        self.spr = base["spread"][i0:i1] * M.point
+        self.spr = (tester_spread(base["spread"]) if tester_exact(p) else base["spread"])[i0:i1] * M.point   # item 5 on the B57 path
         self.prev_close = np.r_[base["close"][i0 - 1] if i0 > 0 else base["open"][i0], self.c[:-1]] if self.n else self.c
         self.notes = notes
         if not has_m1: notes.append("base=M5: the EA checks once per M1 bar; here on the 4 ticks of each M5 bar (validated against real deals: starts within about +/-12%, legs within about +/-10%)")
@@ -398,10 +443,13 @@ class Checks:
             if t == "MACD":
                 notes.append("MACD_Mode=%d is ON but NOT MODELLED (compiled indicator, no source): counts are an upper bound" % p.i("MACD_Mode")); continue
             self.sig[t] = self._term(t); self.terms.append(t)
-        # ATR at each check: the closed ATR_TF bar (main:9176 for a single; the grid reads shift 0, same to ~1/ATR_Period)
+        # ATR at each check: the closed ATR_TF bar, what a single reads (shift 1, main:9336). A grid start reads shift 0 through
+        # GetSize's ATR_Buf instead: atr0() below, called by the sequence loop at each start (item 4).
         atf = self._tf(p.i("ATR_TF_"), "ATR")
         b = M.bars(atf); am = M.memo(("atr", atf, p.i("ATR_Period"), p.i("ATR_Method")), lambda: atr_ma(b["h"], b["l"], b["c"], p.i("ATR_Period"), p.i("ATR_Method")))
         j = last_closed(b["t"], T, atf * 60); self.atr = np.where(j >= 0, am[np.maximum(j, 0)], np.nan)
+        self.atr_b = b; self.atr_am = am; self.atr_tfsec = atf * 60; self.atr_n = max(p.i("ATR_Period"), 1); self.atr_m = p.i("ATR_Method")
+        self.atr_tr = M.memo(("tr", atf), lambda: true_range(b["h"], b["l"], b["c"]))
         if p.i("Mode_News") != 1: notes.append("Mode_News=%d is ON: the news gate is NOT applied" % p.i("Mode_News"))
         if p.i("Mode_Bias") != 1: notes.append("Mode_Bias=%d is ON: the AI-bias gate is NOT applied" % p.i("Mode_Bias"))
         if p.i("Delay_Trade") != 0 and p.i("Engine_Mode") == 0: notes.append("Delay_Trade=%d: virtual sequences are NOT modelled (run as 0)" % p.i("Delay_Trade"))
@@ -409,6 +457,26 @@ class Checks:
         if p.i("Clock_Mode") != 0 or p.i("Server_Clock_Model") != 0: notes.append("Clock_Mode/Server_Clock_Model not default: NOT modelled")
         if p.i("Signal_Sample_Period") not in (99, 1): notes.append("Signal_Sample_Period=%d (tick/second): profiled on the M1 bar cadence" % p.i("Signal_Sample_Period"))
         if p.i("Mode_Lots_Prog") in (4, 6): notes.append("Lots_Prog_Peak/PeakSmart ladder not modelled (run as Cum)")
+    def atr0(self, i, ticks):
+        """Item 4: ATR_Buf[0] as GetSize fills it at a tick of check i (main:10678-10680: CopyBuffer of ATR_MA_handle at shift 1,
+        then at shift 0 over it), the iMA(ATR_Method, ATR_Period) of iATR(1) on ATR_TF at shift 0. The forming bar's true range
+        uses the high and low it has seen so far: the base bars of this check's ATR_TF bar before this check, then this
+        check's ticks up to the one being read (ticks). NaN when the history is short."""
+        b = self.atr_b; t = int(self.T[i]); ft = t - t % self.atr_tfsec
+        f = int(np.searchsorted(b["t"], ft, "left"))
+        if f < 1 or f >= len(b["t"]) or int(b["t"][f]) != ft: return float("nan")
+        hi = max(ticks); lo = min(ticks); base = self.base
+        j0 = int(np.searchsorted(base["time"], ft, "left")); j1 = self.i0 + i
+        if j1 > j0: hi = max(hi, float(base["high"][j0:j1].max())); lo = min(lo, float(base["low"][j0:j1].min()))
+        pc = float(b["c"][f - 1]); trf = max(hi, pc) - min(lo, pc); tr = self.atr_tr; n = self.atr_n; m = self.atr_m
+        if m == 0:                                             # EMA: one step from the closed bar's value
+            prev = float(self.atr_am[f - 1]); a = 2.0 / (n + 1)
+            return trf * a + prev * (1 - a) if prev == prev else float("nan")
+        if f - n + 1 < 0: return float("nan")
+        if m == 2:                                             # LWMA: weights 1..n, the forming bar weighted n
+            w = np.arange(1, n, dtype=float)
+            return (float(np.dot(w, tr[f - n + 1:f])) + n * trf) / (n * (n + 1) / 2.0)
+        return (float(tr[f - n + 1:f].sum()) + trf) / n          # SMA (ATR_Method 1, and the mirror's default)
     def _tf(self, mins, what):
         if mins == 0: mins = 1
         if mins == 1 and 1 not in self.M.tf:
@@ -558,7 +626,7 @@ class Seq:
     __slots__ = ("side", "active", "lv_p", "lv_l", "lv_e", "trades", "g", "lp", "tp_size", "sl_size", "tsl", "lock", "tp", "sl_level",
                  "sl_b", "last", "retrace", "retr_trig", "realized", "risk_u", "plan", "atr", "start_t", "single", "entry", "be_done", "legs", "entry_bar",
                  "lv_s",                                    # lv_s: swap money charged to each level so far (POSITION_SWAP)
-                 "realized_m")                              # realized_m: the closing deals' money so far, with swap on (main:1589-1605)
+                 "realized_m")                              # realized_m: the closing deals' money so far, with swap on, as the tester books it (the MLPS counts it under Ledger_PositionJoin only)
     def __init__(self, side): self.side = side; self.active = False
 
 def grid_valid(p, level_count, grid, gmin, gmax):          # main:10513-10527
@@ -730,10 +798,11 @@ class ProfitConversion:
             raise SwapSpecRefused("conversion symbol %s: no bars" % self.conv_symbol)
         if m1 is not None and not len(m1): raise SwapSpecRefused("conversion symbol %s: no M1 bars" % self.conv_symbol)
         self.bars, self.cpoint, self.m1 = conv_bars, float(conv_point), m1
-    def bind(self, T, base_min=5):
+    def bind(self, T, base_min=5, exact=False):
         """Aligns the conversion symbol's quotes to the run's check times T on the run's own base: its M1 bars when the run is on
         M1 (base_min 1), else its M5 bars (a run whose M1 export does not cover the window falls back to M5, and so does this).
-        Refused when that base has no bar at or before the first check."""
+        Refused when that base has no bar at or before the first check. exact (the B57 path, item 5): its quotes are prices of
+        its digits and its spread is the tester's (tester_spread); else the stored bars and spread field, as item 1 had them."""
         if self.own: return
         b = self.m1 if base_min == 1 else self.bars
         if b is None: raise SwapSpecRefused("conversion symbol %s: no %s bars" % (self.conv_symbol, "M1" if base_min == 1 else "M5"))
@@ -744,7 +813,11 @@ class ProfitConversion:
         o, h, l, c = b["open"][j], b["high"][j], b["low"][j], b["close"][j]; up = c >= o
         path = np.stack([o, np.where(up, l, h), np.where(up, h, l), c], axis=1)
         path[~same] = c[~same][:, None]
-        self.bid = path.tolist(); self.ask = (path + (b["spread"][j] * self.cpoint)[:, None]).tolist()
+        if exact:                                                # item 5: quotes are prices of its digits, its ask as the tester quotes it
+            cdg = int(round(-math.log10(self.cpoint))); path = np.round(path, cdg)
+            self.bid = path.tolist(); self.ask = np.round(path + (tester_spread(b["spread"])[j] * self.cpoint)[:, None], cdg).tolist()
+        else:
+            self.bid = path.tolist(); self.ask = (path + (b["spread"][j] * self.cpoint)[:, None]).tolist()
         self.bound = dict(base="M%d" % base_min, checks=int(len(T)), without_own_bar=int((~same).sum()))
     def at(self, i, k, bid, ask):
         """(profit, loss): account money per 1.0 of price per 1.0 lot at tick k of check i (bid, ask: the symbol's own quote)."""
@@ -785,11 +858,21 @@ def run_engine(C, p, comb_buy, comb_sell, cv=None, vstep=0.01, vmin=0.01, swap=N
     if cv is None: cv = getattr(M, "cv", None) or cv_sym
     # Item 1 (ProfitConversion): with a foreign profit currency under --profit-conversion per-time, the profit and loss values
     # move with each tick's conversion quote (cvp, cvl). Without it both stay cv, so every product below is e44c2533's / #374's.
+    exact = tester_exact(p)                                   # items 2-5 on the B57 path; a switch-off SET runs e44c2533's statements
     conv = getattr(M, "conv", None); cvp = cvl = cv
     if conv is not None:
         if swap is None: raise ValueError("--profit-conversion needs the swap receipt (money is booked, not price moves)")
-        conv.bind(C.T, C.base_min)
-    T = C.T.tolist(); O = C.o.tolist(); Hh = C.h.tolist(); L = C.l.tolist(); Cc = C.c.tolist(); SP = C.spr.tolist()
+        conv.bind(C.T, C.base_min, exact)
+    T = C.T.tolist(); SP = C.spr.tolist()
+    if exact:
+        # Item 5: the quotes the tester generates from a bar are prices of the symbol's digits. Some stored bar prices are not:
+        # T3's GBPUSD M1 low at 2026-10-20 17:31 reads 1.3403800000000001, and the tester hit a 1.34038 stop on it at 17:31:40.
+        # Of T3's 12-03 M1 prices, 13% of GBPUSD's, 12% of USDCAD's and 3% of EURUSD's are not the double of their 5-digit
+        # value; AUDUSD's, NZDUSD's, XAUUSD's, XAGUSD's, NDX's, SP500's, GBPJPY's and USDJPY's all are. The tick path is
+        # rounded to the digits; the signals keep reading the stored bars, as the EA's indicators do.
+        O, Hh, L, Cc = (np.round(x, M.digits).tolist() for x in (C.o, C.h, C.l, C.c))
+    else:
+        O = C.o.tolist(); Hh = C.h.tolist(); L = C.l.tolist(); Cc = C.c.tolist()
     act = C.act.tolist(); friok = C.fri_ok.tolist(); decok = C.dec_ok.tolist(); atr = C.atr.tolist(); dow = C.dow.tolist(); mod = C.mod.tolist()
     endm = C.end_min.tolist(); cb = comb_buy.tolist(); cs = comb_sell.tolist()
     rsi_on = p.i("RSI_Mode") != 0 and "RSI" in C.sig; rsig = C.sig["RSI"].tolist() if rsi_on else None
@@ -807,6 +890,7 @@ def run_engine(C, p, comb_buy, comb_sell, cv=None, vstep=0.01, vmin=0.01, swap=N
     if -0.5 < tsl_v < 0.5: tsl_v = -0.5                       # main:4996
     raw, cums = plan_lots(p)
     dayend_close = p.i("Action_Dayend") == 2; fri_close = p.i("Action_Friday") == 2
+    mlps_booked = mlps_counts_closes(p) or not exact          # item 5: does the MLPS P/L count the closes before the end (e44c2533: always)
     flat_only = p.b("Single_Flat_Only"); exit_opp = p.b("Single_Exit_Opposite"); ts_bars = p.i("Single_Time_Stop_Bars")
     ts_tf = p.i("Single_Time_Stop_TF") or C.base_min; be_atr = p.f("Single_BE_ATR")
     if single and ts_bars > 0:
@@ -822,13 +906,27 @@ def run_engine(C, p, comb_buy, comb_sell, cv=None, vstep=0.01, vmin=0.01, swap=N
         b57_mode = p.i("BRK_Mode"); b57_seq_bar = [0, 0]; b57_log = []; b57_blocked = [0, 0]; b57_refused = [0]
     sq = [Seq(BUY), Seq(SELL)]; armed = [True, True]; latch_orb = [0, 0]; latch_brk = [0, 0]
     starts = []; exits = []; legs = 0; refused = 0; stopout = False; cur_day = -1; start_lots = []; swap_log = []; cut_log = []
+    refused_mod = []                                          # item 3: (time, side, sequence start, TP sent, SL sent, TP kept, SL kept, bid, ask)
+    atr_buf = [None, None]                                    # item 4: GetSize's ATR_Buf[0] and the (bid, ask) of its last refresh
+    atr_log = []                                              # item 4: (time, tick, side, ATR the start used, refreshed here, closed-bar ATR)
+
+    def atr_for_start(i, k, ticks, bid, ask, side):
+        # Item 4 (GetSize, main:10654-10683): ATR_Buf[0] is refreshed only inside GetSize, and only on a call whose bid or ask
+        # differs from the last refresh's while neither sequence is active (or while the buffer is empty). In the tester the
+        # only such calls come from Add_Level at a start (main:2605-2609, before Active is set; SolveStartLotsByRisk's
+        # BuildDistances reads at the same quote), so a start reads the forming ATR_TF bar at its own tick, and a start
+        # made while the other side runs keeps the value of the last refresh. Every size it freezes reads that value.
+        fresh = atr_buf[0] is None or not (atr_buf[0] == atr_buf[0]) or (not sq[0].active and not sq[1].active and (bid, ask) != atr_buf[1])
+        if fresh: atr_buf[0] = C.atr0(i, ticks[:k + 1]); atr_buf[1] = (bid, ask)
+        atr_log.append((T[i], k, side, atr_buf[0], fresh, atr[i]))
+        return atr_buf[0]
     sub = C.base_min == 5 and os.environ.get("PF_SUBCHECK", "1") == "1"   # M5 base: the signal and sequence checks also run on the 3 later ticks of the bar (stand-ins for the M1 checks inside it)
 
     def norm(x):                                               # NormalizedLots (main:944-958)
         k = math.floor(abs(x) / vstep + 0.5); v = k * vstep
         if v < vmin - 1e-12: return 0.0
         return v if x >= 0 else -v
-    def update_lock(s):                                        # UpdateLockTPSL (main:2778-2860)
+    def update_lock(s, quote=None):                            # UpdateLockTPSL (main:2778-2903)
         tot = 0.0; ent = 0.0
         for q in range(len(s.lv_l)):
             if s.lv_l[q] > 0: ent += s.lv_l[q] * s.lv_p[q]; tot += s.lv_l[q]
@@ -837,8 +935,21 @@ def run_engine(C, p, comb_buy, comb_sell, cv=None, vstep=0.01, vmin=0.01, swap=N
         if s.trades > 0 and flex < 1.0: lf = 1 - (1 - flex) * (s.trades / N) ** 2
         sg = 1 if s.side == BUY else -1
         s.lock = round(ent + sg * s.lp * lf, M.digits) if s.lp != 0 else (9e18 if s.side == BUY else -9e18)
-        s.tp = round(ent + sg * s.tp_size, M.digits) if s.tp_size != 0 else None
+        tp = round(ent + sg * s.tp_size, M.digits) if s.tp_size != 0 else None
         s.sl_level = round(ent - sg * s.sl_size, M.digits) if s.sl_size != 0 else None
+        # Every position's TP and SL are rewritten to Level_TP / Level_SL by one PositionModify each (main:2886-2900). Item 3:
+        # the broker refuses that request when either is on the wrong side of the market (stops level 0: a buy's TP >= bid and
+        # SL <= bid, a sell's TP <= ask and SL >= ask; the tester journals "failed modify ... [Invalid stops]"), and the
+        # positions keep their TP and SL until the EA's next UpdateLockTPSL: after an add, a harvest or an unwind (main:2330,
+        # 2444, 2662, 2733); no tick re-sends it. quote = (t, bid, ask) of that event's check; None is a start, whose order
+        # carries its own stops (OpenPosition), so nothing is modified there. B57 path only (tester_exact).
+        if quote is not None and exact:
+            qt, qb, qa = quote
+            if modify_refused(s.side, tp, s.sl_level, qb, qa):
+                if (tp, s.sl_level) != (s.tp, s.sl_b):
+                    refused_mod.append((qt, s.side, s.start_t, tp, s.sl_level, s.tp, s.sl_b, qb, qa))
+                return True
+        s.tp = tp
         s.sl_b = s.sl_level                                     # every position's SL is rewritten to Level_SL (main:2886-2900)
         return True
     def standing(s): return sum(x for x in s.lv_l if x > 0)
@@ -884,7 +995,7 @@ def run_engine(C, p, comb_buy, comb_sell, cv=None, vstep=0.01, vmin=0.01, swap=N
                 s.realized_m = money_round(s.realized_m + prof + com + share)
                 s.lv_s[pick] = 0.0 if full else money_round(carried - share)
             s.lv_l[pick] = 0.0 if full else pv - cut; req -= cut
-            if swap is not None:                                   # the deal, and the sequence's money P/L just after it at its price: what the MLPS reads
+            if swap is not None:                                   # the deal, and the sequence's money P/L just after it at its price as the tester books it (what the MLPS reads under Ledger_PositionJoin only: item 5)
                 cut_log.append((t, s.side, s.start_t, pick, pv, cut, full, px, prof, com, share, s.realized_m, pl_units(s, px, px)))
     def end(s, t, why):
         s.active = False; exits.append((t, s.side, why, s.start_t, s.legs))
@@ -930,7 +1041,7 @@ def run_engine(C, p, comb_buy, comb_sell, cv=None, vstep=0.01, vmin=0.01, swap=N
         s.realized_m = 0.0; s.risk_u = 1.0; s.start_t = t; s.legs = 1; s.be_done = False; s.retrace = 0.0; s.retr_trig = False; s.tsl = 0.0; s.plan = (0.0, 0.0, [1.0])
         starts.append((t, s.side)); legs += 1
         return True
-    def add_level(s, i, t, level, px_close):
+    def add_level(s, i, t, level, px_close, quote):
         nonlocal legs
         lc = len(s.lv_p); l0 = s.risk_u
         if not (lc < 99 and s.trades < N):                       # main:2579, 2766-2774
@@ -951,7 +1062,7 @@ def run_engine(C, p, comb_buy, comb_sell, cv=None, vstep=0.01, vmin=0.01, swap=N
             lots = norm(s.plan[2][min(lc, N - 1)])
         if lots < 0 and -lots >= vmin:                           # unwind (main:2646-2668)
             close_lots(s, -lots, px_close, t); s.trades += 1; s.lv_p.append(level); s.lv_l.append(0.0); s.lv_e.append(level); s.lv_s.append(0.0); s.last = level
-            if not update_lock(s): end(s, t, "unwound flat")
+            if not update_lock(s, quote): end(s, t, "unwound flat")
             return
         if abs(lots) < vmin: return                             # main:2682-2686 (a zero order opens nothing)
         if lots <= 0: return
@@ -959,26 +1070,33 @@ def run_engine(C, p, comb_buy, comb_sell, cv=None, vstep=0.01, vmin=0.01, swap=N
         prev = s.last
         s.trades += 1; s.lv_p.append(level); s.lv_l.append(lots); s.lv_e.append(level); s.lv_s.append(0.0); s.last = level; s.legs += 1; legs += 1
         if lmode == 5 and not s.retr_trig: s.retrace = prev      # main:2731
-        update_lock(s)
-    def pl_units(s, bid, ask):                                  # the sequence's money P/L: realized + open (main:1941-1955)
+        update_lock(s, quote)
+    def pl_units(s, bid, ask, booked=True):                     # the sequence's money P/L: realized + open (main:1941-1955)
+        # booked=False: the open positions alone, what the MLPS reads under Ledger_Legacy (item 5; NOT_IMPLEMENTED's
+        # "Commission and fees"); booked=True adds the closing deals' money, as the tester books it (the cut log's P/L after)
         px = bid if s.side == BUY else ask; sg = 1 if s.side == BUY else -1; sw = 0.0
-        v = s.realized if swap is None else 0.0                 # with swap on, realized is the closing deals' money (realized_m)
+        v = s.realized if (swap is None and booked) else 0.0    # with swap on, realized is the closing deals' money (realized_m)
+        rm = s.realized_m if booked else 0.0
         if conv is not None:                                    # item 1: each level's POSITION_PROFIT converted by its own sign
             m_ = 0.0
             for q in range(len(s.lv_l)):
                 if s.lv_l[q] > 0:
                     m_ += conv_money(s.lv_l[q] * sg * (px - s.lv_e[q]), cvp, cvl); sw += s.lv_s[q]
-            return m_ + sw + s.realized_m
+            return m_ + sw + rm
         for q in range(len(s.lv_l)):
             if s.lv_l[q] > 0: v += s.lv_l[q] * sg * (px - s.lv_e[q]); sw += s.lv_s[q]   # POSITION_PROFIT + POSITION_SWAP (main:1952)
-        return v * cv + sw if swap is None else v * cv + sw + s.realized_m
+        return v * cv + sw if swap is None else v * cv + sw + rm
 
+    # Item 5 (B57 path): bid + spread x point is not always the double the tester quotes (1.12187 + 0.00002 = 1.1218899999999998,
+    # one ulp under a 1.12189 stop: EURUSD's 11-05 15:52:40 stop went unseen); every ask is rounded to the symbol's digits, as
+    # the tester's quotes and every stop, target and lock the EA sends are (NormalizeDouble).
+    dg = M.digits
     for i in range(n):
         t = T[i]; spr = SP[i]; o = O[i]; c = Cc[i]
         d = t // D
         if d != cur_day:                                           # IsNewDay (main:7563-7569)
             if swap is not None and cur_day >= 0:                  # the server midnights since the last bar: charge every open level
-                if conv is not None: cp0, cl0 = conv.at(i, 0, o, o + spr)   # item 1: this check's first quote converts the charge, by its sign
+                if conv is not None: cp0, cl0 = conv.at(i, 0, o, round(o + spr, dg) if exact else o + spr)   # item 1: this check's first quote converts the charge, by its sign
                 for k_, mult in enumerate(swap_mults(cur_day, d, swap["r3"])):
                     if mult == 0: continue
                     for s in sq:
@@ -999,7 +1117,7 @@ def run_engine(C, p, comb_buy, comb_sell, cv=None, vstep=0.01, vmin=0.01, swap=N
             continue
         ticks = (o, L[i], Hh[i], c) if c >= o else (o, Hh[i], L[i], c)
         for k in range(4):
-            bid = ticks[k]; ask = bid + spr
+            bid = ticks[k]; ask = round(bid + spr, dg) if exact else bid + spr   # item 5: the tester's ask is a price of the symbol's digits
             if conv is not None: cvp, cvl = conv.at(i, k, bid, ask)   # item 1: this tick's conversion quotes
             # 1. broker stops and targets
             for s in sq:
@@ -1024,13 +1142,15 @@ def run_engine(C, p, comb_buy, comb_sell, cv=None, vstep=0.01, vmin=0.01, swap=N
                         if (s.side == BUY and bid - s.entry >= be_atr * s.atr) or (s.side == SELL and s.entry - ask >= be_atr * s.atr):
                             s.sl_b = s.entry; s.be_done = True
                     continue
+                # Item 2 (B57 path): the EA sends the trailed stop and its legal clamp normalized to the symbol's digits
+                # (trail_stop); e44c2533 kept them unrounded.
                 if s.side == BUY:
                     if bid > s.lock and (not trail_pro or bid > s.lock + s.tsl):
-                        new = min(bid - s.tsl, bid - point); step = max(0.0001 * bid, 5 * point)
+                        new = trail_stop(BUY, bid, s.tsl, point, dg) if exact else min(bid - s.tsl, bid - point); step = max(0.0001 * bid, 5 * point)
                         if s.sl_b is None or (new > s.sl_b and new - s.sl_b >= step): s.sl_b = new
                 else:
                     if ask < s.lock and (not trail_pro or ask < s.lock - s.tsl):
-                        new = max(ask + s.tsl, ask + point); step = max(0.0001 * ask, 5 * point)
+                        new = trail_stop(SELL, ask, s.tsl, point, dg) if exact else max(ask + s.tsl, ask + point); step = max(0.0001 * ask, 5 * point)
                         if s.sl_b is None or (new < s.sl_b and s.sl_b - new >= step): s.sl_b = new
             if k == 0:
                 # 4a. a single's opposite-signal exit and time stop (main:10586-10666), in or out of session
@@ -1070,7 +1190,7 @@ def run_engine(C, p, comb_buy, comb_sell, cv=None, vstep=0.01, vmin=0.01, swap=N
                                     b57_blocked[0 if (b57_bar[i] > 0 and b57_seq_bar[sd] == b57_bar[i]) else 1] += 1   # counted only where a start would have been tried
                             elif not s.active and ((pos == BUY and buy_en) or (pos == SELL and sell_en)):
                                 if (allow_opp or not other.active) and not stopout:
-                                    if start(s, i, t, ask if pos == BUY else bid, atr[i]) and b57:
+                                    if start(s, i, t, ask if pos == BUY else bid, atr_for_start(i, k, ticks, bid, ask, pos) if exact else atr[i]) and b57:
                                         # B57 mirror: GoatBrkSeqStarted (b57:8754-8763, called at 9262 / 9314): only a start that made a sequence
                                         # active marks the bar and, PriorDay, D (GoatBrkLatch, b57:8696-8699); its evidence line
                                         b57_seq_bar[sd] = b57_bar[i]
@@ -1086,10 +1206,11 @@ def run_engine(C, p, comb_buy, comb_sell, cv=None, vstep=0.01, vmin=0.01, swap=N
                 if single and ts_bars > 0:
                     for s in sq:
                         if s.active and s.start_t != t and ts_idx[i] - s.entry_bar >= ts_bars: end(s, t, "time stop")
-            # 5. MLPS (main:8311-8312, 1985-2009)
+            # 5. MLPS (main:8311-8312, 1985-2009): on the B57 path under Ledger_Legacy, the open positions alone (item 5,
+            # mlps_counts_closes)
             if hard:
                 for s in sq:
-                    if s.active and not s.single and pl_units(s, bid, ask) <= -risk: end(s, t, "MLPS")
+                    if s.active and not s.single and pl_units(s, bid, ask, mlps_booked) <= -risk: end(s, t, "MLPS")
             # 6. the sequence check: CumPartial retrace, then the grid add (main:8317-8392)
             if (k == 0 or sub) and not single:
                 for s in sq:
@@ -1101,23 +1222,25 @@ def run_engine(C, p, comb_buy, comb_sell, cv=None, vstep=0.01, vmin=0.01, swap=N
                             if cut > st: cut = norm(st)
                             if cut > 0:
                                 close_lots(s, cut, bid, t)
-                                if not update_lock(s): end(s, t, "retrace flat"); continue
+                                if not update_lock(s, (t, bid, ask)): end(s, t, "retrace flat"); continue
                             s.retr_trig = True; nxt = [x for x in s.lv_p if x > s.retrace + point]; s.retrace = min(nxt) if nxt else 0.0
                         if ask < s.last - grid_valid(p, len(s.lv_p), s.g, gmin, gmax) and (not rsi_on or rsig[i] == BUY) and not stopout:
-                            add_level(s, i, t, ask, bid)
+                            add_level(s, i, t, ask, bid, (t, bid, ask))
                     else:
                         if lmode == 5 and ppf > 0 and len(s.lv_p) >= 2 and s.retrace > 0 and bid <= s.retrace:
                             st = standing(s); cut = norm(st * ppf)
                             if cut > st: cut = norm(st)
                             if cut > 0:
                                 close_lots(s, cut, ask, t)
-                                if not update_lock(s): end(s, t, "retrace flat"); continue
+                                if not update_lock(s, (t, bid, ask)): end(s, t, "retrace flat"); continue
                             s.retr_trig = True; nxt = [x for x in s.lv_p if x < s.retrace - point]; s.retrace = max(nxt) if nxt else 0.0
                         if bid > s.last + grid_valid(p, len(s.lv_p), s.g, gmin, gmax) and (not rsi_on or rsig[i] == SELL) and not stopout:
-                            add_level(s, i, t, bid, ask)
+                            add_level(s, i, t, bid, ask, (t, bid, ask))
     out = dict(starts=starts, legs=legs, exits=exits, refused=refused, start_lots=start_lots, cv=cv, cv_by_symbol=cv_sym)
     if swap is not None: out["swap_log"] = swap_log          # (midnight, side, sequence start, levels charged, money, multiplier)
     if swap is not None: out["cut_log"] = cut_log            # (time, side, sequence start, level, lots before, cut, whole, price, profit, commission, swap, realized after, P/L after)
+    if refused_mod: out["refused_modifies"] = refused_mod     # item 3: the TP/SL rewrites the broker refuses (kept only when one happened)
+    if atr_log: out["start_atr"] = atr_log                    # item 4: the ATR each grid start attempt read
     if b57: out["b57"] = dict(log=b57_log, blocked_same_bar=b57_blocked[0], blocked_day_latch=b57_blocked[1], refused_attempts=b57_refused[0], pip_only_sizes=b57_pip)
     return out
 

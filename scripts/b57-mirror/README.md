@@ -170,7 +170,7 @@ such a symbol is taken from the spec and has not been seen in a pass.
 live spec when the passes ran. They are read into a receipt (Ops PC `research\swap-spec-reads\read_symbol_swap_receipt.py`: SDK
 read-only, demo account, refuses another terminal; spec sha256 over the canonical JSON). `--swap-receipt` names the receipt. It
 is refused if its recorded spec sha is not its spec's own, if a field is missing, if the mode is not points (1), or if the profit
-currency is not the account currency. Broker swap drifts, so a later run also passes `--swap-check <a fresh read>`. Any
+currency is not the account currency (without `--profit-conversion snapshot`, next section). Broker swap drifts, so a later run also passes `--swap-check <a fresh read>`. Any
 difference in any spec field refuses the run (exit 4, the fields named); it never runs on new values silently. The result and the
 `--b57-starts-out` file carry the receipt's file sha, the spec sha and the check result. The 12-02 receipt: T3, WS30, read
 18:21Z; swap_mode 1, long -7.88, short 3.6, triple day 5 (Friday); spec sha `dcc644fd`, file sha `3019b107`.
@@ -193,6 +193,46 @@ the same 11-03..11-04 exits, starts and charges as on the full window. The test 
 
 Run against the pre-fix mirror (`B57_MIRROR_UNDER_TEST=<92750eba>`), the case fails: exit 05:06 where the EA's is 05:03, and no
 swap charged. Against the pre-change profiler (`2477d7d9`), the five contract-value tests fail and the other eleven pass.
+
+## A profit currency other than the account's (`--profit-conversion snapshot`; 2026-12-03, Claude-Mac goatai#2943 7363668676 item 7)
+
+**Why.** The tester books a cross's profit, swap and commission in its profit currency and converts each deal to the account
+currency at that deal's time. The mirror prices money per 1.0 of price per lot as the receipt's `trade_tick_value /
+trade_tick_size`, which the terminal reports in the account currency at the read: for a profit currency other than the
+account's, that is the conversion rate of one moment. So the mirror refused such symbols (15 of the 23 assets in the 12-02 rows).
+
+**What the flag does.** `--profit-conversion snapshot` (it needs `--swap-receipt`; exit 2 without one) prices such a symbol at
+the receipt's tick value: the contract value (the lots and the MLPS P/L) and the swap charges read that one value.
+- Without the flag the refusal stands word for word (exit 4). A run without the flag is byte-identical to the file before this
+  change: the 12-02 official rows rebuilt with it give the same 64 cells and 15 refusals, byte for byte, as `fe1f97dd` and as
+  the rows on record (`6d85df4a`).
+- On a symbol whose profit currency is the account currency the flag changes no result; the record says it was not needed.
+- With `--swap-check`, `trade_tick_value` may differ between the receipt and the check, because a cross's tick value moves with
+  its conversion rate. The run keeps the receipt's value; the check line and the record name the move (for example `except
+  trade_tick_value 1.0 -> 1.02 (+2.0000%), allowed by --profit-conversion snapshot`). Any other field that moved still refuses
+  (exit 4, named), and without the flag a moved tick value refuses as before.
+- The record: `profit_conversion` (mode, profit and account currency, needed, the receipt's tick value and size, the receipt,
+  a note; `tick_value_at_check` when the check moved) in the result and last in the `--b57-starts-out` file, only with the flag.
+
+**What it cannot match.** The tester's per-deal conversion. Booked money differs by the conversion move between the receipt and
+each deal; a risk-sized lot can differ where that move crosses a 0.01 step. Whether starts and cuts still match is what the
+check pass decides (Claude-Mac 7363668676): GBPJPY and USDCAD, nbar-m15, [10-12, 11-14). Starts equal at tolerance 0 and every
+cut equal in time, level and lots; the money difference per cut and its worst case against the MLPS threshold are reported as
+a finding, not a pass condition. A start or a cut that differs on either asset fails (b) for that profit currency.
+
+**Test.** `test_profit_conversion.py` (12 tests) reuses the WS30 swap fixture with the receipt's profit currency edited (its spec
+sha recomputed), so the numbers are the USD run's and only the conversion path differs:
+- the refusal without the flag, word for word, and an unmodelled conversion name refused;
+- a GBPJPY-shaped spec priced at its tick value (swap per lot per point, contract value 642.5);
+- the account-currency case unchanged, and the points-mode rule still first;
+- `swap_check`: only the tick value may move, only with the allowance;
+- the command line: the snapshot run gives the USD run's starts and cuts and records the conversion; a moved tick value at the
+  check is allowed and recorded; a moved swap rate beside it refuses; a moved tick value without the flag refuses; the flag on
+  a USD symbol records "not needed"; the flag without a receipt is an argument error.
+
+Five mutants, each run with `B57_MIRROR_UNDER_TEST`, are each killed: the model refusing the snapshot (3 tests fail); the
+allowance letting every field move (2); the tick value moving without the flag (1); the record written without the flag (1);
+the conversion dropped at the call site (2).
 
 ## Closes before a sequence ends (CumPartial; 2026-12-02, Claude-Mac goatai#2943 7355479285 item 4)
 

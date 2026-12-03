@@ -11,6 +11,9 @@
 # 2026-12-02 (Claude-Mac goatai#2943 7354336655): the MLPS P/L counts swap the way the EA does (main:1952), from a receipt of the
 # terminal's live symbol spec; the command line needs --swap-receipt (with --swap-check on a later run) or an explicit --no-swap.
 # With swap off (profile(..., swap=None), the default) every statement computes exactly what e44c2533 computes.
+# 2026-12-03 (Claude-Mac goatai#2943 7363668676, option (b)): --profit-conversion snapshot prices a profit currency other than
+# the account currency at the receipt's tick value. Without the flag such a symbol is refused as before, and every output of a
+# run without it is byte-identical to the file before this change.
 import os, sys, json, math, argparse, collections, hashlib
 from datetime import datetime, timezone
 import numpy as np
@@ -638,18 +641,30 @@ def load_swap_receipt(path, symbol):
     sha = swap_spec_sha(spec)
     if sha != ent.get("spec_sha256"): raise SwapSpecRefused("swap receipt %s: %s's recorded spec_sha256 is not its spec's (%s)" % (path, symbol, sha))
     return spec, sha
-def swap_check(pinned, fresh, symbol):
-    """A fresh read of the live spec must equal the pinned receipt's spec; any difference refuses the run, fields named."""
+def swap_check(pinned, fresh, symbol, moving=()):
+    """A fresh read of the live spec must equal the pinned receipt's spec; any difference refuses the run, fields named.
+    moving: fields allowed to differ, only under --profit-conversion snapshot (trade_tick_value: a cross's tick value moves
+    with its conversion rate between two reads). Returns [(field, pinned value, fresh value)] for the moving fields that
+    differ; every other difference still refuses."""
     (a, sa), (b, sb) = pinned, fresh
-    if sa != sb:
-        diff = ["%s %r -> %r" % (k, a.get(k), b.get(k)) for k in sorted(set(a) | set(b)) if a.get(k) != b.get(k)]
-        raise SwapSpecRefused("the live %s swap spec differs from the pinned receipt: %s" % (symbol, "; ".join(diff)))
-def swap_model(spec):
+    if sa == sb: return []
+    keys = sorted(set(a) | set(b))
+    diff = ["%s %r -> %r" % (k, a.get(k), b.get(k)) for k in keys if a.get(k) != b.get(k) and k not in moving]
+    if diff: raise SwapSpecRefused("the live %s swap spec differs from the pinned receipt: %s" % (symbol, "; ".join(diff)))
+    return [(k, a.get(k), b.get(k)) for k in keys if a.get(k) != b.get(k)]
+PROFIT_CONVERSIONS = ("snapshot",)
+def swap_model(spec, conversion=None):
     """Account money per 1.0 lot per night, buy and sell, and the triple day. Only SYMBOL_SWAP_MODE_POINTS (1) is modelled
-    (the mode checked against the tester): points x point x tick_value / tick_size per lot, in the profit currency, which
-    must be the account currency (no conversion is modelled)."""
+    (the mode checked against the tester): points x point x tick_value / tick_size per lot. The profit currency must be the
+    account currency, unless conversion is "snapshot" (option (b), Claude-Mac goatai#2943 7363668676): then a foreign
+    profit currency is priced at the receipt's tick value, which the terminal reports in the account currency at the time
+    of the read. The tester converts each charge and each deal at its own time's rate, so the money differs by the
+    conversion move over the window; spec_contract_value() reads the same tick value, so lots and the MLPS P/L use the
+    same snapshot. Anything else stays refused."""
     if int(spec["swap_mode"]) != 1: raise SwapSpecRefused("swap_mode %s is not modelled (only 1 = points)" % spec["swap_mode"])
-    if spec["currency_profit"] != spec["account_currency"]:
+    if conversion is not None and conversion not in PROFIT_CONVERSIONS:
+        raise SwapSpecRefused("profit conversion %r is not modelled (only %s)" % (conversion, ", ".join(PROFIT_CONVERSIONS)))
+    if spec["currency_profit"] != spec["account_currency"] and conversion != "snapshot":
         raise SwapSpecRefused("profit currency %s is not the account currency %s: the conversion is not modelled" % (spec["currency_profit"], spec["account_currency"]))
     pv = float(spec["point"]) * float(spec["trade_tick_value"]) / float(spec["trade_tick_size"])
     return dict(buy=float(spec["swap_long"]) * pv, sell=float(spec["swap_short"]) * pv, r3=int(spec["swap_rollover3days"]))
@@ -1194,6 +1209,12 @@ def main():
     sw.add_argument("--swap-receipt", default=None, help="receipt of the symbol's live swap spec on the terminal that ran the passes (read_symbol_swap_receipt.py); the MLPS P/L counts swap from it")
     sw.add_argument("--no-swap", action="store_true", help="no swap in the MLPS P/L (the mirror before 12-02); recorded in the output")
     ap.add_argument("--swap-check", default=None, help="a fresh receipt of the live spec: the run is refused unless its spec equals --swap-receipt's (broker swap drifts)")
+    ap.add_argument("--profit-conversion", choices=PROFIT_CONVERSIONS, default=None,
+                    help="option (b) (Claude-Mac goatai#2943 7363668676): price a profit currency other than the account currency "
+                         "at the receipt's tick value, the account money the terminal reported for one tick at the read, for "
+                         "every deal, the lots and the swap. The tester converts at each deal's own time, so the money differs "
+                         "by the conversion move. Needs --swap-receipt; with --swap-check the tick value may differ (recorded), "
+                         "every other field must still equal. Recorded in the output; without it a foreign profit currency is refused")
     ap.add_argument("--commission-per-lot", type=float, default=None,
                     help="the account's commission in money per lot per side, charged on every deal and rounded to the cent (the "
                          "12-02 T3 passes: WS30 0.35). With --swap-receipt it is required for a SET that closes lots before its "
@@ -1204,14 +1225,26 @@ def main():
         ap.error("--commission-per-lot must be a finite amount >= 0")
     if a.commission_per_lot is not None and a.no_swap:
         ap.error("--commission-per-lot needs --swap-receipt (with --no-swap the mirror is e44c2533's arithmetic: a cut counts its price move only)")
-    swap = None; cv_rec = None
+    if a.profit_conversion and not a.swap_receipt:
+        ap.error("--profit-conversion needs --swap-receipt (the snapshot is the receipt's tick value)")
+    swap = None; cv_rec = None; conv = None
     if a.swap_receipt:
         try:
             pinned = load_swap_receipt(a.swap_receipt, a.symbol); check = "not checked (no --swap-check)"
+            if a.profit_conversion:
+                sp_ = pinned[0]
+                conv = dict(mode=a.profit_conversion, currency_profit=sp_["currency_profit"], account_currency=sp_["account_currency"],
+                            needed=sp_["currency_profit"] != sp_["account_currency"], trade_tick_value=sp_["trade_tick_value"],
+                            trade_tick_size=sp_["trade_tick_size"], receipt=os.path.basename(a.swap_receipt),
+                            note="every deal, lot and swap charge priced at the receipt's tick value; the tester converts each at its own time's rate")
             if a.swap_check:
-                swap_check(pinned, load_swap_receipt(a.swap_check, a.symbol), a.symbol)
+                moved = swap_check(pinned, load_swap_receipt(a.swap_check, a.symbol), a.symbol, moving=("trade_tick_value",) if a.profit_conversion else ())
                 check = "the live spec in %s (file sha256 %s) equals the receipt's" % (os.path.basename(a.swap_check), hashlib.sha256(open(a.swap_check, "rb").read()).hexdigest())
-            cv_rec = spec_contract_value(pinned[0]); swap = swap_model(pinned[0])   # the value first: swap_model divides by the tick size
+                if moved:
+                    k_, v0, v1 = moved[0]
+                    check += " except %s %r -> %r (%+.4f%%), allowed by --profit-conversion %s" % (k_, v0, v1, 100.0 * (float(v1) / float(v0) - 1.0), a.profit_conversion)
+                    conv["tick_value_at_check"] = v1
+            cv_rec = spec_contract_value(pinned[0]); swap = swap_model(pinned[0], conversion=a.profit_conversion)   # the value first: swap_model divides by the tick size
         except SwapSpecRefused as e:
             print("REFUSED (swap spec): %s" % e); return 4
         swap.update(receipt=os.path.basename(a.swap_receipt), receipt_sha256=hashlib.sha256(open(a.swap_receipt, "rb").read()).hexdigest(),
@@ -1245,19 +1278,26 @@ def main():
                                       else ("--contract-value" if a.contract_value else "by symbol (an assumption: contract_value())"))
     if cv_rec is not None and by_sym is not None and not math.isclose(cv_rec, by_sym, rel_tol=1e-9):
         r.setdefault("notes", []).append("contract value: the receipt's %g replaces the by-symbol assumption %g" % (cv_rec, by_sym))
+    if conv is not None:                                      # only with the flag, so every run without it is byte-identical
+        r["profit_conversion"] = conv
+        r.setdefault("notes", []).append(("profit conversion %s: %s profit priced at the receipt's tick value %r (the tester converts at each deal's time)"
+                                          % (conv["mode"], conv["currency_profit"], conv["trade_tick_value"])) if conv["needed"]
+                                         else ("profit conversion %s: not needed, the profit currency is the account currency" % conv["mode"]))
     r.pop("_swap_log", None); cuts = r.pop("_cut_log", None)
     r["bar_sources"] = src; r["not_implemented"] = NOT_IMPLEMENTED
     if "b57_start_path" in r: r["b57_mirror"] = B57_MIRROR
     if a.b57_starts_out:
         recs = r.pop("_b57_starts", None); r.pop("_starts", None); r.pop("_exits", None)
         if recs is None: print("no B57 start path on this SET (BRK_Start_Seq is off)"); return 3
+        out_ = dict(set=r["set"], symbol=r["symbol"], window=r["window"], base=r["base"], ea=B57_EA, swap=r["swap"],
+                    contract_value=r["contract_value"], commission=r.get("commission"), starts=recs,
+                    cuts=[dict(time=ts(c[0]), side=SIDE[c[1]], seq_start=ts(c[2]), level=c[3], lots_before=round(c[4], 2), cut=round(c[5], 2),
+                               whole=bool(c[6]), price=c[7], profit=c[8], commission=c[9], swap=c[10], realized_after=c[11],
+                               pl_after=round(c[12], 2))
+                          for c in (cuts or [])])
+        if conv is not None: out_["profit_conversion"] = conv  # last, and only with the flag (byte-identical otherwise)
         with open(a.b57_starts_out, "xb") as fh:
-            fh.write(json.dumps(dict(set=r["set"], symbol=r["symbol"], window=r["window"], base=r["base"], ea=B57_EA, swap=r["swap"],
-                                     contract_value=r["contract_value"], commission=r.get("commission"), starts=recs,
-                                     cuts=[dict(time=ts(c[0]), side=SIDE[c[1]], seq_start=ts(c[2]), level=c[3], lots_before=round(c[4], 2), cut=round(c[5], 2),
-                                                whole=bool(c[6]), price=c[7], profit=c[8], commission=c[9], swap=c[10], realized_after=c[11],
-                                                pl_after=round(c[12], 2))
-                                           for c in (cuts or [])]), indent=1).encode("utf-8"))
+            fh.write(json.dumps(out_, indent=1).encode("utf-8"))
     print(json.dumps(r, indent=1) if a.json else text_report(r))
     return 0
 

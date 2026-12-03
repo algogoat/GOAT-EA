@@ -575,6 +575,57 @@ The two that pass are the fixture's pins and the later-tick case, where the rule
 
 **All seven test files: 112 tests pass** (the six above, 104, and `test_event_order.py` 8).
 
+## A valid zero ATR at a start: a named refusal (2026-12-03, GOAT-EA#379 Codex P2 4782684074, Claude-Mac goatai#2943 7377833207)
+
+**Why.** Item 4 made a grid start read the forming ATR_TF bar (GetSize's `ATR_Buf[0]` at shift 0, b57:10678-10680). With
+ATR_Period=1 and no gap, the forming bar's true range at its first tick is 0, so the start reads a valid zero. The mirror up to
+`879448b3` took that zero for an unavailable ATR: it skipped the start and tried again at the next check. The EA does not
+refuse it. GetSize answers `GOAT_ATR_UNAVAILABLE` (EMPTY_VALUE) only for an empty `ATR_Buf` (b57:10684), and SizesUnavailable
+(b57:1667-1675) refuses only that value, so the start goes ahead with every ATR-sized size at zero. With `Mode_Lots=2`,
+FindCumLoss (b57:2551-2568) is then 0 at every lot, and SolveStartLotsByRisk (b57:1285-1331) keeps the first lot it tries, from
+the middle of its range. The mirror's solver would take the minimum lot.
+
+**The rule.** The mirror does not model a start on zero ATR-sized sizes, so it does not guess one. On the B57 path:
+- a start that reads a valid zero ATR refuses the run (`ZeroAtrStartRefused`). The reason names the start's time, side and
+  tick. The command line prints `REFUSED (zero ATR start): ...`, exits 8 and writes no starts file;
+- an unavailable ATR (none read yet, NaN) stays a skipped start, as SizesUnavailable does. The attempt records nothing, and
+  the bar stays eligible;
+- a pip-only start reads no ATR (b57:10631-10642), so it is never refused for one.
+
+A switch-off SET keeps `e44c2533`'s statements: it skips a zero ATR, as before.
+
+**Reach.** A zero needs ATR_Period=1, or flat bars over a whole period. ATR_Period is 600 in every SET and seed plan of the
+B57 rows (738 entries, never optimised). No prediction or check so far is affected.
+
+**Tests.**
+- `test_zero_atr.py` (7 tests):
+  - the refusal names 10:20, BUY and tick 0;
+  - the same bars with a 10:22 move still refuse at 10:20, the first zero read, where the old mirror started at 10:23;
+  - the run with the variants refuses too;
+  - the command line exits 8 and writes nothing;
+  - negatives: the switch-off SET equals `e44c2533` and starts at 10:25; pip sizes start at 10:20; ATR_Period=600 starts at
+    10:20 on a positive ATR.
+- `test_profiler_b57.py`, two tests rewritten, since a zero now refuses the run:
+  - "a refused attempt records nothing" now uses an unavailable ATR: NaN at the 10:20-10:22 attempts, injected at
+    `Checks.atr0`, because synthetic bars always hold the forming bar's history. The result is unchanged: 3 skipped attempts,
+    then a start at 10:23 on the same trigger bar.
+  - "ATR_Buf refreshes only on a new quote" now reads its attempts through a zero start lot (Lots=0.001), with ATR_Period=3 so
+    that every read is a valid positive ATR:
+    - 10:20 refreshes;
+    - 10:21-10:24 keep the value at the same quote;
+    - 10:25's new quote refreshes;
+    - 10:26-10:29 keep that value.
+
+**Result.** The fix is `598e6ae3`. On it:
+- **all eight test files pass: 119 tests** (the seven above, 112, and `test_zero_atr.py` 7);
+- with `B57_MIRROR_UNDER_TEST` set to the parent copy `879448b3`, `test_zero_atr.py` fails 4 of its 7: the three refusal tests
+  and the command line. Its three negatives pass, and so do all 25 tests of `test_profiler_b57.py`, the two rewritten ones
+  included;
+- the two proofs are unchanged (Ops PC `research\b57-conv-check\bench-za-598e6ae3` and `regression3-598e6ae3`):
+  - the 10 runs at tolerance 0: 10 PASS, 509 of 509 starts and 147 of 147 cuts;
+  - regression 3: the four first-EX5 check 3 passes, 85 of 85 starts; T3's four CumPartial passes, 73 starts and 68 of 68
+    cuts.
+
 ## Unit tests and mutation check
 
 `test_profiler_b57.py` (25 tests, synthetic bars from `synth.py`; times are server time on Wed 2026-08-05 unless named):
@@ -588,8 +639,9 @@ The two that pass are the fixture's pins and the later-tick case, where the rule
   (3 weeks, both `Reverse_Seq`) never show two starts per (signal, D);
 - **NBar once per trigger bar per direction:** `Reverse_Seq` keys by the signal (the up break's faded SELL is not restarted, the
   down break then starts a BUY); a start blocked by `Allow_Opposite_Seq=false` records nothing and starts later on the same bar;
-  a `SizesUnavailable` refusal records nothing and the same bar starts at 10:23 after three refusals; with no new quote the
-  start ATR is never refreshed and all ten checks of the bar are refused (item 4); random walks (M5 and M15 triggers, both
+  an unavailable ATR (`SizesUnavailable`, NaN at three attempts) records nothing and the same bar starts at 10:23; with no new
+  quote the start ATR is not refreshed (10:20 and 10:25 refresh, the other eight attempts keep the value; item 4; a valid zero
+  ATR refuses the run instead, `test_zero_atr.py`); random walks (M5 and M15 triggers, both
   `Reverse_Seq`, long-only, M1 and M5 bases) never show two starts per (signal, trigger bar), and never one inside its bar;
 - **ATR:** with every size in pips the buffer still reads ATR (a 1-point break inside a 1-ATR buffer does not start); a pip-only
   start is not refused when ATR reads 0 (`e44c2533` waits to 10:25); an ATR of exactly 0 at the trigger bar's close reads no break;
@@ -626,7 +678,8 @@ rows-on-record check), so nothing here depends on the numpy version.
   - `test_cumpartial_money.py`: closes before a sequence ends, on its case (`fixtures/ws30-20261026-cumpartial`);
   - `test_profit_conversion.py`: per-time profit conversion (item 1);
   - `test_tester_exact.py`: items 2, 3 and 5 on synthetic bars;
-  - `test_event_order.py`: the event order at a broker close, on its case (`fixtures/gbpcad-20261026-event-order`).
+  - `test_event_order.py`: the event order at a broker close, on its case (`fixtures/gbpcad-20261026-event-order`);
+  - `test_zero_atr.py`: a valid zero ATR at a start, a named refusal.
 - `fixtures/`: one folder per case. Each has a `MANIFEST.json` with its source and pins. Nothing in this folder is normalised
   (`.gitattributes`: `scripts/b57-mirror/** -text`).
 

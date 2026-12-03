@@ -63,7 +63,7 @@ B57_MIRROR = [
  "Item 1, one start per signal direction per trigger bar (spec 3.5 item 1): GoatBrkSeqSkip skips while g_GoatBrkSeqBar[signal] equals g_GoatBrkSigBar, the open time of the trigger bar BRK_Sig was last evaluated on (b57:8644, 8749); here the open of the last closed BRK_TF_ bar at the check, which is the bar UpdateCurrentSignals evaluated before that check's SignalEntryTrigger (b57:8405, 8420-8422, 9159)",
  "Item 2, PriorDay with BRK_Once_Per_Level: at most one start per signal direction per D, the latch GoatBrkLatched / GoatBrkLatch as built for the single, called from the grid branch (b57:8692-8699, 8750, 8759)",
  "Both keyed by the SIGNAL's direction, checked before the side, Reverse_Seq and Allow_Opposite_Seq tests, as at b57:9238 and 9291",
- "Recording: GoatBrkSeqStarted marks the bar (and, PriorDay, D) only when the start attempt made a sequence active (b57:8754-8759, call sites 9262, 9314); an attempt the engine refuses records nothing and the same bar stays eligible. The profiler's only start refusal is SizesUnavailable (an ATR size with no ATR, b57:2610) or a zero start lot; both record nothing",
+ "Recording: GoatBrkSeqStarted marks the bar (and, PriorDay, D) only when the start attempt made a sequence active (b57:8754-8759, call sites 9262, 9314); an attempt the engine refuses records nothing and the same bar stays eligible. The profiler's start refusals are SizesUnavailable (an ATR size with no ATR read yet, an empty ATR_Buf: b57:1667-1675, 2610, 10684) and a zero start lot; both record nothing. A valid zero ATR is not one of them: the EA starts on it with every ATR-sized size at zero, which the mirror does not model, so the run is refused with the start named (exit 8)",
  "Evidence: one record per start in the EA's line 'GOAT signals: BRK sequence start signal= side= mode= bar= close= level= symbol=' (b57:8760-8762), with the check time",
  "ATR (spec 3.3, ruling Q6): the handles exist with every size in pips (b57:5070), so the break's buffer reads ATR whatever the size mode; GoatBrkSignal nulls the term unless ATR > 0 (b57:8646; e44c2533 nulls NaN only); a pip-only start never reads ATR (GoatSizeNeedsAtr, b57:10631-10642), so it is never refused for an unread ATR",
  "Every other term stays ANDed with the break (b57:9224-9231); adds, locks, trails and exits are the grid's, unchanged (spec 3.8)",
@@ -161,6 +161,16 @@ def b57_seq_on(p):                        # B57 mirror: GoatBrkSeqOn (b57:8742-8
     return b57_switch(p) and p.i("Engine_Mode") != 1 and p.i("BRK_Mode") != 0
 class B57InitRefused(Exception):
     """The EA's OnInit refuses this SET (INIT_PARAMETERS_INCORRECT): it never runs, so it has no row."""
+class ZeroAtrStartRefused(Exception):
+    """A B57-path grid start read a valid zero ATR: GetSize's ATR_Buf[0] filled with 0 (b57:10678-10680), not an empty buffer
+    (GOAT_ATR_UNAVAILABLE, b57:10684). The EA does not refuse it: SizesUnavailable refuses EMPTY_VALUE only (b57:1667-1675), so
+    the start goes ahead with every ATR-sized size at zero, and with Mode_Lots=2 SolveStartLotsByRisk (b57:1285-1331) keeps the
+    first lot it tries, FindCumLoss (b57:2551-2568) being 0 at every lot. The mirror does not model that start, so the run is
+    refused with the start named (GOAT-EA#379 Codex P2 4782684074; Claude-Mac goatai#2943 7377833207). It needs ATR_Period=1
+    (or flat bars over a whole period); every B57 row SET has ATR_Period=600."""
+def zero_atr_reason(t, side, tick):
+    return ("a grid start at %s (%s, tick %d) read a valid zero ATR (GetSize's ATR_Buf[0] = 0, not EMPTY_VALUE): the EA starts "
+            "there with every ATR-sized size at zero, which the mirror has not modelled" % (b57_ea_time(t), "BUY" if side == BUY else "SELL", tick))
 def b57_init_refusal(p):
     """B57 mirror: OnInit's input-only refusals that a SET with the switch on can meet, in the EA's order; None = accepted.
     The grid's general rules (b57:4990, 4995) and the chart-period rules (5134, 5135: the chart is M1, so no BRK_TF_ is
@@ -1022,7 +1032,10 @@ def run_engine(C, p, comb_buy, comb_sell, cv=None, vstep=0.01, vmin=0.01, swap=N
         s.active = False; exits.append((t, s.side, why, s.start_t, s.legs))
     def start(s, i, t, level, a):
         nonlocal legs
-        if (not (a == a) or a <= 0) and not b57_pip: return False   # SizesUnavailable (main:2610); B57 mirror: a pip-only start reads no ATR (b57:10631-10642)
+        if not b57_pip and not (a == a): return False          # SizesUnavailable (main:2610, b57:1667-1675): no ATR read yet, a skipped start; B57 mirror: a pip-only start reads no ATR (b57:10631-10642)
+        if not b57_pip and a <= 0:
+            if exact: raise ZeroAtrStartRefused(zero_atr_reason(t, s.side, atr_log[-1][1] if atr_log else 0))   # a valid zero: the EA starts on it, the mirror does not model that
+            return False                                        # e44c2533's statement (a switch-off SET)
         g = size_of(g_v, a, point); gmin = size_of(gmin_v, a, point); gmax = size_of(gmax_v, a, point) if gmax_v != 999999.0 else 9e18
         dist = [0.0] + [grid_valid(p, q, g, gmin, gmax) for q in range(1, N)]   # BuildDistances steps (main:2455-2466)
         def plan_for(l0):
@@ -1557,6 +1570,8 @@ def main():
         print("REFUSED (OnInit): %s" % e); return 2
     except SwapSpecRefused as e:                              # item 1: the conversion symbol has no bar at the window's first check
         print("REFUSED (profit conversion): %s" % e); return 7
+    except ZeroAtrStartRefused as e:                          # a valid zero ATR at a B57 grid start: not modelled, the start named
+        print("REFUSED (zero ATR start): %s" % e); return 8
     if conv_rec is not None and getattr(M, "conv", None) is not None: conv_rec["aligned"] = getattr(M.conv, "bound", None)
     if swap is None: r["swap"] = dict(off=True, why="--no-swap", checked=False)
     if com is not None: r["commission"] = dict(per_lot_per_side=com, source="--commission-per-lot")

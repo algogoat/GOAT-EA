@@ -96,7 +96,8 @@ MUTATIONS = [
     ('deal rows without sequence ids accepted', HOLDUP,
      "            if missing:\n                raise ValueError(CAPTURE_CODE + ': the capture deals.csv has no '",
      "            if False:\n                raise ValueError(CAPTURE_CODE + ': the capture deals.csv has no '"),
-    ('a retained capture not verified on read', HOLDUP, "                if captured:   # GOAT-EA#340", "                if False:"),
+    ('a retained capture not verified on read', HOLDUP, "                if captured:   # GOAT-EA#340: the moved unit",
+     "                if False:   # GOAT-EA#340: the moved unit"),
 ]
 
 

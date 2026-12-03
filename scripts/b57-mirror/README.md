@@ -17,6 +17,12 @@ built and tested on synthetic journals. By O14 the rows wait on all three: **no 
 Later on 12-02: on a CumPartial SET (every hawk-base SET) a close before the sequence ends now books the tester's money into the
 realized P/L (section **Closes before a sequence ends**), checked on T3's four CumPartial passes: 68 of 68 cuts.
 
+**Update 2026-12-03 (the mirror fix, item 1).** `--profit-conversion per-time` prices a profit currency other than the account's
+at each moment's conversion quote, as the terminal does (section **A profit currency other than the account's**). Without the
+flag every output is byte-identical to the file before it. **The mirror still selects nothing:** a path is used for selection
+only after it has passed the tester at tolerance 0 on a SET that exercises it (Claude-Mac goatai#2943 7365102523 item 4), and
+items 2-5 of the fix are open.
+
 ## What the mirror copies
 
 EA source: GOAT-EA `claude-pc/b57-line` at `2c47895d7`. That commit is not in the local clone; it was read through the GitHub
@@ -170,7 +176,8 @@ such a symbol is taken from the spec and has not been seen in a pass.
 live spec when the passes ran. They are read into a receipt (Ops PC `research\swap-spec-reads\read_symbol_swap_receipt.py`: SDK
 read-only, demo account, refuses another terminal; spec sha256 over the canonical JSON). `--swap-receipt` names the receipt. It
 is refused if its recorded spec sha is not its spec's own, if a field is missing, if the mode is not points (1), or if the profit
-currency is not the account currency. Broker swap drifts, so a later run also passes `--swap-check <a fresh read>`. Any
+currency is not the account currency (unless `--profit-conversion per-time` is given; section **A profit currency other than the
+account's**). Broker swap drifts, so a later run also passes `--swap-check <a fresh read>`. Any
 difference in any spec field refuses the run (exit 4, the fields named); it never runs on new values silently. The result and the
 `--b57-starts-out` file carry the receipt's file sha, the spec sha and the check result. The 12-02 receipt: T3, WS30, read
 18:21Z; swap_mode 1, long -7.88, short 3.6, triple day 5 (Friday); spec sha `dcc644fd`, file sha `3019b107`.
@@ -271,6 +278,90 @@ all killed:
 - the level keeping the unrounded pro-rata;
 - the command line not requiring the commission;
 - `--no-swap` accepting it.
+
+## A profit currency other than the account's (`--profit-conversion per-time`; 2026-12-03, the mirror fix, item 1)
+
+**Why.** The (b) check (Claude-Mac goatai#2943 7363668676 item 7; plan 7364597399, result 7365077993) ran nbar-m15 on GBPJPY and
+USDCAD on T3, [2026-10-12, 2026-11-14), B57 `65f12529`, and failed on both. GOAT-EA#378's snapshot mode priced every deal, open
+level and swap charge at the receipt's tick value. The tester converts each at its own moment's rate, and the EA sizes each
+start at the tick value of the start tick, so the snapshot's GBPJPY start lot of 10-27 was not the tester's. Claude-Mac
+7365102523 item 4 and 7365561752 item 2: convert per time; #378's snapshot is reworked here and never merged.
+
+**The terminal's rule**, read live on T3 on 12-03 (Ops PC `research\b57-conv-check\rate-rule-1203`: USDCAD, USDJPY, GBPJPY, EURCHF,
+USDCHF, EURGBP, EURAUD, 4 rounds each, every tick value equal to the quote below). A profitable amount is priced at the quote
+that gives the smaller account amount, a losing amount at the other:
+- through USDxxx (the account currency first; the symbol's own quote when it is the traded symbol, as USDCAD): profit at 1/ask,
+  loss at 1/bid;
+- through xxxUSD (the account currency second): profit at the bid, loss at the ask.
+
+**What the mirror converts, and when.**
+- The start lot: at the profit value of the start tick. The EA reads `SYMBOL_TRADE_TICK_VALUE` (b57:1034-1046) in the risk solver
+  and in FindCumLoss (b57:1131, 2555).
+- Each open level's POSITION_PROFIT in the MLPS P/L (b57:1952), each closing deal's DEAL_PROFIT (b57:1591) and each swap charge:
+  by its own sign, at its own moment (`conv_money`). A swap charge is converted at the first check after the server midnight,
+  where the mirror charges it.
+- The conversion symbol's quote at a check: its bar with the same open time, at the same tick of its own 4-tick path. A minute
+  without its own bar keeps its last close. It reads M1 when the run is on M1, else M5.
+
+**Command line.** `--profit-conversion per-time` needs `--swap-receipt`, which supplies the currencies, the contract and the swap
+points.
+- **Conversion symbol.** A symbol whose base is not the account currency also needs `--conversion-symbol` (USDJPY for GBPJPY,
+  GBPUSD for EURGBP). Its bars go in the same `--bars` and `--m1` folders.
+- **Swap check.** With `--swap-check`, the tick value may differ between the two reads, because it moves with the rate; the
+  difference is recorded. Every other field must still be equal.
+- **Refusals (exit 7).** A conversion that cannot be set up is refused: a symbol that does not quote the two currencies, no
+  bars, no M1 bars on an M1 run, or no bar at the first check.
+- **Record.** The result and the `--b57-starts-out` file record the conversion (`profit_conversion`).
+- **Without the flag**, a foreign profit currency is refused as before (exit 4).
+
+**Without the flag nothing changes.** On 10 real cells, the file before item 1 (`f694d963`) and this one give byte-identical
+stdout, exit code and `--b57-starts-out` file:
+- EURUSD on two brkseq SETs, XAUUSD and NDX, with receipt, check and commission;
+- GBPCAD refused by the check (exit 4), refused by the model (exit 4), and with `--no-swap`;
+- USDJPY with `--no-swap`;
+- hawk base `db36010a` on EURUSD with its one-term-off variants;
+- USDCAD refused (exit 4).
+
+**On the (b) cells.** The same bars, SET, receipt, check and commission as the frozen predictions, compared with the same tester
+passes by `compare_convcheck.py` (`884f033e`). Item 1 alone does not make (b) pass; items 2-5 are open.
+
+| | snapshot (frozen) | per-time |
+|---|---|---|
+| USDCAD starts: mirror / EA / matched | 46 / 45 / 37 | 47 / 45 / 37 |
+| USDCAD cuts | 13 of 17 placed; worst money gap 0.022% of Risk | 13 of 17 placed; every one equal to the cent |
+| GBPJPY starts: mirror / EA / matched | 42 / 42 / 39 | 42 / 42 / 41 |
+| GBPJPY cuts | mirror 19, tester 16, 15 placed; worst 0.058% of Risk | 16 and 16, all placed; 15 equal to the cent |
+
+- **USDCAD's one new mirror-only start (10-16 17:33 SELL)** follows the BUY sequence's MLPS exit, which the tester logs at
+  17:01:40 (P/L -504.54 against -500.00). That sequence holds item 4's add (tester 10-15 02:44, mirror 02:45), so its ladder
+  differs from the tester's before the breach.
+- **GBPJPY's one cut off by 0.10** (11-12 17:19, SELL level 1, 0.01 lot). The tester's 1.73 is 277 JPY (211.899 to 211.622) at
+  USDJPY 159.95, the 17:19 quote. The snapshot gave 1.62 on the same cut and per-time gives 1.63. Both put the level's opening
+  about 1.6 pips under the tester's 211.899 fill at 16:00:00. So the gap is the add's fill, not the conversion; it is traced
+  with items 4-5.
+
+**Test.** `test_profit_conversion.py` (25 tests):
+- the refusal without the flag;
+- the three quote cases (own, through USDxxx, through xxxUSD) and the 12-03 read;
+- the sign split on open levels, closing deals and swap charges;
+- the start lot at the start tick's profit value;
+- the flag on a symbol whose profit currency is the account currency: only the record changes;
+- the refusals (a cross without `--conversion-symbol`, wrong currencies, missing bars: exit 7);
+- `swap_check`'s one moving field;
+- the wiring, on the WS30 fixtures with a stand-in conversion that moves the profit and loss values apart;
+- GBPJPY through USDJPY and USDCAD on its own quotes, on synthetic bars.
+
+The 12-03 read is written into the test as the terminal's doubles (CI cannot read the Ops PC). Every expected value comes from
+that read, from a run without a conversion, or from the bars; none is read off the code under test.
+
+Against `f694d963`, 22 of the 25 fail. A mutation run plants 22 one-rule faults; all 22 are caught. Among them:
+- profit and loss values swapped;
+- each quote case on the wrong side;
+- the swap converted at the wrong tick or always at the loss value;
+- the start lot at the loss value or at the receipt's value;
+- the open levels netted before converting.
+
+All five test files: 87 tests pass.
 
 ## Unit tests and mutation check
 

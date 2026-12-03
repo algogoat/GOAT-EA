@@ -11,6 +11,10 @@
 # 2026-12-02 (Claude-Mac goatai#2943 7354336655): the MLPS P/L counts swap the way the EA does (main:1952), from a receipt of the
 # terminal's live symbol spec; the command line needs --swap-receipt (with --swap-check on a later run) or an explicit --no-swap.
 # With swap off (profile(..., swap=None), the default) every statement computes exactly what e44c2533 computes.
+# 2026-12-03 (Claude-Mac goatai#2943, the mirror fix, item 1; GOAT-EA#378's snapshot mode reworked, never merged):
+# --profit-conversion per-time prices a profit currency other than the account's at the conversion symbol's quote of each
+# moment, as the terminal does (ProfitConversion below). Without the flag such a symbol is refused as before, and every output
+# of a run without it is byte-identical to the file before this change.
 import os, sys, json, math, argparse, collections, hashlib
 from datetime import datetime, timezone
 import numpy as np
@@ -638,21 +642,115 @@ def load_swap_receipt(path, symbol):
     sha = swap_spec_sha(spec)
     if sha != ent.get("spec_sha256"): raise SwapSpecRefused("swap receipt %s: %s's recorded spec_sha256 is not its spec's (%s)" % (path, symbol, sha))
     return spec, sha
-def swap_check(pinned, fresh, symbol):
-    """A fresh read of the live spec must equal the pinned receipt's spec; any difference refuses the run, fields named."""
+def swap_check(pinned, fresh, symbol, moving=()):
+    """A fresh read of the live spec must equal the pinned receipt's spec; any difference refuses the run, fields named.
+    moving: fields allowed to differ, only under --profit-conversion for a foreign profit currency (trade_tick_value: it moves
+    with the conversion rate between two reads, and the run prices each moment at its own quote, not at either read).
+    Returns [(field, pinned value, fresh value)] for the moving fields that differ; every other difference still refuses."""
     (a, sa), (b, sb) = pinned, fresh
-    if sa != sb:
-        diff = ["%s %r -> %r" % (k, a.get(k), b.get(k)) for k in sorted(set(a) | set(b)) if a.get(k) != b.get(k)]
-        raise SwapSpecRefused("the live %s swap spec differs from the pinned receipt: %s" % (symbol, "; ".join(diff)))
-def swap_model(spec):
+    if sa == sb: return []
+    keys = sorted(set(a) | set(b))
+    diff = ["%s %r -> %r" % (k, a.get(k), b.get(k)) for k in keys if a.get(k) != b.get(k) and k not in moving]
+    if diff: raise SwapSpecRefused("the live %s swap spec differs from the pinned receipt: %s" % (symbol, "; ".join(diff)))
+    return [(k, a.get(k), b.get(k)) for k in keys if a.get(k) != b.get(k)]
+def swap_model(spec, conversion=None):
     """Account money per 1.0 lot per night, buy and sell, and the triple day. Only SYMBOL_SWAP_MODE_POINTS (1) is modelled
     (the mode checked against the tester): points x point x tick_value / tick_size per lot, in the profit currency, which
-    must be the account currency (no conversion is modelled)."""
+    must be the account currency, unless conversion is "per-time": then a foreign profit currency is accepted, buy and sell
+    stay the receipt's values for the record, and run_engine charges each night at that night's conversion quote
+    (ProfitConversion). Anything else stays refused."""
     if int(spec["swap_mode"]) != 1: raise SwapSpecRefused("swap_mode %s is not modelled (only 1 = points)" % spec["swap_mode"])
-    if spec["currency_profit"] != spec["account_currency"]:
+    if conversion is not None and conversion not in PROFIT_CONVERSIONS:
+        raise SwapSpecRefused("profit conversion %r is not modelled (only %s)" % (conversion, ", ".join(PROFIT_CONVERSIONS)))
+    foreign = spec["currency_profit"] != spec["account_currency"]
+    if foreign and conversion is None:
         raise SwapSpecRefused("profit currency %s is not the account currency %s: the conversion is not modelled" % (spec["currency_profit"], spec["account_currency"]))
     pv = float(spec["point"]) * float(spec["trade_tick_value"]) / float(spec["trade_tick_size"])
-    return dict(buy=float(spec["swap_long"]) * pv, sell=float(spec["swap_short"]) * pv, r3=int(spec["swap_rollover3days"]))
+    out = dict(buy=float(spec["swap_long"]) * pv, sell=float(spec["swap_short"]) * pv, r3=int(spec["swap_rollover3days"]))
+    if foreign: out["charged"] = "per-time: each night at the conversion quote of the first check after midnight; buy and sell above are at the receipt's tick value"
+    return out
+
+# ---------------- profit conversion (the mirror fix, item 1: Claude-Mac goatai#2943; GOAT-EA#378 reworked) ---------------
+# The terminal prices a foreign profit currency at the conversion symbol's quote of the moment: a profitable amount at the
+# quote that gives the smaller account amount, a losing amount at the other. trade_tick_value equals trade_tick_value_profit;
+# through USDxxx (the account currency first) the profit tick is 1/ask and the loss tick 1/bid; through xxxUSD the profit
+# tick is the bid and the loss tick the ask. Read live on T3, 2026-12-03 (Ops research\b57-conv-check\rate-rule-1203: USDCAD,
+# USDJPY, GBPJPY, EURCHF, USDCHF, EURGBP, EURAUD, 4 rounds each, every value equal to that quote).
+# The EA sizes a start from SYMBOL_TRADE_TICK_VALUE (PriceValuePerPointPerLot, b57:1034-1046, read by the risk solver and
+# FindCumLoss, b57:1131, 2555): the profit value at the start tick. Its MLPS P/L reads each open level's POSITION_PROFIT
+# (b57:1952) and a closing deal's DEAL_PROFIT (b57:1591): the tester converts each by its own sign at that moment. A swap
+# charge is converted by its sign at the first check after the server midnight, where the mirror charges it.
+PROFIT_CONVERSIONS = ("per-time",)
+def conv_money(u, cvp, cvl):
+    """An amount u in price x lots, in account money by its sign: a profit (u >= 0) at the profit value cvp, a loss at the
+    loss value cvl. The one rule for each open level's POSITION_PROFIT, each closing deal's DEAL_PROFIT and each swap charge
+    under --profit-conversion per-time. With cvp == cvl == cv it is u * cv, the arithmetic of the file before item 1."""
+    return u * (cvp if u >= 0 else cvl)
+def load_m1_named(path, symbol):
+    """M1 bars of `symbol` only (the conversion symbol): from an .npz only under the key <SYM>_m1 (load_m1 would hand back the
+    traded symbol's own 'm1' / 'B_m1' bars under any name); from a folder <SYM>_M1.npy or <SYM>.npy. None when absent."""
+    if not path: return None
+    if path.lower().endswith(".npz"):
+        with np.load(path) as z:
+            k = symbol + "_m1"
+            if k not in z.files or not len(z[k]): return None
+            r = z[k]; return _struct(r["time"], r["open"], r["high"], r["low"], r["close"], r["spread"])
+    return load_m1(path, symbol)
+CONVERSION_RULE = ("per-time: a profitable amount at the conversion quote giving the smaller account amount (USDxxx: 1/ask, "
+                   "xxxUSD: bid), a losing amount at the other (USDxxx: 1/bid, xxxUSD: ask); the start lot at the profit value of "
+                   "the start tick (SYMBOL_TRADE_TICK_VALUE, b57:1034-1046); open levels, closing deals and swap charges by their "
+                   "own sign at their own moment (b57:1952, 1591). Rule read live on T3 2026-12-03 (rate-rule-1203)")
+class ProfitConversion:
+    """Account money per 1.0 of price per 1.0 lot for a symbol whose profit currency is not the account currency, at each
+    tick of the run: (profit, loss) = contract x the two conversion rates of that moment.
+    - Its own quotes when the account currency is its base (USDCAD, USDJPY, USDCHF): profit 1/ask, loss 1/bid.
+    - Otherwise the named conversion symbol's (USDJPY for GBPJPY, GBPUSD for EURGBP), at the bar of the same open time and the
+      same tick of the 4-tick path, its own (o, l, h, c) or (o, h, l, c); a minute it has no bar keeps its last close."""
+    def __init__(self, spec, symbol, conv_symbol=None, conv_bars=None, conv_point=None):
+        acc, prof, base = spec["account_currency"], spec["currency_profit"], spec["currency_base"]
+        if prof == acc: raise SwapSpecRefused("%s's profit currency is the account currency %s: nothing to convert" % (symbol, acc))
+        self.contract = float(spec["trade_contract_size"]); self.point = float(spec["point"])
+        self.swap_pts = {BUY: float(spec["swap_long"]), SELL: float(spec["swap_short"])}
+        self.bid = self.ask = None
+        if conv_symbol in (None, symbol):
+            if base != acc:
+                raise SwapSpecRefused("profit currency %s: name the conversion symbol (--conversion-symbol %s%s or %s%s) and give its bars"
+                                      % (prof, acc, prof, prof, acc))
+            self.own, self.inverse, self.conv_symbol = True, True, symbol
+            return
+        if conv_symbol.upper() == acc + prof: self.inverse = True
+        elif conv_symbol.upper() == prof + acc: self.inverse = False
+        else: raise SwapSpecRefused("conversion symbol %s does not quote %s against %s (want %s%s or %s%s)" % (conv_symbol, prof, acc, acc, prof, prof, acc))
+        self.own, self.conv_symbol, self.bars, self.m1, self.cpoint = False, conv_symbol, None, None, None
+        if conv_bars is not None or conv_point is not None: self.attach(conv_bars, conv_point)
+    def attach(self, conv_bars, conv_point, m1=None):
+        """The conversion symbol's M5 bars and point, and its M1 bars for a run on M1 (main reads them only after the currencies
+        above passed)."""
+        if conv_bars is None or not len(conv_bars) or not (conv_point and conv_point > 0):
+            raise SwapSpecRefused("conversion symbol %s: no bars" % self.conv_symbol)
+        if m1 is not None and not len(m1): raise SwapSpecRefused("conversion symbol %s: no M1 bars" % self.conv_symbol)
+        self.bars, self.cpoint, self.m1 = conv_bars, float(conv_point), m1
+    def bind(self, T, base_min=5):
+        """Aligns the conversion symbol's quotes to the run's check times T on the run's own base: its M1 bars when the run is on
+        M1 (base_min 1), else its M5 bars (a run whose M1 export does not cover the window falls back to M5, and so does this).
+        Refused when that base has no bar at or before the first check."""
+        if self.own: return
+        b = self.m1 if base_min == 1 else self.bars
+        if b is None: raise SwapSpecRefused("conversion symbol %s: no %s bars" % (self.conv_symbol, "M1" if base_min == 1 else "M5"))
+        bt = b["time"].astype(np.int64); T = np.asarray(T, dtype=np.int64)
+        j = np.searchsorted(bt, T, "right") - 1
+        if len(T) and int(j.min()) < 0: raise SwapSpecRefused("conversion symbol %s: no bar at or before %s" % (self.conv_symbol, ts(int(T[0]))))
+        j = np.maximum(j, 0); same = bt[j] == T
+        o, h, l, c = b["open"][j], b["high"][j], b["low"][j], b["close"][j]; up = c >= o
+        path = np.stack([o, np.where(up, l, h), np.where(up, h, l), c], axis=1)
+        path[~same] = c[~same][:, None]
+        self.bid = path.tolist(); self.ask = (path + (b["spread"][j] * self.cpoint)[:, None]).tolist()
+        self.bound = dict(base="M%d" % base_min, checks=int(len(T)), without_own_bar=int((~same).sum()))
+    def at(self, i, k, bid, ask):
+        """(profit, loss): account money per 1.0 of price per 1.0 lot at tick k of check i (bid, ask: the symbol's own quote)."""
+        if self.own: return self.contract / ask, self.contract / bid
+        if self.inverse: return self.contract / self.ask[i][k], self.contract / self.bid[i][k]
+        return self.contract * self.bid[i][k], self.contract * self.ask[i][k]
 def spec_contract_value(spec):
     """Account money per 1.0 of price per 1.0 lot from a receipt's spec: SYMBOL_TRADE_TICK_VALUE / SYMBOL_TRADE_TICK_SIZE as
     the terminal reported them at the read (the tick value is in the deposit currency). Replaces contract_value()'s by-symbol
@@ -685,6 +783,12 @@ def run_engine(C, p, comb_buy, comb_sell, cv=None, vstep=0.01, vmin=0.01, swap=N
     M = C.M; point = M.point; n = C.n
     cv_sym = contract_value(M.symbol, float(C.c[-1]) if n else 1.0)   # the by-symbol assumption, reported beside the value used
     if cv is None: cv = getattr(M, "cv", None) or cv_sym
+    # Item 1 (ProfitConversion): with a foreign profit currency under --profit-conversion per-time, the profit and loss values
+    # move with each tick's conversion quote (cvp, cvl). Without it both stay cv, so every product below is e44c2533's / #374's.
+    conv = getattr(M, "conv", None); cvp = cvl = cv
+    if conv is not None:
+        if swap is None: raise ValueError("--profit-conversion needs the swap receipt (money is booked, not price moves)")
+        conv.bind(C.T, C.base_min)
     T = C.T.tolist(); O = C.o.tolist(); Hh = C.h.tolist(); L = C.l.tolist(); Cc = C.c.tolist(); SP = C.spr.tolist()
     act = C.act.tolist(); friok = C.fri_ok.tolist(); decok = C.dec_ok.tolist(); atr = C.atr.tolist(); dow = C.dow.tolist(); mod = C.mod.tolist()
     endm = C.end_min.tolist(); cb = comb_buy.tolist(); cs = comb_sell.tolist()
@@ -776,7 +880,7 @@ def run_engine(C, p, comb_buy, comb_sell, cv=None, vstep=0.01, vmin=0.01, swap=N
                 # keeps it that way (Claude-Mac, GOAT-EA#374 review 1/4).
                 carried = s.lv_s[pick]
                 share = money_round(carried) if full else money_round(carried * cut / pv)
-                prof = money_round(cut * dpx * cv); com = money_round(-commission * cut)
+                prof = money_round(conv_money(cut * dpx, cvp, cvl)); com = money_round(-commission * cut)   # DEAL_PROFIT, converted by its sign (item 1)
                 s.realized_m = money_round(s.realized_m + prof + com + share)
                 s.lv_s[pick] = 0.0 if full else money_round(carried - share)
             s.lv_l[pick] = 0.0 if full else pv - cut; req -= cut
@@ -793,7 +897,7 @@ def run_engine(C, p, comb_buy, comb_sell, cv=None, vstep=0.01, vmin=0.01, swap=N
             ln = [norm(l0 * x) for x in raw]; cu = []; c_ = 0.0
             for x in ln: c_ = max(c_ + x, 0.0); cu.append(c_)
             loss = 0.0; mx = 0.0
-            for q in range(1, N): loss += dist[q] * cv * cu[q - 1]; mx = max(mx, loss)   # FindCumLoss (main:2551-2568)
+            for q in range(1, N): loss += dist[q] * cvp * cu[q - 1]; mx = max(mx, loss)   # FindCumLoss (main:2551-2568); cvp: the start tick's SYMBOL_TRADE_TICK_VALUE (item 1)
             return ln, mx
         if mode_lots == 2:                                      # SolveStartLotsByRisk (main:1285-1331): the step-grid lot nearest the risk
             lnu, mxu = plan_for(1.0); est = risk / mxu if mxu > 0 else vmin
@@ -859,6 +963,12 @@ def run_engine(C, p, comb_buy, comb_sell, cv=None, vstep=0.01, vmin=0.01, swap=N
     def pl_units(s, bid, ask):                                  # the sequence's money P/L: realized + open (main:1941-1955)
         px = bid if s.side == BUY else ask; sg = 1 if s.side == BUY else -1; sw = 0.0
         v = s.realized if swap is None else 0.0                 # with swap on, realized is the closing deals' money (realized_m)
+        if conv is not None:                                    # item 1: each level's POSITION_PROFIT converted by its own sign
+            m_ = 0.0
+            for q in range(len(s.lv_l)):
+                if s.lv_l[q] > 0:
+                    m_ += conv_money(s.lv_l[q] * sg * (px - s.lv_e[q]), cvp, cvl); sw += s.lv_s[q]
+            return m_ + sw + s.realized_m
         for q in range(len(s.lv_l)):
             if s.lv_l[q] > 0: v += s.lv_l[q] * sg * (px - s.lv_e[q]); sw += s.lv_s[q]   # POSITION_PROFIT + POSITION_SWAP (main:1952)
         return v * cv + sw if swap is None else v * cv + sw + s.realized_m
@@ -868,11 +978,14 @@ def run_engine(C, p, comb_buy, comb_sell, cv=None, vstep=0.01, vmin=0.01, swap=N
         d = t // D
         if d != cur_day:                                           # IsNewDay (main:7563-7569)
             if swap is not None and cur_day >= 0:                  # the server midnights since the last bar: charge every open level
+                if conv is not None: cp0, cl0 = conv.at(i, 0, o, o + spr)   # item 1: this check's first quote converts the charge, by its sign
                 for k_, mult in enumerate(swap_mults(cur_day, d, swap["r3"])):
                     if mult == 0: continue
                     for s in sq:
                         if not s.active: continue
                         rate = swap["buy"] if s.side == BUY else swap["sell"]; n_ = 0; tot = 0.0
+                        if conv is not None:
+                            rate = conv_money(conv.swap_pts[s.side] * conv.point, cp0, cl0)
                         for q in range(len(s.lv_l)):
                             if s.lv_l[q] > 0:
                                 amt = money_round(s.lv_l[q] * rate * mult); s.lv_s[q] += amt; tot += amt; n_ += 1
@@ -887,6 +1000,7 @@ def run_engine(C, p, comb_buy, comb_sell, cv=None, vstep=0.01, vmin=0.01, swap=N
         ticks = (o, L[i], Hh[i], c) if c >= o else (o, Hh[i], L[i], c)
         for k in range(4):
             bid = ticks[k]; ask = bid + spr
+            if conv is not None: cvp, cvl = conv.at(i, k, bid, ask)   # item 1: this tick's conversion quotes
             # 1. broker stops and targets
             for s in sq:
                 if not s.active: continue
@@ -1194,6 +1308,16 @@ def main():
     sw.add_argument("--swap-receipt", default=None, help="receipt of the symbol's live swap spec on the terminal that ran the passes (read_symbol_swap_receipt.py); the MLPS P/L counts swap from it")
     sw.add_argument("--no-swap", action="store_true", help="no swap in the MLPS P/L (the mirror before 12-02); recorded in the output")
     ap.add_argument("--swap-check", default=None, help="a fresh receipt of the live spec: the run is refused unless its spec equals --swap-receipt's (broker swap drifts)")
+    ap.add_argument("--profit-conversion", choices=PROFIT_CONVERSIONS, default=None,
+                    help="the mirror fix, item 1 (Claude-Mac goatai#2943; GOAT-EA#378 reworked): price a profit currency other than the "
+                         "account's at each moment's conversion quote, as the terminal does (" + CONVERSION_RULE + "). Needs "
+                         "--swap-receipt; a symbol whose base is not the account currency also needs --conversion-symbol with its bars "
+                         "in the same --bars / --m1 folders. With --swap-check the tick value may differ (recorded); every other "
+                         "field must still equal. Recorded in the output; without it a foreign profit currency is refused (exit 4). "
+                         "A conversion that cannot be set up is refused (exit 7)")
+    ap.add_argument("--conversion-symbol", default=None,
+                    help="with --profit-conversion: the symbol that quotes the profit currency against the account currency (USDJPY "
+                         "for GBPJPY, GBPUSD for EURGBP); not needed when the account currency is the symbol's base (USDCAD)")
     ap.add_argument("--commission-per-lot", type=float, default=None,
                     help="the account's commission in money per lot per side, charged on every deal and rounded to the cent (the "
                          "12-02 T3 passes: WS30 0.35). With --swap-receipt it is required for a SET that closes lots before its "
@@ -1204,14 +1328,29 @@ def main():
         ap.error("--commission-per-lot must be a finite amount >= 0")
     if a.commission_per_lot is not None and a.no_swap:
         ap.error("--commission-per-lot needs --swap-receipt (with --no-swap the mirror is e44c2533's arithmetic: a cut counts its price move only)")
-    swap = None; cv_rec = None
+    if a.profit_conversion and not a.swap_receipt:
+        ap.error("--profit-conversion needs --swap-receipt (the currencies, the contract and the swap points come from it)")
+    if a.conversion_symbol and not a.profit_conversion:
+        ap.error("--conversion-symbol needs --profit-conversion")
+    swap = None; cv_rec = None; conv_rec = None
     if a.swap_receipt:
         try:
             pinned = load_swap_receipt(a.swap_receipt, a.symbol); check = "not checked (no --swap-check)"
+            foreign = pinned[0]["currency_profit"] != pinned[0]["account_currency"]
+            if a.profit_conversion:
+                sp_ = pinned[0]
+                conv_rec = dict(mode=a.profit_conversion, currency_profit=sp_["currency_profit"], account_currency=sp_["account_currency"],
+                                needed=foreign, receipt=os.path.basename(a.swap_receipt), trade_tick_value_at_read=sp_["trade_tick_value"])
             if a.swap_check:
-                swap_check(pinned, load_swap_receipt(a.swap_check, a.symbol), a.symbol)
+                moved = swap_check(pinned, load_swap_receipt(a.swap_check, a.symbol), a.symbol,
+                                   moving=("trade_tick_value",) if (a.profit_conversion and foreign) else ())
                 check = "the live spec in %s (file sha256 %s) equals the receipt's" % (os.path.basename(a.swap_check), hashlib.sha256(open(a.swap_check, "rb").read()).hexdigest())
-            cv_rec = spec_contract_value(pinned[0]); swap = swap_model(pinned[0])   # the value first: swap_model divides by the tick size
+                if moved:
+                    k_, v0, v1 = moved[0]
+                    check += " except %s %r -> %r (%+.4f%%), allowed by --profit-conversion %s (each moment is priced at its own quote)" % (
+                        k_, v0, v1, 100.0 * (float(v1) / float(v0) - 1.0), a.profit_conversion)
+                    conv_rec["trade_tick_value_at_check"] = v1
+            cv_rec = spec_contract_value(pinned[0]); swap = swap_model(pinned[0], conversion=a.profit_conversion)   # the value first: swap_model divides by the tick size
         except SwapSpecRefused as e:
             print("REFUSED (swap spec): %s" % e); return 4
         swap.update(receipt=os.path.basename(a.swap_receipt), receipt_sha256=hashlib.sha256(open(a.swap_receipt, "rb").read()).hexdigest(),
@@ -1231,12 +1370,30 @@ def main():
     M = Market(a.symbol, m5, point, m1)
     if cv_rec is not None: M.cv = cv_rec
     elif a.contract_value: M.cv = a.contract_value
+    if conv_rec is not None and conv_rec["needed"]:            # item 1: the conversion, on the run's own base (M1 when --m1 has the symbol)
+        try:
+            pc = ProfitConversion(pinned[0], a.symbol, a.conversion_symbol); csrc = []   # the currencies first, before any bars are read
+            if not pc.own:
+                cs = pc.conv_symbol; c5, cpt, csrc = load_m5(a.bars, cs); c1 = None
+                if m1 is not None:                             # the run is on M1 when --m1 covers its window: the conversion's M1 too
+                    c1 = load_m1_named(a.m1, cs)
+                    if c1 is None: raise SwapSpecRefused("conversion symbol %s has no M1 bars in %s, which has %s's" % (cs, a.m1, a.symbol))
+                    csrc = csrc + [a.m1]
+                pc.attach(c5, cpt, c1)
+            M.conv = pc
+        except (SwapSpecRefused, FileNotFoundError) as e:
+            print("REFUSED (profit conversion): %s" % e); return 7
+        conv_rec.update(conversion_symbol=M.conv.conv_symbol, own_quotes=M.conv.own, inverse=M.conv.inverse, rule=CONVERSION_RULE,
+                        conversion_bar_sources=csrc)
     com = a.commission_per_lot if swap is not None else None
     try:
         r = profile(M, a.set, parse_date(a.t0), parse_date(a.t1), primary=a.primary, loo=not a.no_variants, keep_entries=bool(a.b57_starts_out), swap=swap,
                     commission=com)
     except B57InitRefused as e:                               # B57 mirror: the EA refuses the SET at OnInit
         print("REFUSED (OnInit): %s" % e); return 2
+    except SwapSpecRefused as e:                              # item 1: the conversion symbol has no bar at the window's first check
+        print("REFUSED (profit conversion): %s" % e); return 7
+    if conv_rec is not None and getattr(M, "conv", None) is not None: conv_rec["aligned"] = getattr(M.conv, "bound", None)
     if swap is None: r["swap"] = dict(off=True, why="--no-swap", checked=False)
     if com is not None: r["commission"] = dict(per_lot_per_side=com, source="--commission-per-lot")
     e_ = r.get("entries") or {}; by_sym = getattr(M, "cv_by_symbol", None)
@@ -1245,19 +1402,26 @@ def main():
                                       else ("--contract-value" if a.contract_value else "by symbol (an assumption: contract_value())"))
     if cv_rec is not None and by_sym is not None and not math.isclose(cv_rec, by_sym, rel_tol=1e-9):
         r.setdefault("notes", []).append("contract value: the receipt's %g replaces the by-symbol assumption %g" % (cv_rec, by_sym))
+    if conv_rec is not None:                                  # only with the flag, so every run without it is byte-identical
+        r["profit_conversion"] = conv_rec
+        r.setdefault("notes", []).append(("profit conversion per-time: %s profit priced at each moment's %s quote (the contract value above is the receipt's, "
+                                          "not used for money)" % (conv_rec["currency_profit"], conv_rec["conversion_symbol"])) if conv_rec["needed"]
+                                         else "profit conversion per-time: not needed, the profit currency is the account currency")
     r.pop("_swap_log", None); cuts = r.pop("_cut_log", None)
     r["bar_sources"] = src; r["not_implemented"] = NOT_IMPLEMENTED
     if "b57_start_path" in r: r["b57_mirror"] = B57_MIRROR
     if a.b57_starts_out:
         recs = r.pop("_b57_starts", None); r.pop("_starts", None); r.pop("_exits", None)
         if recs is None: print("no B57 start path on this SET (BRK_Start_Seq is off)"); return 3
+        out_ = dict(set=r["set"], symbol=r["symbol"], window=r["window"], base=r["base"], ea=B57_EA, swap=r["swap"],
+                    contract_value=r["contract_value"], commission=r.get("commission"), starts=recs,
+                    cuts=[dict(time=ts(c[0]), side=SIDE[c[1]], seq_start=ts(c[2]), level=c[3], lots_before=round(c[4], 2), cut=round(c[5], 2),
+                               whole=bool(c[6]), price=c[7], profit=c[8], commission=c[9], swap=c[10], realized_after=c[11],
+                               pl_after=round(c[12], 2))
+                          for c in (cuts or [])])
+        if conv_rec is not None: out_["profit_conversion"] = conv_rec   # last, and only with the flag (byte-identical otherwise)
         with open(a.b57_starts_out, "xb") as fh:
-            fh.write(json.dumps(dict(set=r["set"], symbol=r["symbol"], window=r["window"], base=r["base"], ea=B57_EA, swap=r["swap"],
-                                     contract_value=r["contract_value"], commission=r.get("commission"), starts=recs,
-                                     cuts=[dict(time=ts(c[0]), side=SIDE[c[1]], seq_start=ts(c[2]), level=c[3], lots_before=round(c[4], 2), cut=round(c[5], 2),
-                                                whole=bool(c[6]), price=c[7], profit=c[8], commission=c[9], swap=c[10], realized_after=c[11],
-                                                pl_after=round(c[12], 2))
-                                           for c in (cuts or [])]), indent=1).encode("utf-8"))
+            fh.write(json.dumps(out_, indent=1).encode("utf-8"))
     print(json.dumps(r, indent=1) if a.json else text_report(r))
     return 0
 

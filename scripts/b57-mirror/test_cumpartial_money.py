@@ -1,10 +1,16 @@
 """Closes before a sequence ends in the mirror's realized P/L (Claude-Mac goatai#2943 7355479285 item 4), built from T3's
 12-02 CumPartial proof pass.
 
-The EA adds every closing deal's profit + commission + swap to its sequence's realized P/L (Ledger_Mode=0, GOAT V1.49.mq5:
-1589-1605), and the MLPS hard close compares realized + open with Risk (main:1941-1955). Before a sequence ends, lots close
-only on a CumPartial (Mode_Lots_Prog=5) retrace partial close or an unwind. The mirror up to 2477d7d9 (#371) and 5c9fdaa3
-(#373) counted such a cut's price move only: no commission, and the swap the cut level carried was dropped.
+The tester books every closing deal's profit + commission + swap. Before a sequence ends, lots close only on a CumPartial
+(Mode_Lots_Prog=5) retrace partial close or an unwind. The mirror up to 2477d7d9 (#371) and 5c9fdaa3 (#373) counted such a
+cut's price move only: no commission, and the swap the cut level carried was dropped. Each cut's money and the sequence's P/L
+just after it are tested here as the tester books them (the cut log).
+
+What the EA's MLPS hard close compares with Risk (main:1941-1955) depends on the ledger (fix item 5, 12-03;
+profiler_b57.mlps_counts_closes, tested in test_tester_exact.py). Under Ledger_PositionJoin (Ledger_Mode=1) it is realized +
+open, the cut log's P/L after. Under Ledger_Legacy, the default and this SET's, closeLots sends its closes from a fresh CTrade
+with magic 0 (main:3012-3013, 3059) and AccumulateSequenceDealPL books MAGIC1's deals only (main:1599), so the MLPS reads the
+open positions' profit + swap alone. This sequence ended on its stop at 10-28 23:01, in the tester and in the mirror.
 
 The case: T3's CumPartial proof pass of 12-02 (check 3's NBar-as-built SET with hawk base db36010a's CumPartial ladder;
 B57 65f12529; hold-up fex5-b57-t3-cp-1202, member H36620f8dd350463c_00001). The BUY sequence started Friday 2026.10.23 02:36
@@ -64,9 +70,10 @@ def night_mult(midnight):
 def midnights(t0, t1): return range((t0 // 86400 + 1) * 86400, t1 + 1, 86400)
 
 def tester_pl_after(cut_minute):
-    """The sequence's P/L as the EA's MLPS reads it just after the tester's closing deal in `cut_minute`, from the tester's deals
-    and the receipt only: the closing deals so far (profit + commission + swap), each open level's profit at that deal's price,
-    and the swap each open level carries then (what its later closing deals booked, less the nights charged after the cut)."""
+    """The sequence's P/L just after the tester's closing deal in `cut_minute`, as the tester books it (what the MLPS reads under
+    Ledger_PositionJoin), from the tester's deals and the receipt only: the closing deals so far (profit + commission + swap),
+    each open level's profit at that deal's price, and the swap each open level carries then (what its later closing deals
+    booked, less the nights charged after the cut)."""
     dl = deals()                                         # in the tester's order
     ins = [(i, d) for i, d in enumerate(dl) if d["direction"] == "in"]; outs = [(i, d) for i, d in enumerate(dl) if d["direction"] == "out"]
     cut = [(i, d) for i, d in outs if minute(d) == cut_minute]
@@ -157,8 +164,9 @@ class The1026Case(unittest.TestCase):
         self.assertEqual(len(last), 1)
         self.assertEqual(round(float(last[0]["swap"]) - 2 * cents(0.15 * RATE), 2), round(carried - c["swap"], 2))
 
-    def test_mlps_pl_after_each_cut_is_the_testers(self):
-        # the P/L the MLPS hard close compares with Risk: realized + open profit + open swap, just after each cut at its price
+    def test_pl_after_each_cut_is_the_testers(self):
+        # the cut log's P/L after: realized + open profit + open swap, just after each cut at its price, as the tester books
+        # them (what the MLPS compares with Risk under Ledger_PositionJoin; under Ledger_Legacy it reads the open part alone)
         cuts = case_cuts(run_case())
         self.assertEqual(len(cuts), 2)
         for c in cuts:

@@ -17,6 +17,18 @@ built and tested on synthetic journals. By O14 the rows wait on all three: **no 
 Later on 12-02: on a CumPartial SET (every hawk-base SET) a close before the sequence ends now books the tester's money into the
 realized P/L (section **Closes before a sequence ends**), checked on T3's four CumPartial passes: 68 of 68 cuts.
 
+**Update 2026-12-03 (the mirror fix, item 1).** `--profit-conversion per-time` prices a profit currency other than the account's
+at each moment's conversion quote, as the terminal does (section **A profit currency other than the account's**). Without the
+flag every output is byte-identical to the file before it. **The mirror still selects nothing:** a path is used for selection
+only after it has passed the tester at tolerance 0 on a SET that exercises it (Claude-Mac goatai#2943 7365102523 item 4), and
+items 2-5 of the fix are open.
+
+**Update 2026-12-03 (the mirror fix, items 2-5).** On the B57 path the mirror now quotes, trails, modifies, sizes and reads the
+MLPS as the tester and the EA do (section **The mirror fix, items 2-5**). With them **all 10 tester runs of T3's two 12-03 checks
+match at tolerance 0**: 509 of 509 starts, 147 of 147 cuts at the tester's price. Regression 3 stays 85 of 85 starts, and its
+CumPartial passes 73 of 73 starts and 68 of 68 cuts. A switch-off SET is unchanged. Whether a path now selects is Claude-Mac's
+ruling (7365102523 item 4); the section lists what these runs exercise.
+
 ## What the mirror copies
 
 EA source: GOAT-EA `claude-pc/b57-line` at `2c47895d7`. That commit is not in the local clone; it was read through the GitHub
@@ -67,8 +79,8 @@ from `e44c2533` is 120 added and 6 changed lines, every one marked "B57 mirror".
    rules (5134-5135; the chart is M1) are not repeated, as `e44c2533` checks them for no SET.
 8. **Unchanged from `e44c2533`'s NOT_IMPLEMENTED list** for every SET: news and bias gates (off in the templates), rollover block,
    `Gate_Recheck`, max spread, margin and equity stops, commission, slippage. (Swap was on this list until 12-02; see **Swap**.
-   Commission is counted where the EA's MLPS P/L counts it, on a close before the sequence ends; see **Closes before a sequence
-   ends**.)
+   Commission is booked on a close before the sequence ends, as the tester books it, and counts in the MLPS P/L under
+   Ledger_PositionJoin only; see **Closes before a sequence ends** and item 5 (d).)
 9. **Volume limits.** Lots are normalised as `NormalizedLots` does (main:944-958) and a RiskperSeq start lot is solved as
    `SolveStartLotsByRisk` does (main:1285-1331), on a fixed grid: step 0.01, minimum 0.01, no maximum, for every symbol. The EA
    reads the symbol's `SYMBOL_VOLUME_STEP`, `_MIN` and `_MAX` (main:946-948, 1288-1290). On Darwinex-Demo the volume of every
@@ -76,6 +88,14 @@ from `e44c2533` is 120 added and 6 changed lines, every one marked "B57 mirror".
    step or a higher minimum would get other lots here than in the tester. The `NOT_IMPLEMENTED` entry for lots
    said, until GOAT-EA#374's review, that lots were in units of the start lot with no RiskperSeq solver; the solver was already
    here (`e44c2533`'s note, `profiler.py:40`, is stale the same way and stays as pinned).
+10. **The single engine's trail and partial close** (main:9352-9474, 9482-9734) are not modelled. A single SET that sets
+    `Single_Trail_Start_ATR`, `Single_Trail_ATR` or `Single_Partial_ATR` is flagged (Claude-Mac goatai#2943 7368102794 ruling 2,
+    7374516773): the note "Single trail/partial not modelled: the count is a lower bound", with the inputs it sets, and the row
+    is marked `count_bound: "lower"` (`"neither"` if the MACD term, an upper bound, is on as well; absent on every other SET).
+    In the EA a trail moves the stop only in the trade's favour (main:9359-9361, 9465-9468) and a partial close takes part of
+    the position once (main:9482-9483), so a trade ends no later than here. The rule that goes with it (section 15): a row
+    flagged as a lower bound gets a tester row before it is left out if it is within 20% under the bar (104 to 129); the tester
+    row decides, and the bar stays 130. OnInit refuses the three inputs on the grid (main:5097, 5102), so no grid SET is flagged.
 
 Checked and exact: `Allow_Opposite_Seq` reads `Seq_X.Traded` in the EA and `other.active` here. `Traded` is set and cleared with
 `Active` for a real sequence (b57:916, 2718), and the switch forbids virtual ones, so the two agree.
@@ -170,13 +190,15 @@ such a symbol is taken from the spec and has not been seen in a pass.
 live spec when the passes ran. They are read into a receipt (Ops PC `research\swap-spec-reads\read_symbol_swap_receipt.py`: SDK
 read-only, demo account, refuses another terminal; spec sha256 over the canonical JSON). `--swap-receipt` names the receipt. It
 is refused if its recorded spec sha is not its spec's own, if a field is missing, if the mode is not points (1), or if the profit
-currency is not the account currency. Broker swap drifts, so a later run also passes `--swap-check <a fresh read>`. Any
+currency is not the account currency (unless `--profit-conversion per-time` is given; section **A profit currency other than the
+account's**). Broker swap drifts, so a later run also passes `--swap-check <a fresh read>`. Any
 difference in any spec field refuses the run (exit 4, the fields named); it never runs on new values silently. The result and the
 `--b57-starts-out` file carry the receipt's file sha, the spec sha and the check result. The 12-02 receipt: T3, WS30, read
 18:21Z; swap_mode 1, long -7.88, short 3.6, triple day 5 (Friday); spec sha `dcc644fd`, file sha `3019b107`.
 
-**Not modelled.** Ledger_Mode PositionJoin (opening commission and DEAL_FEE). With Ledger_Mode=0 (every catalog SET) the EA
-counts no commission on open levels. A close before the sequence ends is modelled since 12-02 (next section).
+**Not modelled.** Ledger_Mode PositionJoin's opening commission and DEAL_FEE. With Ledger_Mode=0 (every catalog SET) the EA
+counts no commission on open levels. A close before the sequence ends is booked since 12-02 (next section); which ledger lets
+the MLPS count it is item 5 (d) (12-03).
 
 **Test.** `test_swap_mlps.py` (16 tests) uses the case itself as its fixture (`fixtures/ws30-20261104-swap`). That is a slice of
 T3's WS30 export (M5 10-27..11-04, M1 11-03..11-04), the SET and the receipt, all pinned by sha. On this slice the mirror gives
@@ -196,11 +218,16 @@ swap charged. Against the pre-change profiler (`2477d7d9`), the five contract-va
 
 ## Closes before a sequence ends (CumPartial; 2026-12-02, Claude-Mac goatai#2943 7355479285 item 4)
 
-**Why.** With Ledger_Mode=0 the EA adds every closing deal's profit + commission + swap to its sequence's realized P/L
-(main:1589-1605). The MLPS hard close compares that plus the open levels' profit and swap with Risk (main:1941-1955). Before a
-sequence ends, lots close only on a CumPartial (Mode_Lots_Prog=5) retrace partial close or an unwind (a next lot below zero,
-main:2646-2668, 3004-3079). On such a cut the mirror counted the price move only: it left out the commission, and the cut level's
-swap was dropped. Hawk base `db36010a` is CumPartial (Partial_Profit_Factor 20), and so is every brk-start-seq template built on
+**Why.** The tester books every closing deal's profit + commission + swap. Before a sequence ends, lots close only on a
+CumPartial (Mode_Lots_Prog=5) retrace partial close or an unwind (a next lot below zero, main:2646-2668, 3004-3079). On such a
+cut the mirror counted the price move only: it left out the commission, and the cut level's swap was dropped.
+
+**Corrected 12-03 (item 5 (d)).** Until 12-03 this section said that with Ledger_Mode=0 the EA adds such a deal to the
+sequence's realized P/L (main:1589-1605) and that the MLPS compares that plus the open levels with Risk (main:1941-1955). It
+does not. closeLots sends these closes from a fresh CTrade with magic 0 (main:3012-3013, 3059), and AccumulateSequenceDealPL
+books MAGIC1's deals only (main:1599). So under Ledger_Legacy, the default, the MLPS reads the open levels' profit and swap
+alone; only under Ledger_PositionJoin does it count the cuts. The booking below is unchanged: it is what the tester books, and
+the cut log reports it. Hawk base `db36010a` is CumPartial (Partial_Profit_Factor 20), and so is every brk-start-seq template built on
 it. Until this fix, no such SET could go through regression 3.
 
 **What is counted** (with a swap receipt). Each cut is a closing deal, booked the way the tester books it, to the cent:
@@ -209,15 +236,17 @@ it. Until this fix, no such SET could go through regression 3.
 - swap: everything the level carries if the whole level closes; otherwise the pro-rata share, carried x cut / lots before, with
   the level keeping the rest.
 
-The sum goes into the sequence's realized P/L. The MLPS P/L reads it beside the open levels' profit and swap. With `--no-swap`,
-the mirror keeps `e44c2533`'s arithmetic (the cut's price move only) and takes no commission.
+The sum goes into the sequence's realized money, as the tester books it. On the B57 path the MLPS P/L reads it beside the open
+levels' profit and swap under Ledger_PositionJoin only (item 5 (d)); a switch-off SET keeps `e44c2533`'s reading, which always
+counts it. With `--no-swap`, the mirror keeps `e44c2533`'s arithmetic (the cut's price move only) and takes no commission.
 
 **The commission is never assumed.** With a receipt, a SET that can close lots before its sequence ends (`mid_sequence_closes`:
 Mode_Lots_Prog=5, or a planned ladder level below zero) is refused without `--commission-per-lot` (exit 6, nothing written); it
 is never taken as 0. A negative or non-finite value is an argument error, and so is `--commission-per-lot` with `--no-swap`.
 `profile()` raises the same refusal as a ValueError. The result records the commission and the number of cuts. The
 `--b57-starts-out` file records every cut: time, side, sequence start, level, lots before, cut, whole, price, profit, commission,
-swap, realized after, and the sequence's P/L just after it at its price (what the MLPS reads).
+swap, realized after, and the sequence's P/L just after it at its price, as the tester books it (what the MLPS reads under
+Ledger_PositionJoin).
 
 **Checked against the tester.** T3, 12-02: B57 `65f12529`, terminal64 and metatester64 5.0.0.6230, demo, WS30 2026.10.12-11.14,
 commission 0.35 per lot per side. The four passes are check 3's SETs (NBar and PriorDay, as built and reversed) on hawk base
@@ -272,9 +301,227 @@ all killed:
 - the command line not requiring the commission;
 - `--no-swap` accepting it.
 
+## A profit currency other than the account's (`--profit-conversion per-time`; 2026-12-03, the mirror fix, item 1)
+
+**Why.** The (b) check (Claude-Mac goatai#2943 7363668676 item 7; plan 7364597399, result 7365077993) ran nbar-m15 on GBPJPY and
+USDCAD on T3, [2026-10-12, 2026-11-14), B57 `65f12529`, and failed on both. GOAT-EA#378's snapshot mode priced every deal, open
+level and swap charge at the receipt's tick value. The tester converts each at its own moment's rate, and the EA sizes each
+start at the tick value of the start tick, so the snapshot's GBPJPY start lot of 10-27 was not the tester's. Claude-Mac
+7365102523 item 4 and 7365561752 item 2: convert per time; #378's snapshot is reworked here and never merged.
+
+**The terminal's rule**, read live on T3 on 12-03 (Ops PC `research\b57-conv-check\rate-rule-1203`: USDCAD, USDJPY, GBPJPY, EURCHF,
+USDCHF, EURGBP, EURAUD, 4 rounds each, every tick value equal to the quote below). A profitable amount is priced at the quote
+that gives the smaller account amount, a losing amount at the other:
+- through USDxxx (the account currency first; the symbol's own quote when it is the traded symbol, as USDCAD): profit at 1/ask,
+  loss at 1/bid;
+- through xxxUSD (the account currency second): profit at the bid, loss at the ask.
+
+**What the mirror converts, and when.**
+- The start lot: at the profit value of the start tick. The EA reads `SYMBOL_TRADE_TICK_VALUE` (b57:1034-1046) in the risk solver
+  and in FindCumLoss (b57:1131, 2555).
+- Each open level's POSITION_PROFIT in the MLPS P/L (b57:1952), each closing deal's DEAL_PROFIT (b57:1591) and each swap charge:
+  by its own sign, at its own moment (`conv_money`). A swap charge is converted at the first check after the server midnight,
+  where the mirror charges it.
+- The conversion symbol's quote at a check: its bar with the same open time, at the same tick of its own 4-tick path. A minute
+  without its own bar keeps its last close. It reads M1 when the run is on M1, else M5.
+
+**Command line.** `--profit-conversion per-time` needs `--swap-receipt`, which supplies the currencies, the contract and the swap
+points.
+- **Conversion symbol.** A symbol whose base is not the account currency also needs `--conversion-symbol` (USDJPY for GBPJPY,
+  GBPUSD for EURGBP). Its bars go in the same `--bars` and `--m1` folders.
+- **Swap check.** With `--swap-check`, the tick value may differ between the two reads, because it moves with the rate; the
+  difference is recorded. Every other field must still be equal.
+- **Refusals (exit 7).** A conversion that cannot be set up is refused: a symbol that does not quote the two currencies, no
+  bars, no M1 bars on an M1 run, or no bar at the first check.
+- **Record.** The result and the `--b57-starts-out` file record the conversion (`profit_conversion`).
+- **Without the flag**, a foreign profit currency is refused as before (exit 4).
+
+**Without the flag nothing changes.** On 10 real cells, the file before item 1 (`f694d963`) and this one give byte-identical
+stdout, exit code and `--b57-starts-out` file:
+- EURUSD on two brkseq SETs, XAUUSD and NDX, with receipt, check and commission;
+- GBPCAD refused by the check (exit 4), refused by the model (exit 4), and with `--no-swap`;
+- USDJPY with `--no-swap`;
+- hawk base `db36010a` on EURUSD with its one-term-off variants;
+- USDCAD refused (exit 4).
+
+**On the (b) cells.** The same bars, SET, receipt, check and commission as the frozen predictions, compared with the same tester
+passes by `compare_convcheck.py` (`884f033e`). Item 1 alone does not make (b) pass. With items 2-5 (next section) both cells
+match at tolerance 0.
+
+| | snapshot (frozen) | per-time |
+|---|---|---|
+| USDCAD starts: mirror / EA / matched | 46 / 45 / 37 | 47 / 45 / 37 |
+| USDCAD cuts | 13 of 17 placed; worst money gap 0.022% of Risk | 13 of 17 placed; every one equal to the cent |
+| GBPJPY starts: mirror / EA / matched | 42 / 42 / 39 | 42 / 42 / 41 |
+| GBPJPY cuts | mirror 19, tester 16, 15 placed; worst 0.058% of Risk | 16 and 16, all placed; 15 equal to the cent |
+
+- **USDCAD's one new mirror-only start (10-16 17:33 SELL)** follows the BUY sequence's MLPS exit, which the tester logs at
+  17:01:40 (P/L -504.54 against -500.00). That sequence holds item 4's add (tester 10-15 02:44, mirror 02:45), so its ladder
+  differs from the tester's before the breach.
+- **GBPJPY's one cut off by 0.10** (11-12 17:19, SELL level 1, 0.01 lot). The tester's 1.73 is 277 JPY (211.899 to 211.622) at
+  USDJPY 159.95, the 17:19 quote. The snapshot gave 1.62 on the same cut and per-time gives 1.63. Both put the level's opening
+  about 1.6 pips under the tester's 211.899 fill at 16:00:00. So the gap is the add's fill, not the conversion; it is traced
+  with items 4-5.
+
+**Test.** `test_profit_conversion.py` (25 tests with item 1; 26 with item 5's conversion quotes, next section):
+- the refusal without the flag;
+- the three quote cases (own, through USDxxx, through xxxUSD) and the 12-03 read;
+- the sign split on open levels, closing deals and swap charges;
+- the start lot at the start tick's profit value;
+- the flag on a symbol whose profit currency is the account currency: only the record changes;
+- the refusals (a cross without `--conversion-symbol`, wrong currencies, missing bars: exit 7);
+- `swap_check`'s one moving field;
+- the wiring, on the WS30 fixtures with a stand-in conversion that moves the profit and loss values apart;
+- GBPJPY through USDJPY and USDCAD on its own quotes, on synthetic bars.
+
+The 12-03 read is written into the test as the terminal's doubles (CI cannot read the Ops PC). Every expected value comes from
+that read, from a run without a conversion, or from the bars; none is read off the code under test.
+
+Against `f694d963`, 22 of the 25 fail. A mutation run plants 22 one-rule faults; all 22 are caught. Among them:
+- profit and loss values swapped;
+- each quote case on the wrong side;
+- the swap converted at the wrong tick or always at the loss value;
+- the start lot at the loss value or at the receipt's value;
+- the open levels netted before converting.
+
+With item 1, the five test files ran 87 tests, all passing; the count with items 2-5 is in the next section.
+
+## The mirror fix, items 2-5 (2026-12-03): the tester's quotes, trails, modifies, start ATR and MLPS ledger
+
+**Why.** Claude-Mac goatai#2943 7365561752 item 1 (the fix order: "All 10 tester runs must match at tolerance 0 before (b)
+runs again") and 7370692163 item 3. The 10 runs are T3's two 12-03 checks of nbar-m15 (`fb4727f0`; [2026-10-12, 2026-11-14);
+B57 `65f12529`; terminal64 and metatester64 5.0.0.6230):
+- the ATR check: EURUSD, AUDUSD, GBPUSD, NZDUSD, XAUUSD, XAGUSD, NDX, SP500 (hold-up `H8d2a2e2843014cac`);
+- the (b) check: GBPJPY and USDCAD (`H15014186935a48b9`).
+
+Item 1 left both checks short of tolerance 0. Each remaining difference was traced, in the tester's journal and deals, to one of
+the rules below.
+
+**The rules.** Each is a function in `profiler_b57.py`, so its test reads the rule itself.
+- **Item 2, the trail (`trail_stop`).** A trailing step sends NormalizeDouble(bid - Size_TSL, _Digits), clamped to
+  NormalizeDouble(bid - MIN_SPLVL x _Point, _Digits) (main:2940/2948; a sell's from the ask, main:2970/2978; MIN_SPLVL taken as
+  1 point). The stop is always a price of the symbol's digits. `e44c2533` kept the unrounded level, so a tick between the two
+  levels stopped one and not the other.
+- **Item 3, a refused modify (`modify_refused`).** UpdateLockTPSL rewrites every position's TP and SL (main:2886-2900). The broker
+  refuses the request when either is on the wrong side of the market (stops level 0): a buy's TP under the bid or SL over it, a
+  sell's TP over the ask or SL under it. The tester journals "failed modify ... [Invalid stops]". The positions keep their TP
+  and SL until the next UpdateLockTPSL, which comes after an add, a harvest or an unwind (main:2330, 2444, 2662, 2733); no tick
+  re-sends it. A start carries its own stops, so nothing is modified there.
+- **Item 4, the ATR a grid start reads (`Checks.atr0`, `atr_for_start`).** GetSize's ATR_Buf[0] (main:10654-10683): the forming
+  ATR_TF bar at shift 0. It is refreshed only on a call whose bid or ask differs from the last refresh's while neither sequence
+  is active. In the tester the only such calls are the start's own (Add_Level, main:2605-2609), so a start reads the forming bar
+  at its own tick, and a start made while the other side runs keeps the value of the last refresh. `e44c2533` read the closed
+  bar (shift 1).
+- **Item 5, the tester's quotes and the MLPS ledger.**
+  - (a) **Zero spread (`tester_spread`).** A bar's spread field is the smallest real-tick spread of its minute, and 0 when one
+    tick had ask = bid. The tester never quotes that 0: it carries the last non-zero field forward. On T3's two checks, every
+    journal quote of the 10 assets agrees: 74 of 74 in zero-field minutes equal the last non-zero field before them, and 1,101
+    of 1,101 in the other minutes equal their own field. Leading zeros, with nothing before them, stay 0.
+  - (b) **The ask is rounded to the digits.** bid + spread x point is not always the double the tester quotes:
+    1.12187 + 0.00002 = 1.1218899999999998, one ulp under a 1.12189 stop. EURUSD's 11-05 15:52:40 stop went unseen that way.
+  - (c) **The tick path is rounded to the digits; the signals keep reading the stored bars**, as the EA's indicators do. Of T3's
+    12-03 M1 prices, 13% of GBPUSD's, 12% of USDCAD's and 3% of EURUSD's are not the double of their 5-digit value. GBPUSD's M1
+    low at 10-20 17:31 reads 1.3403800000000001, and the tester hit a 1.34038 stop on it at 17:31:40. Under `--profit-conversion
+    per-time`, the conversion symbol's quotes are rounded the same way and take the tester's spread.
+  - (d) **The MLPS ledger (`mlps_counts_closes`).** The MLPS hard close counts a close made before the sequence ends (a CumPartial
+    partial close or an unwind) only under Ledger_PositionJoin (Ledger_Mode=1). Under Ledger_Legacy, the default and an omitted
+    input's value (defs:842-845), it reads the open positions' POSITION_PROFIT + POSITION_SWAP alone (main:1941-1955). The
+    reason: closeLots closes from a fresh CTrade with magic 0 (main:3012-3013, 3059), and AccumulateSequenceDealPL books MAGIC1's
+    deals only (main:1599). On T3's two checks, every MLPS breach with its deals (8 of 8) printed the profit + swap of the
+    positions it closed and nothing else. 4 of them followed cuts in the same sequence (XAUUSD 10-14 and 11-11, XAGUSD 11-12,
+    NDX 11-05). The cut log still books each cut as the tester does (section **Closes before a sequence ends**, corrected).
+
+**Gating.** Every rule runs on the B57 path only: `tester_exact(p)` is `b57_seq_on(p)` (GoatBrkSeqOn). A switch-off SET runs
+`e44c2533`'s statements and stays byte-equal to it (`SwitchOffIsE44c2533`). Each engine test below also runs the switch-off SET
+beside `e44c2533` and asserts the two agree.
+
+**Result: the 10 runs at tolerance 0** (Ops PC `research\b57-conv-check\bench-final-a5bbc28f`). The profiler is `a5bbc28f`.
+The bars, SET, receipts and commissions are the 12-03 predictions'. The comparison is with the same tester passes, through
+`compare_convcheck.py` (`884f033e`) and the harness (`f55a5f39`):
+
+| Asset | Starts: mirror / EA / matched | Cuts placed at the tester's price |
+|---|---|---|
+| EURUSD | 48 / 48 / 48 | 19 of 19 |
+| AUDUSD | 46 / 46 / 46 | 23 of 23 |
+| GBPUSD | 57 / 57 / 57 | 17 of 17 |
+| NZDUSD | 46 / 46 / 46 | 18 of 18 |
+| XAUUSD | 60 / 60 / 60 | 10 of 10 |
+| XAGUSD | 64 / 64 / 64 | 7 of 7 |
+| NDX | 59 / 59 / 59 | 7 of 7 |
+| SP500 | 42 / 42 / 42 | 13 of 13 |
+| GBPJPY | 42 / 42 / 42 | 16 of 16 |
+| USDCAD | 45 / 45 / 45 | 17 of 17 |
+
+All 10 PASS:
+- 509 of 509 starts, with no mirror-only or EA-only start and no close or level that differs;
+- 147 of 147 cuts.
+
+**What the 10 runs exercise.** One SET, nbar-m15 (`fb4727f0`), on 10 assets:
+- NBar on M15 (20 bars), the grid engine, CumPartial (Partial_Profit_Factor 20);
+- a RiskperSeq start lot (Risk 500) with the MLPS hard close, under Ledger_Legacy;
+- ATR-sized grid, lock and trail (ATR on M5);
+- per-time conversion on GBPJPY (through USDJPY) and USDCAD.
+
+Regression 3 adds NBar and PriorDay, as built and reversed, with pip sizes (grid 10, lock 30, trail 5) and Cum and CumPartial
+ladders, on WS30, also under Ledger_Legacy. No tester run exercises PriorDay on the 10 assets, or Ledger_PositionJoin.
+
+**The money that still differs is commission only.**
+- AUDUSD: 0.01 on 8 of its 23 cuts.
+- XAGUSD: 0.01 or 0.02 on 6 of its 7 cuts (worst 0.004% of Risk 500).
+
+The bench passes one commission per lot per side for each asset (`--commission-per-lot`), while Darwinex charges FX and metals
+on notional, which moves with the price from deal to deal. It changes no start, cut or exit in the 10 runs, and it is not
+modelled here.
+
+**Regression 3 on `a5bbc28f`** (Ops PC `research\b57-conv-check\regression3-a5bbc28f`). Items 2-5 apply on the B57 path, so every
+check-3 SET goes through them.
+- The four first-EX5 check 3 passes match 32, 23, 17 and 13 starts at tolerance 0 (85 of 85).
+- T3's four CumPartial passes through `check_cut_money2.py` (`2a923cd4`): 31, 15, 16 and 11 starts (73 of 73), and 68 of 68
+  cuts. Each cut's profit, commission and swap, the realized money after it and the P/L after it are equal.
+
+**Test.** `test_tester_exact.py` (14 tests, synthetic bars) tests each rule twice:
+- The rule's function, on the cases T3's checks showed:
+  - the trail: rounding on 5 and 3 digits, the one-point clamp, and 2,000 random quotes that always give a price of the digits;
+  - the modify: both sides of the market for a buy and a sell;
+  - the zero spread: the carry-forward, including leading zeros;
+  - the ledger reading.
+- The engine, on a path where that rule alone decides how the first sequence ends. `e44c2533` and the switch-off SET end the
+  other way:
+  - **trail:** TSL 2.44 pips trails to 1.10156 (1.101556 rounded), and the close at 1.10156 stops the B57 path at 11:02;
+    `e44c2533` stops at 11:03;
+  - **modify:** a CumPartial cut moves the TP under the bid, the modify is refused, and the positions keep the old TP (taken at
+    11:30); `e44c2533` takes the new TP at 11:21;
+  - **zero spread at the start minute:** the B57 path opens at 1.10105 and stops at 11:03; `e44c2533` opens at 1.10100 and takes
+    TP 1.10200;
+  - **ask:** a SELL's TP is 1.09798, and bid 1.09793 + 5 points is 1.0979800000000002; the B57 path takes the TP, `e44c2533`
+    stops;
+  - **tick path:** a stored high of 1.1020499999999998 takes TP 1.10205 on the B57 path; stored as 1.10205, both take it;
+  - **MLPS:** a CumPartial cut books -0.20 and Risk is 30; Legacy closes at 11:51, while PositionJoin and `e44c2533` close at
+    11:40 (open -29.88, with the cut -30.08).
+
+Item 4 is tested in `test_profiler_b57.py` (`test_refused_order_records_nothing`, `test_atr_buf_refreshes_only_on_a_new_quote`).
+Item 5 on the conversion quotes is tested in `test_profit_conversion.py` (`test_bind_on_the_b57_path_quotes_as_the_tester`).
+
+**Mutation check** (Ops PC `research\b57-conv-check\tools\mutate_tester_exact.py`, run on `a5bbc28f`). Six one-rule mutants each
+remove one rule from the engine:
+- the trail unrounded;
+- the modify never refused;
+- the zero spread quoted;
+- the ask unrounded;
+- the ticks unrounded;
+- the MLPS always booked.
+
+Each is killed by its own engine test and by no other.
+
+**All six test files: 104 tests pass** (`test_profiler_b57.py` 25, `test_check3_harness.py` 11, `test_swap_mlps.py` 16,
+`test_cumpartial_money.py` 12, `test_profit_conversion.py` 26, `test_tester_exact.py` 14).
+
 ## Unit tests and mutation check
 
-`test_profiler_b57.py` (23 tests, synthetic bars from `synth.py`; times are server time on Wed 2026-08-05 unless named):
+`test_profiler_b57.py` (25 tests, synthetic bars from `synth.py`; times are server time on Wed 2026-08-05 unless named):
+- **single trail/partial flag** (what could not be mirrored, item 10): the D1-hunt fixture `08-dipper` (trail and partial set)
+  is flagged with its three inputs and marked `count_bound: "lower"`, or `"neither"` with MACD on as well; `11-dipper-plain`,
+  the same single SET with plain exits (no trail, partial or break-even; the TP at 2R), has no flag and no mark;
 - **stale break:** NBar H1; the 11:00 start takes profit at 11:01. The mirror's starts are 11:00 (bar 10:00) and 12:00 (the next
   break bar, 11:00); `e44c2533` restarts at 11:02 on the stale break;
 - **PriorDay with the latch:** two up-crosses and two down-crosses of Tuesday's range on Wednesday, one up-cross on Thursday:
@@ -282,7 +529,8 @@ all killed:
   (3 weeks, both `Reverse_Seq`) never show two starts per (signal, D);
 - **NBar once per trigger bar per direction:** `Reverse_Seq` keys by the signal (the up break's faded SELL is not restarted, the
   down break then starts a BUY); a start blocked by `Allow_Opposite_Seq=false` records nothing and starts later on the same bar;
-  a `SizesUnavailable` refusal records nothing and the same bar starts at 10:25; random walks (M5 and M15 triggers, both
+  a `SizesUnavailable` refusal records nothing and the same bar starts at 10:23 after three refusals; with no new quote the
+  start ATR is never refreshed and all ten checks of the bar are refused (item 4); random walks (M5 and M15 triggers, both
   `Reverse_Seq`, long-only, M1 and M5 bases) never show two starts per (signal, trigger bar), and never one inside its bar;
 - **ATR:** with every size in pips the buffer still reads ATR (a 1-point break inside a 1-ATR buffer does not start); a pip-only
   start is not refused when ATR reads 0 (`e44c2533` waits to 10:25); an ATR of exactly 0 at the trigger bar's close reads no break;

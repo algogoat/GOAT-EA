@@ -926,6 +926,8 @@ def run_engine(C, p, comb_buy, comb_sell, cv=None, vstep=0.01, vmin=0.01, swap=N
     refused_mod = []                                          # item 3: (time, side, sequence start, TP sent, SL sent, TP kept, SL kept, bid, ask)
     atr_buf = [None, None]                                    # item 4: GetSize's ATR_Buf[0] and the (bid, ask) of its last refresh
     atr_log = []                                              # item 4: (time, tick, side, ATR the start used, refreshed here, closed-bar ATR)
+    bclosed = [False, False]                                  # event order (B57 path): the side whose sequence the broker closed on THIS tick
+    held = []                                                 # event order: (time, tick, side) of each start a broker close on its tick held back
 
     def atr_for_start(i, k, ticks, bid, ask, side):
         # Item 4 (GetSize, main:10654-10683): ATR_Buf[0] is refreshed only inside GetSize, and only on a call whose bid or ask
@@ -933,7 +935,9 @@ def run_engine(C, p, comb_buy, comb_sell, cv=None, vstep=0.01, vmin=0.01, swap=N
         # only such calls come from Add_Level at a start (main:2605-2609, before Active is set; SolveStartLotsByRisk's
         # BuildDistances reads at the same quote), so a start reads the forming ATR_TF bar at its own tick, and a start
         # made while the other side runs keeps the value of the last refresh. Every size it freezes reads that value.
-        fresh = atr_buf[0] is None or not (atr_buf[0] == atr_buf[0]) or (not sq[0].active and not sq[1].active and (bid, ask) != atr_buf[1])
+        # Event order: a side the broker closed on this tick is still Active in the EA here (OnTradeTransaction ends it after
+        # OnTick), so GetSize does not refresh for a start of the other side on that tick.
+        fresh = atr_buf[0] is None or not (atr_buf[0] == atr_buf[0]) or (not (sq[0].active or bclosed[0]) and not (sq[1].active or bclosed[1]) and (bid, ask) != atr_buf[1])
         if fresh: atr_buf[0] = C.atr0(i, ticks[:k + 1]); atr_buf[1] = (bid, ask)
         atr_log.append((T[i], k, side, atr_buf[0], fresh, atr[i]))
         return atr_buf[0]
@@ -1136,15 +1140,20 @@ def run_engine(C, p, comb_buy, comb_sell, cv=None, vstep=0.01, vmin=0.01, swap=N
         for k in range(4):
             bid = ticks[k]; ask = round(bid + spr, dg) if exact else bid + spr   # item 5: the tester's ask is a price of the symbol's digits
             if conv is not None: cvp, cvl = conv.at(i, k, bid, ask)   # item 1: this tick's conversion quotes
-            # 1. broker stops and targets
+            # 1. broker stops and targets. Event order (B57 path; Claude-Mac goatai#2943 7375742815 ruling 2): the EA ends a sequence
+            # the broker closed only in OnTradeTransaction (b57:7453-7463), which the tester runs after this tick's OnTick, so this
+            # tick's trigger (OnTick b57:8422 -> SignalEntryTrigger 9220) still sees it Active and Traded. bclosed carries that to
+            # step 4b's sequence path (and to GetSize, atr_for_start). GBPCAD 2026-10-26: a stop on 11:09's first tick, the
+            # tester's next SELL start at 11:10.
+            bclosed[0] = bclosed[1] = False
             for s in sq:
                 if not s.active: continue
                 if s.side == BUY:
-                    if s.sl_b is not None and bid <= s.sl_b: end(s, t, "stop"); continue
-                    if s.tp is not None and bid >= s.tp: end(s, t, "tp"); continue
+                    if s.sl_b is not None and bid <= s.sl_b: end(s, t, "stop"); bclosed[BUY] = exact; continue
+                    if s.tp is not None and bid >= s.tp: end(s, t, "tp"); bclosed[BUY] = exact; continue
                 else:
-                    if s.sl_b is not None and ask >= s.sl_b: end(s, t, "stop"); continue
-                    if s.tp is not None and ask <= s.tp: end(s, t, "tp"); continue
+                    if s.sl_b is not None and ask >= s.sl_b: end(s, t, "stop"); bclosed[SELL] = exact; continue
+                    if s.tp is not None and ask <= s.tp: end(s, t, "tp"); bclosed[SELL] = exact; continue
             # 2. the per-second block: day end / Friday close (main:8110-8142)
             if k == 0 and not act[i] and mod[i] >= endm[i] and endm[i] > 0:
                 if dayend_close or (fri_close and dow[i] == 5):
@@ -1200,13 +1209,21 @@ def run_engine(C, p, comb_buy, comb_sell, cv=None, vstep=0.01, vmin=0.01, swap=N
                                 if orb_on: latch_orb[sd] = orb_day[i]
                                 if brk_day is not None and p.i("BRK_Mode") == 2: latch_brk[sd] = brk_day[i]
                         else:
+                            # Event order (step 1): a side the broker closed on this tick is still Active and Traded for this tick's
+                            # trigger, for its own side's test (!Seq.Active, b57:9220) and the opposite side's (Allow_Opposite_Seq ||
+                            # !Seq_other.Traded); its next start is at the next check. A close on a later tick of the bar is
+                            # unchanged: on an M1 base step 4b runs at the next check's first tick, after it.
+                            busy = s.active or bclosed[pos]; obusy = other.active or bclosed[1 - pos]
+                            en = (pos == BUY and buy_en) or (pos == SELL and sell_en)
                             if b57 and ((b57_bar[i] > 0 and b57_seq_bar[sd] == b57_bar[i]) or (brk_latch_on and brk_day[i] > 0 and latch_brk[sd] == brk_day[i])):
                                 # B57 mirror: GoatBrkSeqSkip (b57:8746-8751, called at 9238 / 9291 before every side test): item 1, this
                                 # trigger bar already started a sequence for this signal direction; item 2, PriorDay latch on this D
-                                if not s.active and ((pos == BUY and buy_en) or (pos == SELL and sell_en)) and (allow_opp or not other.active) and not stopout:
+                                if not busy and en and (allow_opp or not obusy) and not stopout:
                                     b57_blocked[0 if (b57_bar[i] > 0 and b57_seq_bar[sd] == b57_bar[i]) else 1] += 1   # counted only where a start would have been tried
-                            elif not s.active and ((pos == BUY and buy_en) or (pos == SELL and sell_en)):
-                                if (allow_opp or not other.active) and not stopout:
+                            elif not s.active and en and (allow_opp or not other.active) and not stopout and (busy or (not allow_opp and obusy)):
+                                held.append((t, k, pos))                     # only a broker close on this tick stops this start
+                            elif not busy and en:
+                                if (allow_opp or not obusy) and not stopout:
                                     if start(s, i, t, ask if pos == BUY else bid, atr_for_start(i, k, ticks, bid, ask, pos) if exact else atr[i]) and b57:
                                         # B57 mirror: GoatBrkSeqStarted (b57:8754-8763, called at 9262 / 9314): only a start that made a sequence
                                         # active marks the bar and, PriorDay, D (GoatBrkLatch, b57:8696-8699); its evidence line
@@ -1258,6 +1275,7 @@ def run_engine(C, p, comb_buy, comb_sell, cv=None, vstep=0.01, vmin=0.01, swap=N
     if swap is not None: out["cut_log"] = cut_log            # (time, side, sequence start, level, lots before, cut, whole, price, profit, commission, swap, realized after, P/L after)
     if refused_mod: out["refused_modifies"] = refused_mod     # item 3: the TP/SL rewrites the broker refuses (kept only when one happened)
     if atr_log: out["start_atr"] = atr_log                    # item 4: the ATR each grid start attempt read
+    if held: out["held_starts"] = held                        # event order: the starts a broker close on their tick held back (only when one did)
     if b57: out["b57"] = dict(log=b57_log, blocked_same_bar=b57_blocked[0], blocked_day_latch=b57_blocked[1], refused_attempts=b57_refused[0], pip_only_sizes=b57_pip)
     return out
 
@@ -1355,11 +1373,13 @@ def profile(M, set_path, t0, t1, primary=None, overrides=None, loo=True, keep_en
     M.cv_by_symbol = base_run["cv_by_symbol"]                 # for main()'s contract-value record only: res stays e44c2533's on switch-off SETs
     if keep_entries: res["_starts"] = starts; res["_exits"] = base_run["exits"]
     if keep_entries and swap is not None: res["_swap_log"] = base_run["swap_log"]; res["_cut_log"] = base_run["cut_log"]
+    if keep_entries and base_run.get("held_starts"): res["_held_starts"] = base_run["held_starts"]
     if "b57" in base_run:                                     # B57 mirror: present only on a switch-on SET
         g = base_run["b57"]
         res["b57_start_path"] = dict(on=True, ea=B57_EA, evidence_starts=len(g["log"]), blocked_same_bar=g["blocked_same_bar"],
                                      blocked_day_latch=g["blocked_day_latch"], refused_attempts=g["refused_attempts"], pip_only_sizes=g["pip_only_sizes"],
                                      once_per_level=(p.b("BRK_Once_Per_Level") if p.i("BRK_Mode") == 2 else None), loo_refused={})
+        if base_run.get("held_starts"): res["b57_start_path"]["held_by_broker_close"] = len(base_run["held_starts"])   # event order (only when one was)
         if keep_entries: res["_b57_starts"] = g["log"]
     if loo:
         variants = collections.OrderedDict()
@@ -1431,6 +1451,8 @@ def text_report(r):
         g = r["b57_start_path"]
         L.append("  B57 start path: %d evidence starts; blocked by the bar key %d, by the PriorDay latch %d; refused attempts %d; pip-only sizes %s" % (
             g["evidence_starts"], g["blocked_same_bar"], g["blocked_day_latch"], g["refused_attempts"], g["pip_only_sizes"]))
+        if g.get("held_by_broker_close"):
+            L.append("  B57 start path: %d start(s) held to the next check by a broker close on their tick (event order)" % g["held_by_broker_close"])
         for k, v in g["loo_refused"].items(): L.append("  one switch off: %-62s REFUSED at OnInit: %s" % (k, v))
     return "\n".join(L)
 
@@ -1549,7 +1571,7 @@ def main():
         r.setdefault("notes", []).append(("profit conversion per-time: %s profit priced at each moment's %s quote (the contract value above is the receipt's, "
                                           "not used for money)" % (conv_rec["currency_profit"], conv_rec["conversion_symbol"])) if conv_rec["needed"]
                                          else "profit conversion per-time: not needed, the profit currency is the account currency")
-    r.pop("_swap_log", None); cuts = r.pop("_cut_log", None)
+    r.pop("_swap_log", None); cuts = r.pop("_cut_log", None); held = r.pop("_held_starts", None)
     r["bar_sources"] = src; r["not_implemented"] = NOT_IMPLEMENTED
     if "b57_start_path" in r: r["b57_mirror"] = B57_MIRROR
     if a.b57_starts_out:
@@ -1562,6 +1584,7 @@ def main():
                                pl_after=round(c[12], 2))
                           for c in (cuts or [])])
         if conv_rec is not None: out_["profit_conversion"] = conv_rec   # last, and only with the flag (byte-identical otherwise)
+        if held: out_["held_starts"] = [dict(time=b57_ea_time(h[0]), tick=h[1], side=SIDE[h[2]].upper()) for h in held]   # event order, in the starts' (EA's) time format; only when one was
         with open(a.b57_starts_out, "xb") as fh:
             fh.write(json.dumps(out_, indent=1).encode("utf-8"))
     print(json.dumps(r, indent=1) if a.json else text_report(r))

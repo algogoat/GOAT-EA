@@ -1,0 +1,13 @@
+{
+ "source": "bars-t3-bagain-20261203 meta.json (sha256 e5466001324a5651f84b1f83dae9c5889ddfb1fb76a9d6fecf5e67f423ca05b6)",
+ "symbols": {
+  "GBPCAD": {
+   "point": 1e-05,
+   "digits": 5
+  },
+  "USDCAD": {
+   "point": 1e-05,
+   "digits": 5
+  }
+ }
+}

@@ -1,0 +1,24 @@
+CS	0	02:32:11.974	GOAT V1.49 (GBPCAD,M1)	2026.10.26 08:30:00   H14b0a592525d4c1f_00008 Sell Sequence Started @ 1.87343
+CS	0	02:32:11.974	GOAT V1.49 (GBPCAD,M1)	2026.10.26 08:30:00   H14b0a592525d4c1f_00008 Sell Lvl 01: Price=1.87343 Lots=0.03/0.03 Filled
+CS	0	02:32:11.974	GOAT V1.49 (GBPCAD,M1)	2026.10.26 08:30:00   GOAT signals: BRK sequence start signal=SELL side=SELL mode=NBar bar=2026.10.26 08:15 close=1.87343 level=1.87353 symbol=GBPCAD
+CS	0	02:32:11.978	GOAT V1.49 (GBPCAD,M1)	2026.10.26 11:03:40   CTrade::OrderSend: modify position #89 GBPCAD (sl: 1.87231, tp: 1.87087) [done]
+CS	0	02:32:11.978	GOAT V1.49 (GBPCAD,M1)	2026.10.26 11:09:00   H14b0a592525d4c1f_00008 Sell Sequence Ended (Trade(s) closed)
+CS	0	02:32:11.978	GOAT V1.49 (GBPCAD,M1)	2026.10.26 11:10:00   H14b0a592525d4c1f_00008 Sell Sequence Started @ 1.87205
+CS	0	02:32:11.978	GOAT V1.49 (GBPCAD,M1)	2026.10.26 11:10:00   H14b0a592525d4c1f_00008 Sell Lvl 01: Price=1.87205 Lots=0.03/0.03 Filled
+CS	0	02:32:11.978	GOAT V1.49 (GBPCAD,M1)	2026.10.26 11:10:00   GOAT signals: BRK sequence start signal=SELL side=SELL mode=NBar bar=2026.10.26 10:45 close=1.87246 level=1.87301 symbol=GBPCAD
+CS	0	02:32:11.980	GOAT V1.49 (GBPCAD,M1)	2026.10.26 12:33:40   CTrade::OrderSend: modify position #91 GBPCAD (sl: 1.87080, tp: 1.86945) [done]
+CS	0	02:32:11.981	GOAT V1.49 (GBPCAD,M1)	2026.10.26 12:53:40   H14b0a592525d4c1f_00008 Sell Sequence Ended (Trade(s) closed)
+CS	0	02:32:11.981	GOAT V1.49 (GBPCAD,M1)	2026.10.26 12:54:00   H14b0a592525d4c1f_00008 Sell Sequence Started @ 1.87064
+CS	0	02:32:11.981	GOAT V1.49 (GBPCAD,M1)	2026.10.26 12:54:00   H14b0a592525d4c1f_00008 Sell Lvl 01: Price=1.87064 Lots=0.03/0.03 Filled
+CS	0	02:32:11.981	GOAT V1.49 (GBPCAD,M1)	2026.10.26 12:54:00   GOAT signals: BRK sequence start signal=SELL side=SELL mode=NBar bar=2026.10.26 12:30 close=1.87008 level=1.87021 symbol=GBPCAD
+CS	0	02:32:11.985	GOAT V1.49 (GBPCAD,M1)	2026.10.26 16:03:00   CTrade::OrderSend: modify position #93 GBPCAD (sl: 0.00000, tp: 1.86886) [done]
+CS	0	02:32:11.985	GOAT V1.49 (GBPCAD,M1)	2026.10.26 16:03:00   CTrade::OrderSend: modify position #94 GBPCAD (sl: 0.00000, tp: 1.86886) [done]
+CS	0	02:32:11.985	GOAT V1.49 (GBPCAD,M1)	2026.10.26 16:03:00   H14b0a592525d4c1f_00008 Sell Lvl 02: Price=1.87265 Lots=0.02/0.02 Filled
+CS	0	02:32:11.988	GOAT V1.49 (GBPCAD,M1)	2026.10.26 17:23:00   CTrade::OrderSend: modify position #93 GBPCAD (sl: 0.00000, tp: 1.87006) [done]
+CS	0	02:32:11.988	GOAT V1.49 (GBPCAD,M1)	2026.10.26 17:23:00   CTrade::OrderSend: modify position #94 GBPCAD (sl: 0.00000, tp: 1.87006) [done]
+CS	0	02:32:11.988	GOAT V1.49 (GBPCAD,M1)	2026.10.26 17:23:00   CTrade::OrderSend: modify position #95 GBPCAD (sl: 0.00000, tp: 1.87006) [done]
+CS	0	02:32:11.988	GOAT V1.49 (GBPCAD,M1)	2026.10.26 17:23:00   H14b0a592525d4c1f_00008 Sell Lvl 03: Price=1.87466 Lots=0.03/0.03 Filled
+CS	0	02:32:11.990	GOAT V1.49 (GBPCAD,M1)	2026.10.26 18:52:00   CTrade::OrderSend: market buy 0.02 position #94 GBPCAD [done at 1.87278]
+CS	0	02:32:11.992	GOAT V1.49 (GBPCAD,M1)	2026.10.26 20:06:40   CTrade::OrderSend: modify position #93 GBPCAD (sl: 1.87161, tp: 1.87006) [done]
+CS	0	02:32:11.992	GOAT V1.49 (GBPCAD,M1)	2026.10.26 20:06:40   CTrade::OrderSend: modify position #95 GBPCAD (sl: 1.87161, tp: 1.87006) [done]
+CS	0	02:32:11.993	GOAT V1.49 (GBPCAD,M1)	2026.10.26 20:26:20   H14b0a592525d4c1f_00008 Sell Sequence Ended (Trade(s) closed)

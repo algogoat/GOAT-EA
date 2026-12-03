@@ -516,6 +516,65 @@ Each is killed by its own engine test and by no other.
 **All six test files: 104 tests pass** (`test_profiler_b57.py` 25, `test_check3_harness.py` 11, `test_swap_mlps.py` 16,
 `test_cumpartial_money.py` 12, `test_profit_conversion.py` 26, `test_tester_exact.py` 14).
 
+## Event order at a broker close (2026-12-03, Claude-Mac goatai#2943 7375742815 ruling 2)
+
+**Why.** (b) again (T3, 12-03; the frozen nbar-m15 SET `fb4727f0` on 15 more assets, [2026-10-12, 2026-11-14)) was compared
+with the predictions made on `689e0de3`, the profiler of GOAT-EA#379's head. GBPCAD differed on 2026-10-26. The SELL sequence's
+trailed stop was hit on 11:09's first tick (journal 11:09:00 "Sell Sequence Ended (Trade(s) closed)"). The tester started the
+next SELL at 11:10:00; the mirror started it at 11:09. Its next start then followed at 12:02, while the tester's came at 12:54.
+
+**The EA's order.** A broker stop or target fills on a tick. The EA ends that sequence only in OnTradeTransaction
+(b57:7453-7463), and the tester runs OnTradeTransaction after the tick's OnTick. So the tick's trigger (OnTick b57:8422 ->
+SignalEntryTrigger b57:9220) still reads the sequence as Active and Traded:
+- its own side does not start on that tick (`!Seq.Active`);
+- with `Allow_Opposite_Seq=false`, the other side does not either (`Allow_Opposite_Seq || !Seq_other.Traded`);
+- a start of the other side on that tick (`Allow_Opposite_Seq=true`) reads GetSize's ATR_Buf without a refresh, because a side
+  is still active for GetSize there (main:10654-10683; item 4).
+
+The held start comes at the next check. A close on a later tick of a bar changes nothing: on an M1 base the next check is the
+next bar's first tick, after the close in either order.
+
+**The mirror.** Step 1 (broker stops and targets) marks the side it closed on this tick (`bclosed`). Step 4b's sequence path
+treats that side as active for this tick's trigger, for its own test and for the other side's, and logs each start it holds.
+`atr_for_start` treats it as active too. Like items 2-5, the rule runs on the B57 path only (`tester_exact`), so a switch-off SET
+keeps `e44c2533`'s statements. A held start is reported:
+- in the starts file as `held_starts` (time in the starts' format, tick, side), present only when one was held;
+- in the report as `b57_start_path.held_by_broker_close`.
+
+**Result.** The fix is `879448b3`. The 15 (b)-again predictions were remade on it with their frozen argv. 14 are byte-identical
+to the frozen ones, so their (b)-again verdicts stand. GBPCAD changed: 46 starts, 1 of them held (11:09 SELL, tick 0). The harness
+on (b) again's pass 8 gives PASS: mirror 46, EA 46, matched 46, mirror-only 0, EA-only 0.
+
+The two proofs above are unchanged on `879448b3` (Ops PC `research\b57-conv-check\bench-eo-879448b3` and `regression3-879448b3`):
+- the 10 runs at tolerance 0: 10 PASS, 509 of 509 starts and 147 of 147 cuts;
+- regression 3: the four first-EX5 check 3 passes, 85 of 85 starts; T3's four CumPartial passes, 73 starts and 68 of 68 cuts.
+
+**Test.** `test_event_order.py` (8 tests) uses the case itself as its fixture (`fixtures/gbpcad-20261026-event-order`,
+MANIFEST.json). The fixture is a slice of T3's export `bars-t3-bagain-20261203`: GBPCAD and its conversion symbol USDCAD, M5 from
+10-19 and M1 from 10-23, to 10-27. It also holds the SET, the rows' swap receipt and T3's live read it is checked against, and
+the tester's own EA lines of that pass on 10-26. The run is the predictions' argv on [2026-10-26, 2026-10-27).
+- **Trace:** the mirror's 10-26 starts are the tester's evidence lines (08:30, 11:10, 12:54 SELL; trigger bar, close and level),
+  through `check3_harness.compare` at tolerance 0. 11:09 is held, and no start is made there.
+- **Negative case:** the 12:53:40 close is inside its bar, and the next start is at the next check, 12:54, with nothing held.
+- **Synthetic cases** (NBar H1, Wed 2026-08-05). A BUY started at 11:00 takes its profit at 12:00, when a new trigger bar is up:
+  - on the bar's first tick (a gap open), the BUY start is held to 12:01;
+  - on a later tick of the bar, nothing is held and every copy starts at 12:01;
+  - with `Allow_Opposite_Seq=false`, a SELL due at 12:00 is held to 12:01;
+  - with `Allow_Opposite_Seq=true` and an ATR-sized grid, the SELL starts at 12:00 on the ATR value the BUY's 11:00 start read.
+    When the BUY's profit came inside the 11:59 bar instead, the SELL's start refreshes it.
+
+  `e44c2533` and the switch-off SET start on the close's own tick.
+
+With `B57_MIRROR_UNDER_TEST` set to the parent copy `689e0de3`, 6 of the 8 fail:
+- the trace test: mirror-only 11:09 and 12:02, EA-only 11:10 and 12:54;
+- the held start: none;
+- the 12:54 negative case, because the parent's 11:09 start leads to a 12:02 start instead;
+- the three synthetic first-tick cases: the same-side start at 12:00, the other side's at 12:00, and the ATR refreshed at 12:00.
+
+The two that pass are the fixture's pins and the later-tick case, where the rule changes nothing.
+
+**All seven test files: 112 tests pass** (the six above, 104, and `test_event_order.py` 8).
+
 ## Unit tests and mutation check
 
 `test_profiler_b57.py` (25 tests, synthetic bars from `synth.py`; times are server time on Wed 2026-08-05 unless named):
@@ -556,4 +615,20 @@ rows-on-record check), so nothing here depends on the numpy version.
 
 ## Files
 
-FILLED_IN_BELOW
+- `profiler.py`: the pinned `e44c2533` profiler, byte-identical to the Ops PC's copy (sha256 checked in `synth.py`).
+- `profiler_b57.py`: the B57 mirror, `e44c2533` extended with the B57 start path and the rules above.
+- `check3_harness.py`: compares a mirror starts file with a tester journal's evidence lines (regression 3 and the checks since).
+- `synth.py`: synthetic bars and SETs for the unit tests.
+- Tests, each runnable on its own with `python -I -B <file>` (CI runs every `test_*.py` here):
+  - `test_profiler_b57.py`: the start path on synthetic bars;
+  - `test_check3_harness.py`: the harness on synthetic journals;
+  - `test_swap_mlps.py`: swap in the MLPS P/L, on its case (`fixtures/ws30-20261104-swap`);
+  - `test_cumpartial_money.py`: closes before a sequence ends, on its case (`fixtures/ws30-20261026-cumpartial`);
+  - `test_profit_conversion.py`: per-time profit conversion (item 1);
+  - `test_tester_exact.py`: items 2, 3 and 5 on synthetic bars;
+  - `test_event_order.py`: the event order at a broker close, on its case (`fixtures/gbpcad-20261026-event-order`).
+- `fixtures/`: one folder per case. Each has a `MANIFEST.json` with its source and pins. Nothing in this folder is normalised
+  (`.gitattributes`: `scripts/b57-mirror/** -text`).
+
+The mutation tools and their records stay on the Ops PC: `mutation_check.py` and `regression\mutation-check-r2.json` under
+`research\brk-start-seq\profiler-b57`, and `mutate_tester_exact.py` under `research\b57-conv-check\tools`.

@@ -1,0 +1,348 @@
+{
+ "exe": "G:\\MetaTrader5 Data\\Terminals\\Terminal 3 - Tester\\terminal64.exe",
+ "read_utc": "2026-12-03T09:49:21.768598+00:00",
+ "symbols": {
+  "USDJPY": {
+   "spec": {
+    "swap_mode": 1,
+    "swap_long": 8.1,
+    "swap_short": -18.2,
+    "swap_rollover3days": 3,
+    "trade_contract_size": 100000.0,
+    "trade_tick_value": 0.6229093604589596,
+    "trade_tick_size": 0.001,
+    "point": 0.001,
+    "digits": 3,
+    "currency_base": "USD",
+    "currency_profit": "JPY",
+    "currency_margin": "USD",
+    "trade_calc_mode": 5,
+    "account_currency": "USD"
+   },
+   "spec_sha256": "d38978cda44ec0eef839d8b1bfa18599b9aa37236e8364f8d9dbf57bb569502a",
+   "selected": true,
+   "path": "Forex\\USDJPY"
+  },
+  "EURJPY": {
+   "spec": {
+    "swap_mode": 1,
+    "swap_long": 1.6,
+    "swap_short": -11.7,
+    "swap_rollover3days": 3,
+    "trade_contract_size": 100000.0,
+    "trade_tick_value": 0.6229093604589596,
+    "trade_tick_size": 0.001,
+    "point": 0.001,
+    "digits": 3,
+    "currency_base": "EUR",
+    "currency_profit": "JPY",
+    "currency_margin": "EUR",
+    "trade_calc_mode": 5,
+    "account_currency": "USD"
+   },
+   "spec_sha256": "90b6adeff0cb8750e0dbe8dc43b54e1d52b2f64b3fa728c3f45a8e4c349d9760",
+   "selected": true,
+   "path": "Forex\\EURJPY"
+  },
+  "GBPJPY": {
+   "spec": {
+    "swap_mode": 1,
+    "swap_long": 10.6,
+    "swap_short": -22.7,
+    "swap_rollover3days": 3,
+    "trade_contract_size": 100000.0,
+    "trade_tick_value": 0.6229093604589596,
+    "trade_tick_size": 0.001,
+    "point": 0.001,
+    "digits": 3,
+    "currency_base": "GBP",
+    "currency_profit": "JPY",
+    "currency_margin": "GBP",
+    "trade_calc_mode": 5,
+    "account_currency": "USD"
+   },
+   "spec_sha256": "2d1acc974e83b9f5655e292376ba83712e8adff62346277580bfc7bdebd2f01b",
+   "selected": true,
+   "path": "Forex\\GBPJPY"
+  },
+  "AUDJPY": {
+   "spec": {
+    "swap_mode": 1,
+    "swap_long": 7.0,
+    "swap_short": -13.9,
+    "swap_rollover3days": 3,
+    "trade_contract_size": 100000.0,
+    "trade_tick_value": 0.6229093604589596,
+    "trade_tick_size": 0.001,
+    "point": 0.001,
+    "digits": 3,
+    "currency_base": "AUD",
+    "currency_profit": "JPY",
+    "currency_margin": "AUD",
+    "trade_calc_mode": 5,
+    "account_currency": "USD"
+   },
+   "spec_sha256": "b4eeb678ae9963bb16b14f824f04ef941681831c51b1849474484e3453d0ee56",
+   "selected": true,
+   "path": "Forex\\AUDJPY"
+  },
+  "CADJPY": {
+   "spec": {
+    "swap_mode": 1,
+    "swap_long": 0.8,
+    "swap_short": -6.5,
+    "swap_rollover3days": 3,
+    "trade_contract_size": 100000.0,
+    "trade_tick_value": 0.6229093604589596,
+    "trade_tick_size": 0.001,
+    "point": 0.001,
+    "digits": 3,
+    "currency_base": "CAD",
+    "currency_profit": "JPY",
+    "currency_margin": "CAD",
+    "trade_calc_mode": 5,
+    "account_currency": "USD"
+   },
+   "spec_sha256": "6545b8d86bc37effd667fc5e430740e71086056fca4c4ad635dea615357ca928",
+   "selected": true,
+   "path": "Forex\\CADJPY"
+  },
+  "CHFJPY": {
+   "spec": {
+    "swap_mode": 1,
+    "swap_long": -12.7,
+    "swap_short": 1.1,
+    "swap_rollover3days": 3,
+    "trade_contract_size": 100000.0,
+    "trade_tick_value": 0.6229093604589596,
+    "trade_tick_size": 0.001,
+    "point": 0.001,
+    "digits": 3,
+    "currency_base": "CHF",
+    "currency_profit": "JPY",
+    "currency_margin": "CHF",
+    "trade_calc_mode": 5,
+    "account_currency": "USD"
+   },
+   "spec_sha256": "f0bb8e2958ac40597b9e348b17dbb8a9e496be99e98edb614c09030d81343b9c",
+   "selected": true,
+   "path": "Forex\\CHFJPY"
+  },
+  "NZDJPY": {
+   "spec": {
+    "swap_mode": 1,
+    "swap_long": -1.2,
+    "swap_short": -7.6,
+    "swap_rollover3days": 3,
+    "trade_contract_size": 100000.0,
+    "trade_tick_value": 0.6229093604589596,
+    "trade_tick_size": 0.001,
+    "point": 0.001,
+    "digits": 3,
+    "currency_base": "NZD",
+    "currency_profit": "JPY",
+    "currency_margin": "NZD",
+    "trade_calc_mode": 5,
+    "account_currency": "USD"
+   },
+   "spec_sha256": "bc0bb79b932149b303279e85cb239dec047a6971d6d3aee58166f3e0c4389aab",
+   "selected": true,
+   "path": "Forex\\NZDJPY"
+  },
+  "USDCAD": {
+   "spec": {
+    "swap_mode": 1,
+    "swap_long": 2.5,
+    "swap_short": -10.2,
+    "swap_rollover3days": 4,
+    "trade_contract_size": 100000.0,
+    "trade_tick_value": 0.7010312169200894,
+    "trade_tick_size": 1e-05,
+    "point": 1e-05,
+    "digits": 5,
+    "currency_base": "USD",
+    "currency_profit": "CAD",
+    "currency_margin": "USD",
+    "trade_calc_mode": 5,
+    "account_currency": "USD"
+   },
+   "spec_sha256": "4fa957146b8b701d88af3805cd1130aec0c6ba4e642e09ebc23b6162e490f9f4",
+   "selected": true,
+   "path": "Forex\\USDCAD"
+  },
+  "EURCAD": {
+   "spec": {
+    "swap_mode": 1,
+    "swap_long": -3.1,
+    "swap_short": -4.3,
+    "swap_rollover3days": 3,
+    "trade_contract_size": 100000.0,
+    "trade_tick_value": 0.7010312169200894,
+    "trade_tick_size": 1e-05,
+    "point": 1e-05,
+    "digits": 5,
+    "currency_base": "EUR",
+    "currency_profit": "CAD",
+    "currency_margin": "EUR",
+    "trade_calc_mode": 5,
+    "account_currency": "USD"
+   },
+   "spec_sha256": "95fc79c2c3e8e478e310cb1590e64f585080ffd1989d78c42a1fcd991c4c2c71",
+   "selected": true,
+   "path": "Forex\\EURCAD"
+  },
+  "GBPCAD": {
+   "spec": {
+    "swap_mode": 1,
+    "swap_long": 3.3,
+    "swap_short": -12.7,
+    "swap_rollover3days": 3,
+    "trade_contract_size": 100000.0,
+    "trade_tick_value": 0.7010312169200894,
+    "trade_tick_size": 1e-05,
+    "point": 1e-05,
+    "digits": 5,
+    "currency_base": "GBP",
+    "currency_profit": "CAD",
+    "currency_margin": "GBP",
+    "trade_calc_mode": 5,
+    "account_currency": "USD"
+   },
+   "spec_sha256": "23e782f01048166a6e0b7dd1cf6bf37a8317972841cc5d6ad417718636553a73",
+   "selected": true,
+   "path": "Forex\\GBPCAD"
+  },
+  "AUDCAD": {
+   "spec": {
+    "swap_mode": 1,
+    "swap_long": 3.2,
+    "swap_short": -8.3,
+    "swap_rollover3days": 3,
+    "trade_contract_size": 100000.0,
+    "trade_tick_value": 0.7010312169200894,
+    "trade_tick_size": 1e-05,
+    "point": 1e-05,
+    "digits": 5,
+    "currency_base": "AUD",
+    "currency_profit": "CAD",
+    "currency_margin": "AUD",
+    "trade_calc_mode": 5,
+    "account_currency": "USD"
+   },
+   "spec_sha256": "c24f6d0067fcae2a10e5eb65db7713c737c8ee148c08f1d246019c0811569807",
+   "selected": true,
+   "path": "Forex\\AUDCAD"
+  },
+  "USDCHF": {
+   "spec": {
+    "swap_mode": 1,
+    "swap_long": 6.7,
+    "swap_short": -12.7,
+    "swap_rollover3days": 3,
+    "trade_contract_size": 100000.0,
+    "trade_tick_value": 1.1768859597505004,
+    "trade_tick_size": 1e-05,
+    "point": 1e-05,
+    "digits": 5,
+    "currency_base": "USD",
+    "currency_profit": "CHF",
+    "currency_margin": "USD",
+    "trade_calc_mode": 5,
+    "account_currency": "USD"
+   },
+   "spec_sha256": "957e2c64601bf0d9d5ea4837cedb2c030b1ff94ae9a69a14d757a4136db21398",
+   "selected": true,
+   "path": "Forex\\USDCHF"
+  },
+  "CADCHF": {
+   "spec": {
+    "swap_mode": 1,
+    "swap_long": 2.3,
+    "swap_short": -6.0,
+    "swap_rollover3days": 3,
+    "trade_contract_size": 100000.0,
+    "trade_tick_value": 1.1768859597505004,
+    "trade_tick_size": 1e-05,
+    "point": 1e-05,
+    "digits": 5,
+    "currency_base": "CAD",
+    "currency_profit": "CHF",
+    "currency_margin": "CAD",
+    "trade_calc_mode": 5,
+    "account_currency": "USD"
+   },
+   "spec_sha256": "9d3918178524f48ebe3ffde9355d933267b165ac1145a7a426092a1ff215d30d",
+   "selected": true,
+   "path": "Forex\\CADCHF"
+  },
+  "EURGBP": {
+   "spec": {
+    "swap_mode": 1,
+    "swap_long": -5.2,
+    "swap_short": 1.0,
+    "swap_rollover3days": 3,
+    "trade_contract_size": 100000.0,
+    "trade_tick_value": 1.2965800000000003,
+    "trade_tick_size": 1e-05,
+    "point": 1e-05,
+    "digits": 5,
+    "currency_base": "EUR",
+    "currency_profit": "GBP",
+    "currency_margin": "EUR",
+    "trade_calc_mode": 5,
+    "account_currency": "USD"
+   },
+   "spec_sha256": "60d540baaa4c8dc12632a7978f0d92706bfca05df3612326b18d488e1216969a",
+   "selected": true,
+   "path": "Forex\\EURGBP"
+  },
+  "EURAUD": {
+   "spec": {
+    "swap_mode": 1,
+    "swap_long": -15.3,
+    "swap_short": 5.2,
+    "swap_rollover3days": 3,
+    "trade_contract_size": 100000.0,
+    "trade_tick_value": 0.6626700000000001,
+    "trade_tick_size": 1e-05,
+    "point": 1e-05,
+    "digits": 5,
+    "currency_base": "EUR",
+    "currency_profit": "AUD",
+    "currency_margin": "EUR",
+    "trade_calc_mode": 5,
+    "account_currency": "USD"
+   },
+   "spec_sha256": "883c85eae51a7aaad6913d5402857c9b97f95a2968ba05bed7b208a85a5e3107",
+   "selected": true,
+   "path": "Forex\\EURAUD"
+  }
+ },
+ "shutdown": true,
+ "spec_fields": [
+  "swap_mode",
+  "swap_long",
+  "swap_short",
+  "swap_rollover3days",
+  "trade_contract_size",
+  "trade_tick_value",
+  "trade_tick_size",
+  "point",
+  "digits",
+  "currency_base",
+  "currency_profit",
+  "currency_margin",
+  "trade_calc_mode"
+ ],
+ "sha_rule": "sha256 of json.dumps(spec, sort_keys=True, separators=(\",\", \":\"))",
+ "terminal": {
+  "path": "G:\\MetaTrader5 Data\\Terminals\\Terminal 3 - Tester",
+  "build": 6230,
+  "connected": true
+ },
+ "account": {
+  "server": "Darwinex-Demo",
+  "demo": true,
+  "currency": "USD"
+ }
+}

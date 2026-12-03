@@ -1,0 +1,142 @@
+{
+ "purpose": "The event-order trace test (Claude-Mac goatai#2943 7375742815 ruling 2), from (b) again's GBPCAD pass (12-03, T3): on 2026-10-26 the SELL sequence's trailed stop was hit on 11:09's first tick (journal 11:09:00 'Sell Sequence Ended (Trade(s) closed)'); the EA started the next SELL at 11:10:00, the next check, because it ends a broker-closed sequence only in OnTradeTransaction, after this tick's OnTick trigger. The mirror up to 689e0de3 ended and restarted on the same tick (11:09), and the 12:02 start followed from it (the tester's: 12:54). The negative case is the same day's 12:53:40 close: a mid-bar close, and the start at the next check (12:54:00).",
+ "bars": {
+  "file": "bars.npz",
+  "m5": {
+   "rows": 1724,
+   "first": 1792368300,
+   "last": 1793058900,
+   "slice": "[2026-10-19, 2026-10-27) server time"
+  },
+  "m1": {
+   "rows": 2864,
+   "first": 1792713840,
+   "last": 1793059080,
+   "slice": "[2026-10-23, 2026-10-27) server time"
+  },
+  "USDCAD_m5": {
+   "rows": 1725
+  },
+  "USDCAD_m1": {
+   "rows": 2853
+  },
+  "source": {
+   "export": "Ops PC research\\b57-conv-check\\bars-t3-bagain-20261203 (T3, server time)",
+   "sha256sums": "6aaf0003425956dadf579d18469c242a69ca50c25e945f44c57283e868a27cab",
+   "files": {
+    "m5/GBPCAD.npy": "2da8e475c411df7e34f5e5c1e82fa9324fa0517f5f832637226bff75b5386482",
+    "m5/USDCAD.npy": "90051ee65de5b67ad616081404d77cd18b205475615a4d801b9c4dc4a69aff96",
+    "m1/GBPCAD.npy": "5ce738556aa3d6a476cc04afad4582c18b9ec800ac9237171ead985d92bac1cb",
+    "m1/USDCAD.npy": "6c39644a4be442fd8672f6457bef24edb6b0d4efbeab6af0501fb00b6bbb5a2c"
+   }
+  }
+ },
+ "meta": {
+  "file": "meta.json",
+  "what": "point and digits of GBPCAD and USDCAD from the export's meta.json"
+ },
+ "set": {
+  "file": "brkseq-nbar-m15__current.set",
+  "sha256": "fb4727f081509282d589405b4d728df225fd9769f7a6600a465f16334745b8d3",
+  "what": "the frozen brkseq NBar M15 SET of (b) again (CumPartial ladder, Risk with the MLPS hard close, Allow_Opposite_Seq=false)"
+ },
+ "receipt": {
+  "file": "swap-receipt-t3-row23-20261202T2110Z.json",
+  "sha256": "126df68bc1c7ae2d180e7896eeb0c1fa44f2ad533526512d1bb650a6a6056de4",
+  "check": "swap-receipt-t3-bagain-20261203T0949Z.json",
+  "check_sha256": "4d0b89a9fb74f736d625c80982b2873c4084f30003ed92b0a6f26430395cf291"
+ },
+ "journal": {
+  "file": "journal-gbpcad-20261026.log",
+  "sha256": "47dfbf4aab9d3200799ae950f05ceeabcb0b54c8f686822b81c2902340229643",
+  "lines": 24,
+  "source": "(b) again's agent log Agent-127.0.0.1-3025__20261203.log (sha256 1b9245b6cfdd57979139b7956b49b2fce21708385009025e4b28443111fb9af0), pass 8 (GBPCAD, member H14b0a592525d4c1f_00008), EA lines with server time on 2026-10-26"
+ },
+ "ea": {
+  "build": "V1.49-BETA17-57",
+  "ex5_sha256": "65f125293109eeea1cfed6854a149d3a7f0ee00eb418b73750dc09b18946f2c0",
+  "terminal": "terminal64 / metatester64 5.0.0.6230",
+  "commission_per_lot_per_side": 3.3,
+  "conversion": "per-time, USDCAD"
+ },
+ "run": {
+  "window": [
+   "2026-10-26",
+   "2026-10-27"
+  ],
+  "argv": "the predictions' (make_predictions.ps1 f52bf547) with the fixture's bars"
+ },
+ "tool": {
+  "file": "G:\\GOAT-Build-Artifacts\\claude-pc-ops\\research\\b57-conv-check\\event-order\\tools\\make_eo_fixture.py",
+  "sha256": "06d44bb4685c9e05c532354fe7fa9a186da2c6038913726abe0a360a31cc8fd8"
+ },
+ "profilers": {
+  "frozen": {
+   "sha256": "689e0de33c6a303868832b61bb63d3174bed901e4c2c8cfeb7e223ac115a7d69",
+   "prediction_sha256": "c02e5f82ca19820fc5ac0e19630f868a6e5ec7945d910fbdbe73945dac2fc28c"
+  },
+  "under_test": {
+   "sha256": "879448b30b114bdd82268d42ac2b1d7ceec28e6933c45a86e7f25bd7ebd2f91e"
+  }
+ },
+ "checks": {
+  "1_slice_is_the_case": {
+   "ok": true,
+   "starts_old_slice": [
+    "2026.10.26 08:30 SELL",
+    "2026.10.26 11:09 SELL",
+    "2026.10.26 12:02 SELL"
+   ],
+   "starts_frozen_full": [
+    "2026.10.26 08:30 SELL",
+    "2026.10.26 11:09 SELL",
+    "2026.10.26 12:02 SELL"
+   ]
+  },
+  "2_fix_on_slice": {
+   "ok": true,
+   "compare": {
+    "mirror_starts": 3,
+    "ea_starts": 3,
+    "matched": 3,
+    "mirror_only": [],
+    "ea_only": [],
+    "close_or_level_differ": [],
+    "match": true
+   },
+   "held_starts": [
+    {
+     "time": "2026.10.26 11:09",
+     "tick": 0,
+     "side": "SELL"
+    }
+   ],
+   "b57_start_path": {
+    "on": true,
+    "ea": "GOAT-EA claude-pc/b57-line 2c47895d7 (= 63b7876c2 for the EA files): GOAT V1.49.mq5 blob 3473643d, GOAT_Inputs_Definitions.mqh blob 7d64e53f, docs/b55/BREAKOUT_SEQUENCE_SPEC.md blob 991ce455",
+    "evidence_starts": 3,
+    "blocked_same_bar": 0,
+    "blocked_day_latch": 0,
+    "refused_attempts": 0,
+    "pip_only_sizes": false,
+    "once_per_level": null,
+    "loo_refused": {},
+    "held_by_broker_close": 1
+   }
+  },
+  "3_fix_on_full_window": {
+   "ok": true,
+   "exit": 0,
+   "verdict": "PASS",
+   "comparison": {
+    "mirror_starts": 46,
+    "ea_starts": 46,
+    "matched": 46,
+    "mirror_only": [],
+    "ea_only": [],
+    "match": true
+   },
+   "stdout_tail": "PASS: mirror 46, EA 46, matched 46, mirror-only 0, EA-only 0, close/level differ 0, near 0; internal ok ; swap checked\n"
+  }
+ }
+}

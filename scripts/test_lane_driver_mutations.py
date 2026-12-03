@@ -6,7 +6,10 @@ detach, one live driver per terminal, the worker's reservation identity, the dur
 lane validation, the recorded worker refusal and the foreground budget cap, and that only driver
 records (never the durable host's receipts, never the driver's own record) can refuse a driver. Since
 goatai#2587 6253493569 also: the caller's package pre-check, which shares the drive's own checks and never falls
-through on doubt, and the worker's 'refused' record. The repository is never modified. Works with an embedded Python that ignores cwd.
+through on doubt, and the worker's 'refused' record. Since INV-LEASE-01 (Claude-Mac goatai#2943 7373425273) also: each
+lane step's 30 s wait for the terminal lease (prepare, foreground and detached start, report), a read that cannot wait,
+and a detached resume that still refuses at once. The repository is never modified. Works with an embedded Python that
+ignores cwd.
 """
 import shutil
 import subprocess
@@ -48,8 +51,32 @@ MUTATIONS = [
      "            live = self._live_lane_worker(retire=True)\n            if live is not None:\n                if Path(live[0]) == worker_path:",
      "            live = None\n            if live is not None:\n                if Path(live[0]) == worker_path:"),
     ('reservation and launch outside the terminal lock', AGENT,
-     "        with self._exclusive():\n            # Under this lock, a launch whose task provably never ran",
+     "        with self._exclusive(wait_seconds=self.LANE_STEP_WAIT_SECONDS if initial else 0):\n"
+     "            # Under this lock, a launch whose task provably never ran",
      "        with nullcontext():\n            # Under this lock, a launch whose task provably never ran"),
+    # INV-LEASE-01: a lane step waits for the terminal lease (the desktop follower's post-run read), a read never does.
+    ('lane steps refuse at once again', AGENT,
+     "    LANE_STEP_WAIT_SECONDS = 30\n", "    LANE_STEP_WAIT_SECONDS = 0\n"),
+    ('prepare refuses at once while a read holds the lease', AGENT,
+     "        with self._exclusive(wait_seconds=self.LANE_STEP_WAIT_SECONDS), \\\n                self._studio(kind + '-prepare'",
+     "        with self._exclusive(), \\\n                self._studio(kind + '-prepare'"),
+    ('the foreground start refuses at once while a read holds the lease', AGENT,
+     "        with (nullcontext() if locked else self._exclusive(wait_seconds=self.LANE_STEP_WAIT_SECONDS)), \\\n",
+     "        with (nullcontext() if locked else self._exclusive()), \\\n"),
+    ('the detached start refuses at once while a read holds the lease', AGENT,
+     "        with self._exclusive(wait_seconds=self.LANE_STEP_WAIT_SECONDS if initial else 0):\n",
+     "        with self._exclusive():\n"),
+    ('a detached resume waits for the lease too', AGENT,
+     "        with self._exclusive(wait_seconds=self.LANE_STEP_WAIT_SECONDS if initial else 0):\n",
+     "        with self._exclusive(wait_seconds=self.LANE_STEP_WAIT_SECONDS):\n"),
+    ('the report refuses at once while a read holds the lease', AGENT,
+     "        with self._seed_scope(kind + '-report', batch_id, kind, wait_seconds=self.LANE_STEP_WAIT_SECONDS) as",
+     "        with self._seed_scope(kind + '-report', batch_id, kind) as"),
+    ('the broker readback drops the wait', AGENT,
+     "        with terminal_lease(self.root, purpose='broker readback', wait_seconds=wait_seconds,",
+     "        with terminal_lease(self.root, purpose='broker readback', wait_seconds=0,"),
+    ('a read may wait for the lease', AGENT,
+     "        if read and wait_seconds:\n            raise ValueError('A read never waits for the terminal lease')\n", ""),
     # Anchored on the lane launch's own comment: the bare line is also a substring of run-batch's deeper-indented
     # copy, which comes first in the file, so the mutation used to land there and miss the lane path locally.
     ('an unconfirmed launch envelope overwritten', AGENT,

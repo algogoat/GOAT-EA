@@ -251,6 +251,22 @@ class ReportTests(unittest.TestCase):
         self.assertFalse(tr._same_input('X', '100000000', '100000000.4', dict(type='double')))   # absolute, not relative
         self.assertTrue(tr._same_input('X', '100000000.000000001', '100000000', dict(type='double')))
 
+    def test_a_runtime_input_a_run_sets_compares_by_its_declared_type_goat_ea_340(self):
+        """A hold-up capture sets Sequence_Export_* on purpose (GOAT-EA#340). MT5 prints a datetime input as epoch seconds,
+        so a set runtime input is compared by its declared type (RUNTIME_INPUT_DEFAULTS), to the second and never looser."""
+        report = self.read()
+        capture = dict(Sequence_Export_Enabled='true', Sequence_Export_Id='holdup-0123456789abcdef-00001',
+                       Sequence_Export_Start='2026.01.19', Sequence_Export_End='2026.09.11', Sequence_Export_Model='4')
+        ran = dict(report, inputs=dict(report['inputs'], **dict(capture, Sequence_Export_Start='1768780800',
+                                                                    Sequence_Export_End='1789084800')))
+        values = dict(report['inputs'], **capture)
+        self.assertEqual(tr.check(ran, **self.expected(report, values=values))['inputs_checked'], 119)
+        # One day later is another instant, not the same value spelled differently; a flag off is off.
+        with self.assertRaisesRegex(ValueError, 'Sequence_Export_Start frozen 2026.01.19, ran 1768867200'):
+            tr.check(dict(ran, inputs=dict(ran['inputs'], Sequence_Export_Start='1768867200')), **self.expected(report, values=values))
+        with self.assertRaisesRegex(ValueError, 'Sequence_Export_Enabled frozen true, ran false'):
+            tr.check(dict(ran, inputs=dict(ran['inputs'], Sequence_Export_Enabled='false')), **self.expected(report, values=values))
+
     def test_a_tampered_deal_or_total_breaks_the_reconciliation(self):
         text = fixture_text()
         changed = text.replace('<td>-36.98</td><td>99 962.54</td>', '<td>-26.98</td><td>99 962.54</td>', 1)

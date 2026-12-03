@@ -382,7 +382,10 @@ def check(report, *, values, schema, expert, symbol, period, from_date, to_date,
         problems.append('the report does not list frozen input(s) ' + ', '.join(missing[:8]))
     if unset:
         problems.append('MT5 ran input(s) the frozen SET does not set, not at their default: ' + '; '.join(unset[:8]))
-    differ = [name for name in values if name in reported and not _same_input(name, values[name], reported[name], definitions.get(name))]
+    # A runtime input a run sets on purpose (a hold-up capture's Sequence_Export_*: GOAT-EA#340) is compared by its declared
+    # type, as at its default: MT5 prints a datetime input as epoch seconds.
+    differ = [name for name in values if name in reported and not _same_input(
+        name, values[name], reported[name], definitions.get(name) or RUNTIME_INPUT_DEFAULTS.get(name, (None, None))[1])]
     if differ:
         problems.append('MT5 ran different inputs than the frozen SET: ' + '; '.join(
             '%s frozen %s, ran %s' % (name, values[name].split('||')[0], reported[name]) for name in differ[:8]))

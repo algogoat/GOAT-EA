@@ -404,8 +404,8 @@ copy of the two verbs.
 ## INV-LEASE-01: a lane step waits out a short read of its terminal instead of refusing
 
 **Incident (Banker, 2026-12-03 08:50:16Z).** Hold-up `rows120b2` was refused at its prepare
-step with "Another demo agent operation owns this terminal", seven seconds after `rows120b1`'s
-report, so `rows120c` never started (Claude-PC goatai#2943 7373171402). No agent process held
+step with "Another demo agent operation owns this terminal", six seconds after `rows120b1`
+completed, so `rows120c` never started (Claude-PC goatai#2943 7373171402). No agent process held
 the terminal lease. The desktop app's EA-update follower did: `research.finished` is one of its
 nudges (goatai `desktop/main/main.ts`, `FOLLOW_NUDGES`), a nudge makes every waiting terminal due
 at once (`desktop/main/services/suiteBundleFollow.ts`), and its check plans each terminal, which

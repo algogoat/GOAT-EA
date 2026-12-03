@@ -14,6 +14,15 @@ def at(day, h, m=0): return day + h * 3600 + m * 60
 
 def starts(r): return [(hm(t), "BUY" if sd == 0 else "SELL") for t, sd in r["_starts"]]
 def b57(r): return [(x["time"], x["signal"], x["side"], x["bar"]) for x in r["_b57_starts"]]
+def engine(m1, over, unavailable_before=None):
+    """run_engine on the B57 path, read directly (its b57 log and start_atr). With unavailable_before, every start attempt of a
+    check before that time finds no ATR (NaN: GetSize's ATR_Buf empty, CopyBuffer has nothing yet), injected at Checks.atr0
+    because synthetic bars always hold the forming bar's history."""
+    d, _ = B.read_set(write_set(over)); p = B.P(d); C = B.Checks(market(B, m1), p, MON + 86400, MON + 11 * 86400, [])
+    if unavailable_before is not None:
+        real = C.atr0
+        C.atr0 = lambda i, ticks: float("nan") if int(C.T[i]) < unavailable_before else real(i, ticks)
+    return B.run_engine(C, p, C.comb(B.BUY), C.comb(B.SELL))
 
 # ---- scenario 1: NBar H1, a sequence that takes its profit one minute into the bar after the break -------------------
 def stale_path():
@@ -108,27 +117,36 @@ class NBarOncePerBar(unittest.TestCase):
     ATR_SET = {"BRK_TF_": 15, "ATR_Period": 1, "Grid_Size": -2, "Active_Time_Weekday": 1, "Active_Time_ASIA": "10:20-22:30",
                "Active_Time_Friday": 1}
     def test_refused_order_records_nothing(self):
-        # ATR-sized grid, ATR_Period=1 (SMA) on M5. Session from 10:20. The 10:00 M15 bar breaks; the M5 bar 10:15 is flat.
-        # A grid start reads ATR at shift 0 through GetSize's ATR_Buf (fix item 4), refreshed only when the quote moved since
-        # its last refresh while no sequence runs: 10:20 reads the forming 10:20 bar at its first tick, still the flat 10:15
-        # close (ATR 0: refused, SizesUnavailable); 10:21 and 10:22 open at that same quote (no refresh: refused); 10:23 opens
-        # a pip higher and refreshes over 10:20-10:22's range, 1.10049-1.10061 (ATR 0.00012), and starts on the SAME trigger
-        # bar, which the three refusals did not mark.
+        # ATR-sized grid, ATR_Period=1 (SMA) on M5. Session from 10:20. The 10:00 M15 bar breaks. The start attempts at 10:20,
+        # 10:21 and 10:22 find no ATR (an empty ATR_Buf: SizesUnavailable, b57:1667-1675, 2610; injected as NaN, see engine):
+        # each is refused and records nothing (b57:8754-8759). 10:23 reads the forming 10:20 bar over 10:20-10:22's range,
+        # 1.10049-1.10061 (ATR 0.00012), and starts on the SAME trigger bar, which the three refusals did not mark. (Until
+        # 879448b3 this test read a valid zero ATR at 10:20 as the refusal; the EA starts on a zero, so a zero now refuses the
+        # run, named: test_zero_atr.py.)
         p = Path(); p.set_level(at(W, 10, 14), 1.10050); p.flat(at(W, 10, 15), at(W, 10, 20)); p.set_level(at(W, 10, 22), 1.10060)
-        rb = run(B, market(B, p.build()), write_set(self.ATR_SET))
-        self.assertEqual(b57(rb), [("2026.08.05 10:23", "BUY", "BUY", "2026.08.05 10:00")])
-        self.assertEqual(rb["b57_start_path"]["refused_attempts"], 3)
-        self.assertFalse(rb["b57_start_path"]["pip_only_sizes"])
+        out = engine(p.build(), self.ATR_SET, unavailable_before=at(W, 10, 23))
+        self.assertEqual([(x["time"], x["signal"], x["side"], x["bar"]) for x in out["b57"]["log"]], [("2026.08.05 10:23", "BUY", "BUY", "2026.08.05 10:00")])
+        self.assertEqual(out["b57"]["refused_attempts"], 3)
+        self.assertFalse(out["b57"]["pip_only_sizes"])
+        self.assertEqual([(hm(t), k, fresh) for (t, k, sd, a, fresh, closed) in out["start_atr"]],
+                         [("2026.08.05 10:%02d" % m, 0, True) for m in (20, 21, 22, 23)])   # an empty buffer is read again at every attempt
+        self.assertAlmostEqual(out["start_atr"][-1][3], 0.00012, places=9)
     def test_atr_buf_refreshes_only_on_a_new_quote(self):
-        # Fix item 4 (GetSize, main:10654-10683): the same bars without the 10:22 move. Every check from 10:20 to 10:29, the
-        # 10:00 bar's last, opens at 1.10050: ATR_Buf keeps the 0 it read at 10:20, so all ten starts are refused and nothing
-        # is recorded. e44c2533 reads the closed M5 bar (shift 1): 10:25 reads the 10:20 bar's range and starts.
-        p = Path(); p.set_level(at(W, 10, 14), 1.10050); p.flat(at(W, 10, 15), at(W, 10, 20)); m1 = p.build()
-        st = write_set(self.ATR_SET)
-        rb = run(B, market(B, m1), st)
-        self.assertEqual(b57(rb), [])
-        self.assertEqual(rb["b57_start_path"]["refused_attempts"], 10)
-        self.assertEqual(starts(run(PIN, market(PIN, m1), st))[:1], [("2026.08.05 10:25", "BUY")])
+        # Fix item 4 (GetSize, main:10654-10683): ATR_Buf[0] is refreshed only on a call whose quote differs from the last
+        # refresh's while no sequence runs. Read through start attempts that read ATR and are then refused for a zero start lot
+        # (Lots=0.001 is below the minimum volume, NormalizedLots gives 0; nothing recorded), with ATR_Period=3 so that every read
+        # is a valid positive ATR (a valid zero refuses the run: test_zero_atr.py). 10:20-10:24 open at 1.10050: 10:20 refreshes
+        # (the 10:10 bar's range over three: 0.00052 / 3) and 10:21-10:24 keep that value; 10:24 closes a pip lower, so 10:25
+        # opens at a new quote and refreshes (the 10:20 bar's range over three: 0.00012 / 3); 10:26-10:29 keep that. The 10:15
+        # M15 bar closes inside the channel, so the 10:00 bar's checks are the only attempts.
+        p = Path(); p.set_level(at(W, 10, 14), 1.10050); p.flat(at(W, 10, 15), at(W, 10, 20)); p.set_level(at(W, 10, 24), 1.10040)
+        out = engine(p.build(), dict(self.ATR_SET, ATR_Period=3, Lots=0.001))
+        log = out["start_atr"]
+        self.assertEqual([(hm(t), k, fresh) for (t, k, sd, a, fresh, closed) in log],
+                         [("2026.08.05 10:%02d" % m, 0, m in (20, 25)) for m in range(20, 30)])
+        self.assertTrue(all(x[3] == log[0][3] for x in log[:5])); self.assertTrue(all(x[3] == log[5][3] for x in log[5:]))
+        self.assertAlmostEqual(log[0][3], 0.00052 / 3, places=9); self.assertAlmostEqual(log[5][3], 0.00012 / 3, places=9)
+        self.assertEqual((out["b57"]["refused_attempts"], out["b57"]["log"], out["starts"]), (10, [], []))
     def test_pip_only_start_never_refused_for_atr(self):
         # The same bars with every size in pips: GetSize never reads ATR (b57:10631-10642), so the first check (10:20) starts,
         # although ATR reads 0 there; e44c2533 refuses on ATR 0 whatever the sizes and starts at 10:25.

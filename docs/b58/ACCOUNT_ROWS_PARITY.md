@@ -28,8 +28,8 @@ check sits with B58, as docs/b54 holds B54's first-EX5 checks.
    `PINNED_BUILDS` (`controller/studio_installed_build.py`). Until then the lane refuses `capture_account_rows: false` at
    prepare and again before the launch (`controller/studio_holdup.py`, `_refuse_without_account_rows_input`).
 3. B58 goes on a terminal only when that terminal has no prepared but unfinished seed, catch-up or hold-up batch. Once
-   B58 is installed, a batch prepared before the install stops at its next member launch or resume, whichever controller
-   prepared it: the install rewrites the installation receipt the batch is bound to
+   B58 is installed, a batch prepared before the install can no longer be started, resumed or driven, whichever
+   controller prepared it: the install rewrites the installation receipt the batch is bound to
    (`controller/studio_seed.py:110`, "Seed manifest/installation/schema identity changed"). A batch the old controller
    prepared with B58 already installed is refused as well (`PACKAGE_PREDATES_INPUT_PINNING`: B58 declares the input and
    the batch does not pin it). Either way the batch is prepared again, which re-runs the members that already finished.

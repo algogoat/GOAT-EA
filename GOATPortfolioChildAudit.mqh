@@ -271,6 +271,16 @@ bool GoatChildAuditMaps(const string source,const int mode,const int threshold,c
       {if(!GoatChildAuditAdd(names,values,"BRK_Start_Seq","false")) return false;b55_found=true;}
    }
    // B55:end b55-audit
+   // B58:begin account-rows
+   // B58 (loser-backcast prereg section 8 item 6): the same rule for Sequence_Export_Account_Rows, which WriteSet never
+   // writes: a child that carries it while the SET does not must hold its default (true), as for the other Sequence_Export_*.
+   {
+      bool b58_found=false;
+      for(int i=0;i<ArraySize(names);i++) if(names[i]=="Sequence_Export_Account_Rows") b58_found=true;
+      for(int j=0;j<ArraySize(actual_names) && !b58_found;j++) if(actual_names[j]=="Sequence_Export_Account_Rows")
+      {if(!GoatChildAuditAdd(names,values,"Sequence_Export_Account_Rows","true")) return false;b58_found=true;}
+   }
+   // B58:end account-rows
    if(ArraySize(names)!=ArraySize(actual_names)) return false;
    for(int i=0;i<ArraySize(names);i++)
    {

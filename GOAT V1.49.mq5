@@ -6533,6 +6533,7 @@ int RunAndStoreSet(int rowInd,string mode,bool reportMode,ExportRecord &expArr[]
    mode="Sequence_Export_Enabled="+(capture?"true":"false")+"\nSequence_Export_Id="+captureId+
         "\nSequence_Export_Start="+strT.fromDate+"\nSequence_Export_End="+strT.toDate+
         "\nSequence_Export_Model="+strT.Model+"\n"+mode;
+   mode="Sequence_Export_Account_Rows=true\n"+mode; // B58 account-rows: named, so an export never inherits a hold-up's false from the terminal's tester inputs (GOAT-EA#250)
    string exports[];
 
    if(!StartTester(rowInd,mode,reportMode,startAttempts)) {LogOrPrint(reportMode,"❌ Failed to Configure and/or Start the Strategy Tester after "+IntegerToString(startAttempts)+" start attempt(s). Skipping...",Key,EA_Name,Server); return -1;}

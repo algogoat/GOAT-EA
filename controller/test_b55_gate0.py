@@ -114,9 +114,18 @@ print(json.dumps(dict(files=files, schema=schema, appended=list(APPENDED_INPUTS)
 '''
 
 
+# B58 (account-rows): runtime pins this tree's code adds after B55 (studio_tester_report.RUNTIME_INPUT_DEFAULTS), each at its
+# default. B54's code never pins them, so tree() takes them out, refusing any other value, before the comparison.
+LATER_RUNTIME_PINS = {'Sequence_Export_Account_Rows': 'true'}
+
+
 def tree(raw, schema):
-    return evaluate(raw, schema, read_values, validate_strategy, pinned_tester_inputs, explicit_optimization_inputs,
-                    verify_explicit_inputs, check_tester_init)
+    out = evaluate(raw, schema, read_values, validate_strategy, pinned_tester_inputs, explicit_optimization_inputs,
+                   verify_explicit_inputs, check_tester_init)
+    for name, default in LATER_RUNTIME_PINS.items():
+        if out['pinned'].pop(name, None) != default:
+            raise AssertionError('this tree does not pin ' + name + ' at its default ' + default)
+    return out
 
 
 def _git(*args):

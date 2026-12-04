@@ -6,6 +6,11 @@ sinput string Sequence_Export_Id="";
 sinput datetime Sequence_Export_Start=0;
 sinput datetime Sequence_Export_End=0;
 sinput int Sequence_Export_Model=4;
+// B58:begin account-rows
+// B58 (loser-backcast prereg section 8 item 6): false writes account.csv's header only. Appended after the other
+// Sequence_Export_* inputs; its default reproduces B57. WriteSet never writes it, as it writes none of them.
+sinput bool Sequence_Export_Account_Rows=true;
+// B58:end account-rows
 string g_sequence_export_csv="",g_sequence_export_set="";
 
 bool GoatSeqPathFits(const string path)

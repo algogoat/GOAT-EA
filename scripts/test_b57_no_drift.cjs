@@ -29,6 +29,11 @@
 // no trading path: it changes how four functions close the tester fitness file, the equity CSV and the SET file.
 // brk-start-seq is a trading path with the switch on (scripts/test_b57_brk_start_seq.cjs); with it off, scripts/test_b57_parity.cjs
 // proves the parity with B56 on the harness fixtures (and the native Banker parity on the final EX5 is owed, as for every build).
+// B58 line (goatai docs/preregs/loser-backcast-20261203.md section 8, storage item 6: account-rows): this guard now proves
+// B57's own tree, read from its compiled commit (claude-pc/b57-line 63b7876c, the compile receipt's source_head, whose 42 sources
+// hash to candidate-builds/beta17-B57/identity.json), and that the working tree descends from it, as test_b56_no_drift.cjs proves
+// B56's. scripts/test_b58_no_drift.cjs proves the working tree against B57, so the chain B49a -> B50 -> B53 -> B54 -> B55 -> B56
+// -> B57 -> tree is checked end to end.
 'use strict';
 const path=require('node:path'),crypto=require('node:crypto'),fs=require('node:fs'),assert=require('node:assert/strict'),{execFileSync}=require('node:child_process');
 const ROOT=path.join(__dirname,'..'),B56_SOURCE='5a07056fce93b00656d5a45d7fe36d543660032d';
@@ -62,12 +67,16 @@ const REMOVED={
 const IDENTITY_LINES=['#define   GOAT_BUILD_ID "V1.49-BETA17-57"','#define   GOAT_BUILD_MARKER "B57"'];
 const B56_IDENTITY_LINES=['#define   GOAT_BUILD_ID "V1.49-BETA17-56"','#define   GOAT_BUILD_MARKER "B56"'];
 const HANDLES=['FileTester_handle','FileCSV_handle','FileSET_handle'];
-const read=f=>fs.readFileSync(path.join(ROOT,f));
 const sha=buf=>crypto.createHash('sha256').update(buf).digest('hex');
 const git=args=>execFileSync('git',args,{cwd:ROOT,maxBuffer:64<<20,stdio:['ignore','pipe','ignore']});
 // .mq5/.mqh check out as CRLF (.gitattributes), so a blob hashes as the tree would.
 const checkedOut=(name,data)=>/\.mq[5h]$/.test(name)?Buffer.from(data.toString('utf8').replace(/\r\n/g,'\n').replace(/\n/g,'\r\n'),'utf8'):data;
 const bom=text=>text.replace(/^﻿/,'');
+// B58 line: B57's files as its compiled commit checks them out (the working tree is a B58 descendant; test_b58_no_drift.cjs reads it).
+const B57_TREE='63b7876c2f28c2ee0543aaa730b0088c94ed802f';
+const read=f=>checkedOut(f,git(['show',B57_TREE+':'+f]));
+const existsAtB57=f=>{try{git(['cat-file','-e',B57_TREE+':'+f]);return true;}catch{return false;}};
+git(['merge-base','--is-ancestor',B57_TREE,'HEAD']);   // throws unless the working tree descends from B57
 git(['merge-base','--is-ancestor',B56_SOURCE,'HEAD']);   // throws unless the working tree descends from B56
 const b56=JSON.parse(bom(git(['show',B56_SOURCE+':candidate-builds/beta17-B56/identity.json']).toString('utf8')));
 let checks=0;
@@ -85,7 +94,7 @@ function closure(){
  while(todo.length){
   const f=todo.pop();if(seen.has(f))continue;seen.add(f);
   const text=read(f).toString('utf8').replace(/\/\*[\s\S]*?\*\//g,'').replace(/\/\/[^\n]*/g,'');
-  for(const m of text.matchAll(/^\s*#include\s+"([^"]+)"/gm)){const inc=m[1].replace(/\\/g,'/');if(fs.existsSync(path.join(ROOT,inc)))todo.push(inc);}
+  for(const m of text.matchAll(/^\s*#include\s+"([^"]+)"/gm)){const inc=m[1].replace(/\\/g,'/');if(existsAtB57(inc))todo.push(inc);}
  }
  return [...seen].sort();
 }
@@ -117,7 +126,7 @@ function markedBlocks(lines){
 for(const f of CHANGED){
  const lines=bom(read(f).toString('utf8')).split(/\r\n/);
  const inBlock=markedBlocks(lines);
- const diff=git(['diff','--no-color','--no-ext-diff','-U0',B56_SOURCE,'--',f]).toString('utf8').split('\n');
+ const diff=git(['diff','--no-color','--no-ext-diff','-U0',B56_SOURCE,B57_TREE,'--',f]).toString('utf8').split('\n');
  let newLine=0,hunk=null;const hunks=[],removedLines=[];
  for(const line of diff){
   const h=line.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
@@ -200,4 +209,4 @@ assert.deepEqual(JSON.parse(bom(read('controller/contracts/v149/inputs.json').to
  JSON.parse(bom(git(['show',B56_SOURCE+':controller/contracts/v149/inputs.json']).toString('utf8'))),'inputs.json is B56\'s');
 checks++;
 
-console.log('b57_no_drift: '+checks+' checks passed (B56 '+B56_SOURCE.slice(0,8)+', changed: '+CHANGED.join(', ')+(ADDED.length?'; added: '+ADDED.join(', '):'')+'; handle-reset: 7 closes; brk-start-seq: 3 blocks, 4 guarded call sites; identity V1.49-BETA17-57 B57)');
+console.log('b57_no_drift: '+checks+' checks passed (B57 tree '+B57_TREE.slice(0,8)+' vs B56 '+B56_SOURCE.slice(0,8)+', changed: '+CHANGED.join(', ')+(ADDED.length?'; added: '+ADDED.join(', '):'')+'; handle-reset: 7 closes; brk-start-seq: 3 blocks, 4 guarded call sites; identity V1.49-BETA17-57 B57)');

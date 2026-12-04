@@ -152,7 +152,19 @@ assert.equal(api.GoatChildAuditMaps(original+'Sequence_Export_Model=1\n',0,50,2,
  assert.equal(api.GoatChildAuditMaps(original,0,50,2,child+b54+'BRK_Start_Seq=true\n'+tail,expert),false,'B49a SET, child at BRK_Start_Seq=true');passed++;
  assert.equal(api.GoatChildAuditMaps(original+'BRK_Start_Seq=true\n',0,50,2,child+b54+'BRK_Start_Seq=true\n'+tail,expert),true,'a B55 SET and its child');passed++;
  assert.equal(api.GoatChildAuditMaps(original+'BRK_Start_Seq=true\n',0,50,2,child+b54+b55+tail,expert),false,'a B55 SET, a child with the switch off');passed++;
- assert.equal(api.GoatChildAuditMaps(original+'BRK_Start_Seq=true\n',0,50,2,child+b54+tail,expert),false,'a B55 SET, a B54 child without the input');passed++;}
+ assert.equal(api.GoatChildAuditMaps(original+'BRK_Start_Seq=true\n',0,50,2,child+b54+tail,expert),false,'a B55 SET, a B54 child without the input');passed++;
+ // B58 (account-rows): a B58 child also carries Sequence_Export_Account_Rows, declared after Sequence_Export_Model, which
+ // WriteSet never writes: a SET without it maps only to a child holding true (its default, B57's behaviour); a SET that
+ // carries it is compared exactly, as for the other Sequence_Export_* inputs.
+ const b58=child.replace('Sequence_Export_Model=4\n','Sequence_Export_Model=4\nSequence_Export_Account_Rows=true\n');
+ assert.notEqual(b58,child);
+ assert.equal(api.GoatChildAuditMaps(original,0,50,2,b58+b54+b55+tail,expert),true,'B49a SET, B58 child at the default');passed++;
+ assert.equal(api.GoatChildAuditMaps(original,0,50,2,b58.replace('Account_Rows=true','Account_Rows=false')+b54+b55+tail,expert),false,'B49a SET, child with account rows off');passed++;
+ assert.equal(api.GoatChildAuditMaps(original,0,50,2,child+b54+b55+tail,expert),true,'B49a SET, a B57 child without the input');passed++;
+ assert.equal(api.GoatChildAuditMaps(original+'Sequence_Export_Account_Rows=true\n',0,50,2,b58+b54+b55+tail,expert),true,'a SET naming the default, and its child');passed++;
+ assert.equal(api.GoatChildAuditMaps(original+'Sequence_Export_Account_Rows=false\n',0,50,2,b58+b54+b55+tail,expert),false,'a SET with rows off, a child at the default');passed++;
+ assert.equal(api.GoatChildAuditMaps(original+'Sequence_Export_Account_Rows=false\n',0,50,2,b58.replace('Account_Rows=true','Account_Rows=false')+b54+b55+tail,expert),true,'a SET with rows off, and its child');passed++;
+ assert.equal(api.GoatChildAuditMaps(original+'Sequence_Export_Account_Rows=true\n',0,50,2,child+b54+b55+tail,expert),false,'a SET naming it, a B57 child without the input');passed++;}
 // The merged line (B50 + B51 with B49b): a child carries B50's, B49b's and B51's inputs, in the header's order (each
 // written only when it differs from its default); a SET without them maps only to a child holding every default.
 {const b50='Engine_Mode=0\nSingle_SL_ATR=0.0\nSingle_TP_ATR=0\nSingle_TP_R=0.00\nSingle_Exit_Opposite=false\nSingle_Time_Stop_Bars=0\n'

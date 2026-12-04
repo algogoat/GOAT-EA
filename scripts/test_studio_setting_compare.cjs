@@ -134,6 +134,17 @@ compare(w,a+'\nLedger_Mode=0'+b50Defaults+b49bDefaults+b51Defaults+b54Defaults+'
 compare(w,a+'\nBRK_Start_Seq=false\n',true);
 compare(w,a+'\nLedger_Mode=0'+b50Defaults+b49bDefaults+b51Defaults+b54Defaults+'BRK_Start_Seq=true\n',false,'BRK_Start_Seq');
 compare(w,a+'\nBRK_Start_Seq=true\n',false,'BRK_Start_Seq');
+// B58 (account-rows): Sequence_Export_Account_Rows, declared beside the other Sequence_Export_* inputs, is never in a wanted
+// INI. MT5 reports it at its default (true: every account row written, as B57) and that is accepted; false (account rows
+// off, a hold-up capture's setting the managed launch never asked for), or an axis tuple, is refused.
+assert.ok(!/Sequence_Export_Account_Rows/.test(w+a));
+compare(w,a+'\nSequence_Export_Account_Rows=true\n',true);
+compare(w,a+'\nSequence_Export_Account_Rows=1\n',true);
+compare(w,a+'\nLedger_Mode=0'+b50Defaults+b49bDefaults+b51Defaults+b54Defaults+'BRK_Start_Seq=false\nSequence_Export_Account_Rows=true\n',true);
+for(const value of ['false','0','','True','true||false||0||true||N'])
+ compare(w,a+'\nSequence_Export_Account_Rows='+value+'\n',false,'Sequence_Export_Account_Rows');
+assert.equal(c.GoatStudioFixedInternal('[TesterInputs]|Sequence_Export_Account_Rows','true'),true);count++;
+assert.equal(c.GoatStudioFixedInternal('[Tester]|Sequence_Export_Account_Rows','true'),false);count++;
 compare(w,a.replace(/Risk=500\.0\r?\n/,''),false,'Risk');
 compare(w,a+'\nRisk=500\n',false,'Risk');
 compare(w,a.replace('Risk=500.0','Risk=5e2'),true);

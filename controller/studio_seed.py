@@ -397,7 +397,7 @@ class SeedRunner:
                 raise ValueError('Seed batch '+batch_id+' was prepared before explicit optimization flags ('+str(exc)+
                     '); prepare a new batch ID') from None
         # A package prepared before the input pins (GOAT-EA#250) would reuse its unpinned config: refused before any effect.
-        tester_report.refuse_unpinned_package(batch_id,manifest['members'],self.c.schema,self.COMMAND_PREFIX)
+        tester_report.refuse_unpinned_package(batch_id,manifest['members'],self.c.schema,self.COMMAND_PREFIX,self.c.install)
 
     def _start_refusals(self,batch_id,manifest):
         """A first start's package refusals, before any effect: the ONE place both the drive ('prepared' branch, before

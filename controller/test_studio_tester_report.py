@@ -239,6 +239,62 @@ class ReportTests(unittest.TestCase):
                     self.assertEqual(declared, default, '%s declares %s=%s; the table says %s' % (source, name, declared, default))
                     self.assertEqual(keyword == 'input', bool(definition.get('optimizable')), '%s declares %s as %s' % (source, name, keyword))
 
+    def test_a_pin_added_later_is_required_only_where_the_installed_ea_declares_it(self):
+        """Second reader P1-1 on GOAT-EA#387: Sequence_Export_Account_Rows (B58) is the first pin added since the pins
+        shipped, so every package prepared before it lacks it. A pinned build before B58 does not declare the input: nothing
+        can be inherited and the package is not refused there. From B58 on, and on any EA whose build cannot be stated (not
+        pinned, an activation status that disagrees, an unreadable receipt), the pin is required (fail closed). Every other
+        pin is required on every build. studio_holdup's capture_account_rows gate reads the same declares_runtime_input."""
+        import json
+        from unittest.mock import patch
+        import studio_installed_build
+        from studio_refusal import Refusal
+        self.assertEqual(tr.RUNTIME_INPUT_FIRST_BUILD, {'Sequence_Export_Account_Rows': 58})
+        self.assertLessEqual(set(tr.RUNTIME_INPUT_FIRST_BUILD), set(tr.RUNTIME_INPUT_DEFAULTS))
+        root, sha = Path(self.tmp.name), 'e' * 64
+        install = dict(terminal_data_root=str(root / 'terminal'), common_files_root=str(root / 'common'),
+                       ea_relative_path='GOAT-EA\\GOAT V1.49.ex5', ea_sha256=sha)
+        schema = dict(inputs={})
+        with patch.dict(tr.RUNTIME_INPUT_DEFAULTS):
+            del tr.RUNTIME_INPUT_DEFAULTS['Sequence_Export_Account_Rows']        # 27cc1f0's table
+            base = tr.pinned_tester_inputs({}, schema)
+        head = tr.pinned_tester_inputs({}, schema)
+        configs = {}
+        for name, inputs in (('base', base), ('head', head), ('no-blind', {k: v for k, v in head.items() if k != 'BlindExport'})):
+            configs[name] = root / (name + '.ini')
+            configs[name].write_bytes(('[Tester]\r\nModel=4\r\n[TesterInputs]\r\n'
+                                       + ''.join('%s=%s\r\n' % item for item in inputs.items())).encode('utf-16'))
+
+        def refused(name, where):
+            try:
+                tr.refuse_unpinned_package('b1', [dict(config_path=str(configs[name]))], schema, 'seed', where)
+            except Refusal as refusal:
+                self.assertEqual(refusal.code, tr.PACKAGE_PREDATES_INPUT_PINNING)
+                return refusal.fields['unpinned_inputs']
+            return None
+
+        rows = ['Sequence_Export_Account_Rows']
+        for build, declared in ((None, None), ('V1.49-START-PROTOCOL-ROUTE-30', False), ('V1.49-BETA17-54', False),
+                                ('V1.49-BETA17-57', False), ('V1.49-BETA17-58', True), ('V1.49-BETA17-59', True)):
+            with self.subTest(build=build), patch.dict(studio_installed_build.PINNED_BUILDS, {sha: build} if build else {}):
+                self.assertEqual(tr.declares_runtime_input(install, rows[0]), (declared, build))
+                undeclared = tr.undeclared_runtime_inputs(install)
+                self.assertEqual(undeclared, frozenset(rows) if declared is False else frozenset())
+                self.assertEqual(tr.unpinned_inputs(configs['head'].read_bytes(), schema, undeclared), [])
+                self.assertEqual(tr.unpinned_inputs(configs['base'].read_bytes(), schema, undeclared), [] if declared is False else rows)
+                self.assertEqual((refused('head', install), refused('base', install), refused('no-blind', install)),
+                                 (None, None if declared is False else rows, ['BlindExport']))
+        self.assertEqual(tr.unpinned_inputs(configs['base'].read_bytes(), schema), rows)        # no build given: every pin
+        with patch.dict(studio_installed_build.PINNED_BUILDS, {sha: 'V1.49-BETA17-57'}):
+            # The build cannot be stated: an unreadable receipt, or a fresh activation status naming another build.
+            for unreadable in (None, {}, dict(ea_sha256=sha)):
+                with self.subTest(receipt=unreadable):
+                    self.assertEqual((tr.declares_runtime_input(unreadable, rows[0]), refused('base', unreadable)), ((None, None), rows))
+            status = root / 'common' / 'GOAT' / 'activation-status-terminal.json'
+            status.parent.mkdir(parents=True)
+            status.write_text(json.dumps(dict(buildId='V1.49-BETA17-58', observedAtUtc=1_800_000_000)), encoding='utf-8')
+            self.assertEqual((tr.declares_runtime_input(install, rows[0]), refused('base', install)), ((None, None), rows))
+
     def test_values_compare_by_type_not_by_spelling(self):
         report = self.read()
         values = dict(report['inputs'], Risk='500.0||100||10||900||N', Grid_Exponent='1.00000000')

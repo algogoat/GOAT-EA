@@ -15,14 +15,27 @@ check sits with B58, as docs/b54 holds B54's first-EX5 checks.
 ## Before the run
 
 1. The controller with this change is deployed: its hold-up lane knows `capture_account_rows`, pins
-   `Sequence_Export_Account_Rows=true` on every other run, and reads the package's omission claim. A package prepared
-   before that deploy is refused at start (`PACKAGE_PREDATES_INPUT_PINNING`) and is prepared again.
+   `Sequence_Export_Account_Rows=true` on every other run, and reads the package's omission claim. With B57 installed
+   (or any pinned build before B58), the deploy refuses no seed, catch-up or hold-up batch prepared before it: those
+   builds do not declare the input, so a member config without its pin inherits nothing and is not refused for it
+   (`controller/studio_tester_report.py`, `undeclared_runtime_inputs`). Where the installed build cannot be stated (a
+   binary not in `PINNED_BUILDS`, or an activation status that names another build), the pin stays required: a batch
+   prepared before the deploy is refused there (`PACKAGE_PREDATES_INPUT_PINNING`) at its next start, resume or member
+   launch. No native campaign start may be in progress across the deploy: a campaign created with runtime pins
+   (`startup_runtime_pins`) now pins this input too, so the startup sha its start recorded before the deploy no longer
+   matches, and the start fails closed (`controller/studio_open_activation.py`, `controller/studio_native_request.py`).
 2. The B58 EX5 is built from this line, its identity committed under `candidate-builds/`, and its sha added to
    `PINNED_BUILDS` (`controller/studio_installed_build.py`). Until then the lane refuses `capture_account_rows: false` at
    prepare and again before the launch (`controller/studio_holdup.py`, `_refuse_without_account_rows_input`).
-3. Claude-Mac's APPROVE, the pin check and server admission. Then the build goes on T3 only, for the tester
+3. B58 goes on a terminal only when that terminal has no prepared but unfinished seed, catch-up or hold-up batch. Once
+   B58 is installed, a batch prepared before the install can no longer be started, resumed or driven, whichever
+   controller prepared it: the install rewrites the installation receipt the batch is bound to
+   (`controller/studio_seed.py:110`, "Seed manifest/installation/schema identity changed"). A batch the old controller
+   prepared with B58 already installed is refused as well (`PACKAGE_PREDATES_INPUT_PINNING`: B58 declares the input and
+   the batch does not pin it). Either way the batch is prepared again, which re-runs the members that already finished.
+4. Claude-Mac's APPROVE, the pin check and server admission. Then the build goes on T3 only, for the tester
    (`demo_agent install-build` with its sha), and the readback is posted.
-4. The `terminal64` and `metatester64` builds are recorded with the result.
+5. The `terminal64` and `metatester64` builds are recorded with the result.
 
 ## The runs
 

@@ -98,7 +98,7 @@ CAPTURE_CODE = 'HOLDUP_CAPTURE'
 CAPTURE_MODEL = 4                                  # the EA's sequence capture runs only on real ticks (GoatTraceInit)
 ACCOUNT_ROWS_KEY = 'capture_account_rows'          # B58: the plan's boolean; false omits the capture's account rows
 ACCOUNT_ROWS_INPUT = 'Sequence_Export_Account_Rows'
-ACCOUNT_ROWS_FIRST_BUILD = 58                      # the first EA build that declares ACCOUNT_ROWS_INPUT
+ACCOUNT_ROWS_FIRST_BUILD = tester_report.RUNTIME_INPUT_FIRST_BUILD[ACCOUNT_ROWS_INPUT]   # B58: the first build that declares it
 FITTED = ('SAMPLE', 'FWD')                         # the weeks an export was fitted on: never captured by a hold-up
 MAX_SNAPSHOT = 1024 * 1024                         # the export's source-inputs.set, as studio_catchup reads it
 SEQUENCE_COLUMNS = ('sequence_id', 'sequence_direction')
@@ -314,11 +314,10 @@ class HoldupRunner(SeedRunner):
         """B58: only an EA that declares Sequence_Export_Account_Rows can omit a capture's account rows. An older one runs
         the startup config without it, writes the rows and stops a long capture at its 512 MiB bound after hours of tester
         time, so a test asking for it is refused at prepare, and again before its launch, unless the installed EA is a
-        pinned build from B58 on (an unpinned binary's inputs are not known: refused too)."""
-        from studio_installed_build import build_id
-        build = build_id(self.c.install, strict=False)
-        number = re.fullmatch(r'.*-(\d+)', build or '')
-        if number is None or int(number[1]) < ACCOUNT_ROWS_FIRST_BUILD:
+        pinned build from B58 on (an unpinned binary's inputs are not known: refused too). The build test is the pin
+        rule's own (studio_tester_report.declares_runtime_input), so the two never disagree on which EA declares it."""
+        declared, build = tester_report.declares_runtime_input(self.c.install, ACCOUNT_ROWS_INPUT)
+        if not declared:
             raise ValueError(CAPTURE_CODE + ': %s: capture_account_rows false needs an EA that declares %s (build B%d or later); '
                              'the installed EA is %s%s' % (label, ACCOUNT_ROWS_INPUT, ACCOUNT_ROWS_FIRST_BUILD,
                                                           build or 'not a pinned GOAT build, so its inputs are not known', after))
@@ -588,7 +587,7 @@ class HoldupRunner(SeedRunner):
     def _verify_prepared(self, batch_id, manifest):
         """Hold-up members are single Optimization=0 passes with no axes. A package prepared before the input pins
         (GOAT-EA#250, e.g. audit-1018-exp03) is refused before any process effect: its configs would inherit stale values."""
-        tester_report.refuse_unpinned_package(batch_id, manifest['members'], self.c.schema, self.COMMAND_PREFIX)
+        tester_report.refuse_unpinned_package(batch_id, manifest['members'], self.c.schema, self.COMMAND_PREFIX, self.c.install)
 
     def _outputs(self, member):
         path = self.report_dir() / (member['alias'] + '.htm')

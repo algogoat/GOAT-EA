@@ -271,6 +271,34 @@ RUNTIME_INPUT_DEFAULTS = {
     'Sequence_Export_Account_Rows': ('true', dict(type='bool')),
 }
 
+# The first EA build that declares an entry added to RUNTIME_INPUT_DEFAULTS after the pins shipped (GOAT-EA#250/#252,
+# 2026-10-18), by the number after the build ID's last hyphen (V1.49-BETA17-58: 58). A pinned build before it does not
+# declare the input, so a startup config without that pin inherits nothing there and unpinned_inputs does not require it;
+# a build that cannot be stated requires it (fail closed). studio_holdup's capture_account_rows gate reads the same test.
+RUNTIME_INPUT_FIRST_BUILD = {'Sequence_Export_Account_Rows': 58}
+
+
+def declares_runtime_input(install, name):
+    """(declared, build ID) of the installed EA for a RUNTIME_INPUT_FIRST_BUILD input: True for a pinned build from the
+    input's first build on, False for a pinned build before it, None when the build cannot be stated (a binary not in
+    PINNED_BUILDS, a pre-B38 EA, an activation status that disagrees, an unreadable receipt) or carries no number.
+    The one build test behind the pin rule (undeclared_runtime_inputs) and studio_holdup's capture_account_rows gate."""
+    from studio_installed_build import build_id
+    try:
+        build = build_id(install, strict=False)
+    except (KeyError, TypeError, AttributeError):        # an unreadable receipt states no build (studio_installed_build.public)
+        build = None
+    number = re.fullmatch(r'.*-(\d+)', build or '')
+    if number is None:
+        return None, build
+    return int(number[1]) >= RUNTIME_INPUT_FIRST_BUILD[name], build
+
+
+def undeclared_runtime_inputs(install):
+    """The RUNTIME_INPUT_FIRST_BUILD inputs the installed EA provably does not declare (a pinned build before the input's
+    first build). An EA whose build cannot be stated declares none provably, so every pin stays required (fail closed)."""
+    return frozenset(name for name in RUNTIME_INPUT_FIRST_BUILD if declares_runtime_input(install, name)[0] is False)
+
 
 def omitted_input_defaults(values, schema):
     """{name: default} for every input this build declares that the frozen SET omits, in SET spelling: the contract's
@@ -291,10 +319,12 @@ def omitted_input_defaults(values, schema):
 PACKAGE_PREDATES_INPUT_PINNING = 'PACKAGE_PREDATES_INPUT_PINNING'
 
 
-def unpinned_inputs(config, schema):
+def unpinned_inputs(config, schema, undeclared=()):
     """Inputs this build declares that a persisted startup config (UTF-16 bytes) does not set: [] for a config written
     with the pins (GOAT-EA#250), the omitted names for one prepared before them. Run before every launch (Codex P1 on
-    GOAT-EA#252): a package prepared earlier would otherwise reuse its unpinned config and inherit stale values."""
+    GOAT-EA#252): a package prepared earlier would otherwise reuse its unpinned config and inherit stale values.
+    ``undeclared`` (undeclared_runtime_inputs): inputs the installed EA provably does not declare. A config without their
+    pin inherits nothing, so they are not required."""
     section, inputs = None, set()
     for line in config.decode('utf-16').splitlines():
         stripped = line.strip()
@@ -302,14 +332,20 @@ def unpinned_inputs(config, schema):
             section = stripped[1:-1]
         elif section == 'TesterInputs' and '=' in line:
             inputs.add(line.split('=', 1)[0])
-    return sorted(omitted_input_defaults(dict.fromkeys(inputs, ''), schema))
+    return sorted(set(omitted_input_defaults(dict.fromkeys(inputs, ''), schema)) - set(undeclared))
 
 
-def refuse_unpinned_package(batch_id, members, schema, kind):
-    """Refuse (structured, before any process effect) a package whose member configs predate the input pins."""
+def refuse_unpinned_package(batch_id, members, schema, kind, install):
+    """Refuse (structured, before any process effect) a package whose member configs predate the input pins.
+
+    ``install``: the installation receipt the runner verified against the installed EX5 just before this call (every
+    _verify_prepared follows SeedRunner._read), read for the build only. A pin the installed EA provably does not declare
+    is not required, so a deploy that adds a pin (Sequence_Export_Account_Rows, B58) does not refuse the packages prepared
+    before it on a build that ignores the pin (B57 and earlier; second reader P1-1 on GOAT-EA#387)."""
     from pathlib import Path
+    undeclared = undeclared_runtime_inputs(install)
     for member in members:
-        missing = unpinned_inputs(Path(member['config_path']).read_bytes(), schema)
+        missing = unpinned_inputs(Path(member['config_path']).read_bytes(), schema, undeclared)
         if missing:
             from studio_refusal import Refusal
             # Plain words for a beginner (Claude-Mac goatai#2587 6253445446): what happened, that nothing ran, and the one step.

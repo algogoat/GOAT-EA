@@ -1446,7 +1446,7 @@ class CatchupRunner(SeedRunner):
         """Catch-up members are single Optimization=0 passes with no axes, so saved tester-profile optimize flags cannot
         add a search axis. A package prepared before the input pins (GOAT-EA#250) would reuse its unpinned config and
         inherit the terminal's last-used values (Mode_News, export): refused before any process effect (Codex P1 #252)."""
-        tester_report.refuse_unpinned_package(batch_id, manifest['members'], self.c.schema, self.COMMAND_PREFIX)
+        tester_report.refuse_unpinned_package(batch_id, manifest['members'], self.c.schema, self.COMMAND_PREFIX, self.c.install)
 
     def _before_start(self, spec):
         """Stage the EA's capture input snapshot (GoatTraceInit refuses without it). Create-only.

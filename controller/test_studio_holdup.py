@@ -1025,6 +1025,92 @@ class HoldupTests(unittest.TestCase):
             self.runner.start('h1', 60)
         self.assertFalse(self.starts or self.common('GOATSequencePending').exists())
 
+    # Second reader P1-1 on GOAT-EA#387: the Sequence_Export_Account_Rows pin is the first one added since the pins shipped,
+    # so every package prepared before this controller lacks it. Where the installed EA does not declare the input (a
+    # pinned build before B58) nothing can be inherited and the package keeps running; from B58 on, and wherever the
+    # installed build cannot be stated, it is refused as before (fail closed).
+    BASE_BUILDS = ((None, False), ('V1.49-BETA17-54', True), ('V1.49-BETA17-56', True), ('V1.49-BETA17-57', True),
+                   (B58, False), ('V1.49-BETA17-59', False))      # (installed build, a package prepared by 27cc1f0 runs)
+
+    def base_and_head_configs(self):
+        """A member startup config as 27cc1f0 (the controller before this one) and as this head write it. 27cc1f0's
+        RUNTIME_INPUT_DEFAULTS is this table less the Sequence_Export_Account_Rows entry, so its pinned_tester_inputs is
+        this one's under that table (checked against the 27cc1f0 blob itself, b69b6266, in the PR's fix notes)."""
+        with patch.dict(tr.RUNTIME_INPUT_DEFAULTS):
+            del tr.RUNTIME_INPUT_DEFAULTS['Sequence_Export_Account_Rows']
+            base = tr.pinned_tester_inputs(self.values, self.c.schema)
+        head = tr.pinned_tester_inputs(self.values, self.c.schema)
+        self.assertEqual([item for item in head.items() if item[0] != 'Sequence_Export_Account_Rows'], list(base.items()))
+        configs = {}
+        for name, inputs in (('base', base), ('head', head)):
+            configs[name] = self.root / (name + '.ini')
+            configs[name].write_bytes(('[Tester]\r\nOptimization=0\r\nModel=4\r\n[TesterInputs]\r\n'
+                                       + ''.join('%s=%s\r\n' % item for item in inputs.items())).encode('utf-16'))
+        return configs
+
+    def test_b58_a_package_prepared_before_the_pin_is_refused_only_where_the_ea_declares_the_input(self):
+        """Each runner's own check, run before a start, a resume and every member launch (_verify_prepared): a config the
+        head writes passes on every build; one 27cc1f0 wrote passes on B54, B56 and B57 and is refused, naming only that
+        pin, on B58, B59 and an EA whose build is not known."""
+        from studio_refusal import Refusal
+        from studio_seed import SeedRunner
+        configs = self.base_and_head_configs()
+        for build, base_runs in self.BASE_BUILDS:
+            if build:
+                self.pin_build(build)
+            for cls, prefix in ((SeedRunner, 'seed'), (studio_catchup.CatchupRunner, 'catchup'), (HoldupRunner, 'holdup')):
+                def check(config):
+                    manifest = dict(members=[dict(config_path=str(config), values={}, axes={})])
+                    return cls._verify_prepared(SimpleNamespace(c=self.c, COMMAND_PREFIX=prefix), 'old1', manifest)
+                with self.subTest(build=build, runner=prefix):
+                    self.assertIsNone(check(configs['head']))
+                    if base_runs:
+                        self.assertIsNone(check(configs['base']))
+                        continue
+                    with self.assertRaises(Refusal) as caught:
+                        check(configs['base'])
+                    self.assertEqual((caught.exception.code, caught.exception.fields['kind'], caught.exception.fields['unpinned_inputs']),
+                                     (tr.PACKAGE_PREDATES_INPUT_PINNING, prefix, ['Sequence_Export_Account_Rows']))
+
+    def as_prepared_by_the_base(self, batch_id):
+        """The batch as 27cc1f0 prepared it: each member config without its Sequence_Export_Account_Rows pin (the last
+        [TesterInputs] line this head adds), the hashes re-bound in the manifest and the state."""
+        from studio_bridge import write_json
+        root = self.runner.path(batch_id)
+        manifest = read_json(root / 'manifest.json')
+        for member in manifest['members']:
+            config = Path(member['config_path'])
+            text = config.read_bytes().decode('utf-16')
+            self.assertTrue(text.endswith('\r\nSequence_Export_Account_Rows=true\r\n'))
+            config.write_bytes(text[:-len('Sequence_Export_Account_Rows=true\r\n')].encode('utf-16'))
+            member['config_sha256'] = hashlib.sha256(config.read_bytes()).hexdigest()
+        write_json(root / 'manifest.json', manifest)
+        write_json(root / 'state.json', dict(read_json(root / 'state.json'),
+                                             manifest_sha256=hashlib.sha256((root / 'manifest.json').read_bytes()).hexdigest()))
+        return manifest
+
+    def test_b58_a_batch_prepared_before_the_deploy_runs_on_b57_and_is_refused_on_b58(self):
+        """The P1-1 scenario through the real drive: a batch prepared on B57 by 27cc1f0 starts and its member launches
+        under this controller; the same batch with B58 installed is refused before anything starts, still 'prepared'."""
+        from studio_refusal import Refusal
+        self.pin_build('V1.49-BETA17-57')
+        self.runner.prepare('h1', self.plan())
+        member = self.as_prepared_by_the_base('h1')['members'][0]
+        self.pin_build(self.B58)
+        with self.assertRaises(Refusal) as caught:
+            self.runner.start('h1', 60)
+        self.assertEqual((caught.exception.code, caught.exception.fields['unpinned_inputs']),
+                         (tr.PACKAGE_PREDATES_INPUT_PINNING, ['Sequence_Export_Account_Rows']))
+        self.assertEqual((self.starts, self.closes, self.runner.status('h1')['status']), ([], [], 'prepared'))
+        self.pin_build('V1.49-BETA17-57')
+        self.auto = True
+        state = self.runner.start('h1', 60)
+        self.assertEqual((state['status'], self.starts), ('completed', [member['config_path']]))
+        self.assertNotIn('Sequence_Export_Account_Rows', Path(member['config_path']).read_bytes().decode('utf-16'))
+        result = read_json(state['members'][0]['result']['path'])
+        self.assertEqual((result['status'], result['identity']['installed_build_id']), ('verified_holdup_test', 'V1.49-BETA17-57'))
+        self.assertTrue(all(result['checks'].values()))
+
     def test_b58_a_capture_without_account_rows_is_kept_and_says_so(self):
         self.pin_build(self.B58)
         omitted = []

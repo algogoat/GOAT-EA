@@ -2,9 +2,9 @@
 
 Each rule, each boundary (0.025%-of-deposit / 2%-of-net swap, $0.01 money, 10% max DD) and its direction, each failure cause, the first failing rule,
 every verdict branch and every stamp (comparable_rebased, requalify, not_comparable, historyBasis,
-tickHistoryDrift, firstFailingRule / firstDifference, the re-based windows with no splice) is weakened in a
-temporary copy of controller/, and controller/test_studio_catchup_rebase.py or test_studio_catchup_verdict.py
-must fail. The repository is never modified. Works with an embedded Python that ignores cwd (sys.path is set
+tickHistoryDrift, firstFailingRule / firstDifference, the re-based windows with no splice) and B58's account.csv
+without rows (not measured, never passed) is weakened in a temporary copy of controller/, and
+controller/test_studio_catchup_rebase.py or test_studio_catchup_verdict.py must fail. The repository is never modified. Works with an embedded Python that ignores cwd (sys.path is set
 here). GOAT_MUTATION_TMP may name the scratch folder.
 """
 import os
@@ -145,6 +145,16 @@ MUTATIONS = [
     ('gates not stamped with their basis', CATCHUP, "            result.update(evidenceBasis='retest', comparison=comparison,",
      "            result.update(comparison=comparison,"),
     ('drift not redacted inside a lock', 'studio_heldout_guard.py', "    'rebase', 'tickHistoryDrift', 'rebasedWindows', 'firstDifference',\n", ''),
+    # B58: an account.csv without rows (Sequence_Export_Account_Rows=false writes its header alone) is not measured, never passed.
+    ('a header-only account.csv read as measured', RULE,
+     "            if name == 'account' and next(iter(read_account(path)), None) is None:", "            if False:"),
+    ('rows omitted by the capture named as merely absent', RULE, "ROWS_OMITTED if said else NO_ACCOUNT_ROWS", "NO_ACCOUNT_ROWS"),
+    ('the money rules not told why', RULE,
+     "            why = next((m for m in missing if m.endswith((ROWS_OMITTED, NO_ACCOUNT_ROWS))), why)", "            pass"),
+    ('unmeasured balance and equity pass', RULE, "            rules.append(_rule(name, False, 'not measured (%s)' % why))",
+     "            rules.append(_rule(name, True, 'not measured (%s)' % why))"),
+    ('no account row before the cut passes both money rules', RULE,
+     "        if money['rows'] == 0 and money['balance']['ok'] and money['equity']['ok']:", "        if False:"),
 ]
 
 

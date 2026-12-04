@@ -42,7 +42,9 @@ point value. The capture's account.csv records balance and equity at fixed momen
 every trading event, identical in both runs when the behaviour is identical. The EA writes each moment's
 marks (per sequence: realized swap, floating swap) just before its account row, under one ordinal counter,
 so the swap "at that row" is exact: every mark with a smaller ordinal. Account rows that do not line up (a
-different event or minute) fail both money rules.
+different event or minute) fail both money rules. B58: an account.csv with no row (a capture run with
+Sequence_Export_Account_Rows=false writes its header only) fails the capture rule, and the money rules are not
+measured, never passed on zero rows; so are they when neither run has an account row before the cut.
 
 The original span is [original start, cut) where cut is the original's last equity minute: the original
 force-closed its positions there, so that minute is excluded from both runs, as in ``reproduction``.
@@ -95,6 +97,11 @@ MAX_MARKS_CSV = 512 * 1024 * 1024
 MAX_ACCOUNT_CSV = 512 * 1024 * 1024
 FIXTURE = 'fixtures/catchup-rebase-cases.json'
 NO_LOSS = 'no losing deals'
+# B58 (goatai loser-backcast prereg section 8, storage item 6): an account.csv with no row, omitted on purpose by a capture
+# run with Sequence_Export_Account_Rows=false (its package says so) or not, leaves the balance and equity rules not
+# measured: they are never passed on zero rows.
+ROWS_OMITTED = 'account.csv rows omitted by the capture (Sequence_Export_Account_Rows=false)'
+NO_ACCOUNT_ROWS = 'account.csv holds no account rows'
 
 
 def _dec(value):
@@ -344,6 +351,10 @@ def behaviour_check(original, retest, cut_msc, *, deposit=None):
         except (OSError, ValueError, KeyError, IndexError, ArithmeticError, csv.Error) as exc:   # a malformed streamed row
             unreadable = dict(ok=False, first=dict(reason='account.csv unreadable (%s)' % exc), max_residual=None)
             money = dict(balance=unreadable, equity=unreadable, rows=None)
+        if money['rows'] == 0 and money['balance']['ok'] and money['equity']['ok']:
+            # B58: no account row before the cut on either run: nothing was compared, so neither rule passes on zero rows.
+            unmeasured = dict(ok=False, first=dict(reason='not measured: no account rows before the cut'), max_residual=None)
+            money = dict(balance=unmeasured, equity=unmeasured, rows=0)
         for name, what in (('balance', 'realized swap'), ('equity', 'cumulative swap')):
             item = money[name]
             if item['ok']:
@@ -355,8 +366,11 @@ def behaviour_check(original, retest, cut_msc, *, deposit=None):
                     name, first['difference'], first['time'], what, first['swapDifference'], first['residual'])
                 rules.append(_rule(name, False, detail, first=first, rows=money['rows'], max_residual=_num(item['max_residual'])))
     else:
+        why = '%s missing' % ('account.csv' if marks else 'marks.csv')
+        if marks:   # B58: rows omitted by the capture, or none, are named as such
+            why = next((m for m in missing if m.endswith((ROWS_OMITTED, NO_ACCOUNT_ROWS))), why)
         for name in ('balance', 'equity'):
-            rules.append(_rule(name, False, 'not measured (%s missing)' % ('account.csv' if marks else 'marks.csv')))
+            rules.append(_rule(name, False, 'not measured (%s)' % why))
     # max_dd, on the export equity CSV
     a = equity_figures([row for row in original['rows'] if _msc(row[0]) < cut_msc])['max_dd']
     b = equity_figures([row for row in retest['rows'] if _msc(row[0]) < cut_msc])['max_dd']
@@ -588,8 +602,13 @@ def read_run(deals_csv, rows, cut_msc):
             continue
         try:
             run[name] = readers[name](path, cut_msc) if name in readers else read_account(_bounded(path, MAX_ACCOUNT_CSV))
-            if name == 'account':
-                next(iter(read_account(path)), None)   # the header and first row read now, so a bad file is a missing capture
+            # The header and first row read now, so a bad file is a missing capture. B58: and a file with no row is one too
+            # (named as omitted when its package says so: studio_evidence.read_capture checks that claim).
+            if name == 'account' and next(iter(read_account(path)), None) is None:
+                from studio_evidence import ACCOUNT_ROWS_OMITTED, read_capture
+                run['account'] = None
+                said = (read_capture(folder, None) or {}).get('account_rows') == ACCOUNT_ROWS_OMITTED
+                run['missing'].append(ROWS_OMITTED if said else NO_ACCOUNT_ROWS)
         except (OSError, ValueError, KeyError, IndexError, ArithmeticError, csv.Error) as exc:
             run['missing'].append('%s.csv unreadable (%s)' % (name, exc))
     return run

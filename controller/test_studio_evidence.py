@@ -135,6 +135,126 @@ class ReadExportTests(FixtureCase):
         self.assertEqual(ev.server_msc(date(2026, 10, 2)), 1790899200000)
 
 
+class AccountRowsTests(unittest.TestCase):
+    """B58 (goatai loser-backcast prereg section 8, storage item 6): a capture run with Sequence_Export_Account_Rows=false
+    writes account.csv's header only and says so in its manifest and completion.csv. The package is read as omitted only
+    when both say so with one count beside a header-only account.csv; anything else fails closed. A package that says
+    nothing is read as before: its account.csv is not opened."""
+
+    def setUp(self):
+        from datetime import date
+        from test_studio_catchup_verdict import daily, make_unit, omit_account_rows, trading
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.rows = daily(date(2026, 1, 5), date(2026, 2, 27), 10000, 5)
+        self.unit = lambda name, **kw: make_unit(Path(self.tmp.name) / name, rows=self.rows,
+                                                 deals=trading(date(2026, 1, 5), date(2026, 2, 27), 1, 2.0), **kw)
+        self.omit = omit_account_rows
+        self.units = 0
+
+    def package(self, set_path):
+        return Path(str(set_path)[:-4] + '.goatseq')
+
+    def edit(self, path, old, new):
+        text = path.read_text(encoding='utf-8')
+        self.assertIn(old, text)
+        path.write_text(text.replace(old, new, 1), encoding='utf-8')
+
+    def test_a_package_that_says_nothing_is_read_as_before_without_opening_account_csv(self):
+        set_path = self.unit('plain')
+        before = ev.read_capture(self.package(set_path), None)
+        self.assertNotIn('account_rows', before)
+        self.assertNotIn('account_rows_omitted', before)
+        (self.package(set_path) / 'account.csv').unlink()        # never opened: the committed fixtures carry none
+        self.assertEqual(ev.read_capture(self.package(set_path), None), before)
+        self.assertEqual(ev.account_rows(self.package(set_path), {}, {}), (ev.ACCOUNT_ROWS_WRITTEN, None))
+
+    def test_an_omission_said_in_both_places_beside_the_header_is_read(self):
+        set_path = self.unit('omitted')
+        package, count = self.omit(set_path)
+        self.assertEqual(count, len(self.rows))
+        self.assertEqual((package / 'account.csv').read_bytes(), (ev.ACCOUNT_HEADER + '\r\n').encode('utf-8'))
+        capture = ev.read_capture(package, None)
+        self.assertTrue(capture['complete'])
+        self.assertEqual((capture['account_rows'], capture['account_rows_omitted']), ('omitted', count))
+        export = ev.read_export(set_path)
+        self.assertEqual((export['problems'], export['evidence_end_source']), ([], 'capture'))
+        self.assertEqual(export['capture']['account_rows'], 'omitted')
+
+    def refused(self, mutate, pattern):
+        self.units += 1
+        set_path = self.unit('refused%d' % self.units)
+        package, count = self.omit(set_path)
+        mutate(package, count)
+        with self.assertRaisesRegex(ValueError, pattern):
+            ev.read_capture(package, None)
+        export = ev.read_export(set_path)
+        self.assertIsNone(export['capture'])
+        self.assertRegex(export['problems'][0], '^Sequence package unreadable: ' + pattern)
+
+    def test_an_omission_said_in_one_place_only_is_refused(self):
+        def manifest_only(package, count):
+            self.edit(package / 'completion.csv', 'account_rows,omitted\naccount_rows_omitted,%d\n' % count, '')
+        def completion_only(package, count):
+            manifest = json.loads((package / 'manifest.json').read_text(encoding='utf-8'))
+            del manifest['sampling']['accountRows'], manifest['sampling']['accountRowsOmitted']
+            (package / 'manifest.json').write_text(json.dumps(manifest), encoding='utf-8')
+        for mutate in (manifest_only, completion_only):
+            with self.subTest(mutate.__name__):
+                self.refused(mutate, 'Sequence package account rows: the manifest says')
+
+    def test_an_omission_with_another_word_or_count_is_refused(self):
+        def sampling(**change):
+            def mutate(package, count):
+                manifest = json.loads((package / 'manifest.json').read_text(encoding='utf-8'))
+                manifest['sampling'].update({k: (v(count) if callable(v) else v) for k, v in change.items()})
+                (package / 'manifest.json').write_text(json.dumps(manifest), encoding='utf-8')
+            return mutate
+        cases = dict(manifest_word=sampling(accountRows='sampled'), count_as_text=sampling(accountRowsOmitted=lambda n: str(n)),
+                     count_negative=sampling(accountRowsOmitted=-1), count_as_bool=sampling(accountRowsOmitted=True),
+                     counts_disagree=sampling(accountRowsOmitted=lambda n: n + 1),
+                     completion_word=lambda package, count: self.edit(package / 'completion.csv', 'account_rows,omitted', 'account_rows,written'))
+        for name, mutate in cases.items():
+            with self.subTest(name):
+                self.refused(mutate, 'Sequence package account rows: the manifest says')
+
+    def test_an_omission_beside_rows_or_no_header_is_refused(self):
+        row = '1,1767607200000,1767607200000,minute,10000,10000,0,0,0,0,0,0,0\r\n'
+        cases = dict(rows=(lambda package, count: (package / 'account.csv').write_bytes((ev.ACCOUNT_HEADER + '\r\n' + row).encode('utf-8')),
+                           'account.csv holds rows'),
+                     missing=(lambda package, count: (package / 'account.csv').unlink(), 'account.csv is missing'),
+                     other_header=(lambda package, count: (package / 'account.csv').write_bytes(b'ordinal,balance\r\n'),
+                                   "account.csv does not start with the EA's account header"))
+        for name, (mutate, pattern) in cases.items():
+            with self.subTest(name):
+                self.refused(mutate, 'Sequence package account rows: the package says they were omitted, but ' + pattern)
+
+    def test_an_incomplete_capture_keeps_its_own_reason(self):
+        set_path = self.unit('incomplete', complete=False)
+        package, count = self.omit(set_path)
+        self.edit(package / 'completion.csv', 'account_rows,omitted\n', '')
+        capture = ev.read_capture(package, None)
+        self.assertEqual((capture['complete'], capture['reason']), (False, '2000000 row resource limit exceeded'))
+        self.assertNotIn('account_rows', capture)
+
+    def test_account_csv_rows_reads_only_its_head(self):
+        path = Path(self.tmp.name) / 'account.csv'
+        header = ev.ACCOUNT_HEADER.encode('utf-8')
+        for raw, expected in ((header + b'\r\n', False), (header, False), (b'\xef\xbb\xbf' + header + b'\n', False),
+                              (header + b'\r\n\r\n', False), (header + b'\r\n1,2,3\r\n', True),
+                              (header + b'\r\n' + b'\r\n' * ev.ACCOUNT_HEAD_BYTES, True)):
+            with self.subTest(raw=raw[-12:]):
+                path.write_bytes(raw)
+                self.assertIs(ev.account_csv_rows(path), expected)
+        for raw in (b'', b'ordinal,server_time_msc\r\n1,2\r\n'):
+            path.write_bytes(raw)
+            with self.assertRaisesRegex(ValueError, "does not start with the EA's account header"):
+                ev.account_csv_rows(path)
+        path.unlink()
+        with self.assertRaisesRegex(ValueError, 'account.csv is missing'):
+            ev.account_csv_rows(path)
+
+
 class ScanTests(FixtureCase):
     def test_sources_of_every_shape(self):
         whole = ev.collect_sets([self.root])

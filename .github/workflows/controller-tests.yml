@@ -38,7 +38,7 @@ concurrency:
 #           test_b50_no_drift, test_b50_parity, test_b50_single, test_b50_clock,
 #           test_b50_exits, test_b50_integration,
 #           test_b51_no_drift, test_b54_no_drift, test_b55_no_drift, test_b56_no_drift, test_b51_parity, test_b51_random, test_b51_modify,
-#           test_b51_partial,
+#           test_b51_partial, test_b58_no_drift, test_b58_account_rows,
 #           test_b49b_f7, test_b49b_f5, test_b49b_f3,
 #           test_b49b_f3b, test_b49b_f6, test_b49b_f4, test_b49b_lag, test_b49b_f8,
 #           test_b49b_f1, test_b52_review, test_hunt_sets_init, test_b54_gate0, test_b54_init, test_b54_breakout, test_b54_orb,
@@ -119,6 +119,8 @@ jobs:
           # B57: test_b57_no_drift reads B56's source, identity and contracts (5a07056) from history; test_b56_no_drift now
           # proves B56's own commit. test_candidate_compile_receipt reads B47's compiled commit (ccb0a071) and every later
           # candidate's (its compile-receipt.json source_head) from history.
+          # B58: test_b58_no_drift and test_b58_account_rows read B57's source, identity and contracts (63b7876c, 748d2bd8)
+          # from history; test_b57_no_drift now proves B57's own tree (63b7876c).
           fetch-depth: 0
 
       - name: Set up Windows x64 Python
@@ -212,6 +214,10 @@ jobs:
         run: node scripts/test_b57_brk_start_seq.cjs
       - name: B57 switch-off parity with B56 (test_b51_parity's grid and single fixtures and B54's breakout singles, FastSpeed both ways, the same trades and indicator handles; B54's grid refusal; WriteSet golden; mutants)
         run: node scripts/test_b57_parity.cjs
+      - name: B58 no drift from B57 (every changed line marked; account-rows' sinput at its default true, the skip that keeps the ordinal and row count, the completion and manifest keys written only when off, the 512 MiB bound and downsample constants unchanged; Studio readback and child audit accept only the default; inputs and contract are B57's; B57's build ID kept)
+        run: node scripts/test_b58_no_drift.cjs
+      - name: B58 account-rows capture (switch on is B57's marks, completion and manifest output; off keeps every marks row, the ordinal and the row count, writes no account row, counts no account bytes and records the omission in completion and manifest)
+        run: node scripts/test_b58_account_rows.cjs
       - name: B51 flags-off parity with B50-alpha (converted OnTick region, grid and single fixtures; WriteSet golden)
         run: node scripts/test_b51_parity.cjs
       - name: B51 random-direction benchmark (splitmix64 of seed and signal-bar time; same timing, gates, sizing and exits; flags off = B50-alpha)

@@ -27,6 +27,10 @@ int g_trace_history_count=0;
 #define GOAT_TRACE_MARKS_COARSE_SECONDS  300
 int  g_trace_marks_seconds=60;
 long g_trace_marks_changed_at=0;
+// B58:begin account-rows
+// B58 (loser-backcast prereg section 8 item 6): the account rows Sequence_Export_Account_Rows=false kept out of account.csv.
+ulong g_trace_account_rows_omitted=0;
+// B58:end account-rows
 ulong g_trace_pending_ends[];
 long g_trace_pending_end_times[];
 string g_trace_pending_end_reasons[];
@@ -231,6 +235,12 @@ void GoatTraceMarks(const string reason)
    if((reason=="tester_finished" || reason=="deinit") &&
       (MathAbs(balance-g_trace_initial_balance-realized)>0.02 || MathAbs(equity-balance-total_floating)>0.02))
       GoatTraceFail("final native account cash/mark reconciliation residual");
+   // B58:begin account-rows
+   // With Sequence_Export_Account_Rows off the account row is not written and its bytes do not count toward the 512 MiB
+   // bound, but the ordinal and the row count advance exactly as if it were: the marks interval switch (on g_trace_rows)
+   // and every other file's ordinals stay those of a run with the switch on. The reconciliation check above still runs.
+   if(!Sequence_Export_Account_Rows) {++g_trace_ordinal;g_trace_rows++;g_trace_account_rows_omitted++;return;}
+   // B58:end account-rows
    GoatTraceWritten(FileWrite(g_trace_files[5],++g_trace_ordinal,stamp,quoted?quote.time_msc:0,reason,balance,equity,
       AccountInfoDouble(ACCOUNT_MARGIN),PositionsTotal(),OrdersTotal(),realized,total_floating,
       balance-g_trace_initial_balance-realized,equity-balance-total_floating));
@@ -450,6 +460,14 @@ bool GoatTraceCompletion(const int reason)
    GOAT_SEQ_FOOTER("rows",g_trace_rows)
    GOAT_SEQ_FOOTER("marks_status",(g_trace_marks_changed_at>0 ? "marks_downsampled" : "full"))
    GOAT_SEQ_FOOTER("marks_interval_changed_at",g_trace_marks_changed_at)
+   // B58:begin account-rows
+   // Written only with the switch off, so a default capture's completion.csv is B57's byte for byte.
+   if(!Sequence_Export_Account_Rows)
+     {
+      GOAT_SEQ_FOOTER("account_rows","omitted")
+      GOAT_SEQ_FOOTER("account_rows_omitted",g_trace_account_rows_omitted)
+     }
+   // B58:end account-rows
    GOAT_SEQ_FOOTER("native_final_balance",AccountInfoDouble(ACCOUNT_BALANCE))
    GOAT_SEQ_FOOTER("native_final_equity",AccountInfoDouble(ACCOUNT_EQUITY))
    GOAT_SEQ_FOOTER("error",g_trace_error)
@@ -497,7 +515,8 @@ void GoatTracePublish()
       ",\"endServerMsc\":"+(string)((long)Sequence_Export_End*1000)+"},\"observedPeriod\":{\"startServerMsc\":"+(string)g_trace_first_time+
       ",\"endServerMsc\":"+(string)g_trace_last_time+"},\"sampling\":{\"intervalMilliseconds\":60000,\"drawdown\":\"sampled\",\"policy\":\"minute-and-event\""+
       (g_trace_marks_changed_at>0 ? ",\"status\":\"marks_downsampled\",\"marksIntervalChangedAt\":"+(string)g_trace_marks_changed_at+
-       ",\"intervalMillisecondsAfterChange\":"+(string)(GOAT_TRACE_MARKS_COARSE_SECONDS*1000) : "")+"},"+
+       ",\"intervalMillisecondsAfterChange\":"+(string)(GOAT_TRACE_MARKS_COARSE_SECONDS*1000) : "")+ // B58 account-rows: the sampling block closes on the next line
+      (Sequence_Export_Account_Rows ? "" : ",\"accountRows\":\"omitted\",\"accountRowsOmitted\":"+(string)g_trace_account_rows_omitted)+"},"+ // B58 account-rows
       "\"exports\":{\"csv\":"+(csv==""?"null":csv)+",\"set\":"+(set==""?"null":set)+"},\"sourceInputs\":"+(source==""?"null":source)+
       ",\"effectiveSet\":"+(effective==""?"null":effective)+",\"effectiveInputs\":"+(actual==""?"null":actual)+
       ",\"rawFiles\":["+raw+"],\"reportReceipt\":"+(receipt==""?"null":receipt)+"}";

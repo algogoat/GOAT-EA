@@ -244,6 +244,50 @@ class ReaderTests(unittest.TestCase):
             run = rb.read_run(str(self.folder / 'deals.csv'), [], 5000)
         self.assertTrue(run['missing'][0].startswith('marks.csv unreadable'))
 
+    # B58: a capture run with Sequence_Export_Account_Rows=false writes account.csv's header alone.
+    def test_b58_an_account_csv_without_rows_is_a_missing_capture_never_an_empty_one(self):
+        from studio_evidence import ACCOUNT_HEADER
+        self.capture()
+        self.write('account.csv', [ACCOUNT_HEADER])
+        run = rb.read_run(str(self.folder / 'deals.csv'), [], 5000)
+        self.assertEqual((run['account'], run['missing']), (None, [rb.NO_ACCOUNT_ROWS]))
+        self.assertEqual([m[:2] for m in run['marks']], [(10, 1000), (14, 3000)])      # the other files read as before
+
+    def test_b58_rows_omitted_by_the_capture_are_named_and_an_unproven_omission_is_unreadable(self):
+        from test_studio_catchup_verdict import daily, make_unit, omit_account_rows, trading
+        unit = make_unit(self.folder / 'unit', rows=daily(date(2026, 1, 5), date(2026, 1, 9), 10000, 5),
+                         deals=trading(date(2026, 1, 5), date(2026, 1, 9), 1, 2.0))
+        package, count = omit_account_rows(unit)
+        cut = msc(datetime(2026, 1, 10))
+        run = rb.read_run(str(package / 'deals.csv'), [], cut)
+        self.assertEqual((run['account'], run['missing'], count), (None, [rb.ROWS_OMITTED], 5))
+        self.assertEqual(len(run['deals']), 10)
+        # Said in the manifest only: the package's claim is refused, so the file is unreadable, never measured.
+        (package / 'completion.csv').write_text('key,value\ncapture_status,complete-awaiting-external-reconciliation\n', encoding='utf-8')
+        run = rb.read_run(str(package / 'deals.csv'), [], cut)
+        self.assertIsNone(run['account'])
+        self.assertEqual(len(run['missing']), 1)
+        self.assertTrue(run['missing'][0].startswith('account.csv unreadable (Sequence package account rows: the manifest says'),
+                        run['missing'])
+
+    def test_b58_no_account_row_before_the_cut_on_either_run_measures_nothing(self):
+        old, new = rb.fixture_run({}), rb.fixture_run({})
+        cut = rb._msc(old['rows'][-1][0])
+        rules = {row['rule']: row for row in rb.behaviour_check(old, new, cut, deposit=100000)['rules']}
+        self.assertTrue(rules['balance']['ok'] and rules['equity']['ok'], 'the same runs with their rows pass')
+        old['account'] = new['account'] = []
+        rules = {row['rule']: row for row in rb.behaviour_check(old, new, cut, deposit=100000)['rules']}
+        for name in ('balance', 'equity'):
+            with self.subTest(rule=name):
+                self.assertEqual((rules[name]['ok'], rules[name]['detail'], rules[name]['rows']),
+                                 (False, 'not measured: no account rows before the cut', 0))
+        # Only one run without rows: the rows do not line up, which fails both as before.
+        old, new = rb.fixture_run({}), rb.fixture_run({})
+        new['account'] = []
+        rules = {row['rule']: row for row in rb.behaviour_check(old, new, cut, deposit=100000)['rules']}
+        self.assertFalse(rules['balance']['ok'] or rules['equity']['ok'])
+        self.assertIn('different moments', rules['balance']['detail'])
+
 
 class EvaluateTests(unittest.TestCase):
     """studio_catchup_verdict.evaluate on two written runs."""
@@ -311,6 +355,22 @@ class EvaluateTests(unittest.TestCase):
         self.assertEqual((result['comparison'], result['rebase']['failed'], result['firstFailingRule']), ('requalify', ['deals'], 'deals'))
         self.assertEqual((result['firstDifference']['index'], result['firstDifference']['fields']), (43, ['server_time_msc']))
         self.assertEqual(result['firstFailingCause'], 'deals:fill_timing', 'identical orders, a close filled a minute later')
+
+    def test_b58_account_rows_omitted_by_a_capture_are_not_measured_never_passed(self):
+        from test_studio_catchup_verdict import omit_account_rows
+        scenario = Scenario(self.root, swap_from=(50, -3))    # re-based with its account rows (above)
+        omit_account_rows(scenario.retest)
+        result = scenario.evaluate()
+        rules = {row['rule']: row for row in result['rebase']['rules']}
+        self.assertEqual((result['comparison'], result['firstFailingRule']), ('requalify', 'capture'))
+        self.assertEqual(result['rebase']['failed'], ['capture', 'balance', 'equity'])
+        for name in ('balance', 'equity'):
+            self.assertEqual((rules[name]['ok'], rules[name]['detail']), (False, 'not measured (re-test %s)' % rb.ROWS_OMITTED))
+        self.assertIn('re-test ' + rb.ROWS_OMITTED, rules['capture']['detail'])
+        # An exact reproduction reads no account row: both captures without them stay comparable.
+        exact = Scenario(self.root / 'exact')
+        omit_account_rows(exact.original); omit_account_rows(exact.retest)
+        self.assertEqual(exact.evaluate()['comparison'], 'comparable')
 
     def test_identity_mismatch_stays_not_comparable_even_without_reproduction(self):
         result = Scenario(self.root, alter_history=True, retest=dict(server='Other-Demo')).evaluate()

@@ -144,8 +144,8 @@ STEP_SEEDS = {
     'test_holdup_mutations': (
         'scripts/test_holdup_mutations.py', 'controller/test_studio_holdup.py',
         'controller/test_demo_holdup_agent.py', 'controller/test_studio_tester_report.py',
-        'controller/studio_holdup.py', 'controller/studio_heldout_guard.py', 'controller/studio_tester_report.py',
-        'controller/studio_trial_journal.py'),
+        'controller/test_studio_evidence.py', 'controller/studio_holdup.py', 'controller/studio_heldout_guard.py',
+        'controller/studio_tester_report.py', 'controller/studio_trial_journal.py', 'controller/studio_evidence.py'),
     'test_peer_restart_mutations': (
         'scripts/test_peer_restart_mutations.py', 'controller/test_studio_peer_restart.py',
         'controller/studio_protected_peer.py', 'controller/studio_process_check.py'),

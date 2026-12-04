@@ -24,7 +24,7 @@ from studio_research_queue import research_queue
 from studio_seed_slot import guard_active_seed
 from studio_trial_journal import journal
 import studio_tester_report as tr
-from test_studio_catchup_verdict import daily, make_unit, trading
+from test_studio_catchup_verdict import daily, make_unit, omit_account_rows, trading
 from test_studio_heldout import NOW_AT, declaration, write_registry
 from test_studio_tester_report import fixture_text, schema_for, with_ea_init_enums
 
@@ -656,6 +656,8 @@ class HoldupTests(unittest.TestCase):
         rows = dict(Sequence_Export_Enabled='true', Sequence_Export_Id=inputs['Sequence_Export_Id'],
                     Sequence_Export_Start=epoch(inputs['Sequence_Export_Start']), Sequence_Export_End=epoch(inputs['Sequence_Export_End']),
                     Sequence_Export_Model='4')
+        if 'Sequence_Export_Account_Rows' in inputs:     # B58: a capture without account rows ran its false
+            rows['Sequence_Export_Account_Rows'] = inputs['Sequence_Export_Account_Rows']
         rows.update(printed or {})
         text = fixture_text()
         original = [line for line in text.splitlines() if '<b>EA_Desc=' in line][0]
@@ -802,6 +804,7 @@ class HoldupTests(unittest.TestCase):
         self.assertEqual(result['summary']['capture']['capture_id'], capture['capture_id'])
         self.assertIn('Sequence capture %s: %d deal row(s) in 1 sequence(s).' % (capture['capture_id'], self.UNIT_DEALS),
                       result['summary']['plain'])
+        self.assertNotIn('account_rows', kept); self.assertNotIn('account_rows', result['summary']['capture'])   # B58: unchanged
         self.assertEqual((result['metrics']['net'], result['relation']['relation']), (-880.37, 'after_selection'))   # the test is unchanged
         self.assertEqual(self.runner.report('h1')['members'][0]['status'], 'completed')
         # Checked on every read, like the deal list: a changed capture file is refused.
@@ -817,10 +820,10 @@ class HoldupTests(unittest.TestCase):
         self.assertEqual((result['capture']['history_quality_pct'], result['capture']['history_quality_full']), (97.0, False))
         self.assertIn('MT5 history quality was 97% real ticks, below 100% real ticks', result['summary']['plain'])
 
-    def failed_capture(self, native, pattern, *, moved=False):
+    def failed_capture(self, native, pattern, *, moved=False, spec=None):
         """The test fails closed with ``pattern``: no result, no report copy or deal list, the unit moved only if ``moved``."""
         self.native_run = native
-        state = self.run_plan(self.plan(self.capture_spec()))
+        state = self.run_plan(self.plan(spec or self.capture_spec()))
         item, member = state['members'][0], self.member()
         self.assertEqual((item['status'], item['result'], len(self.starts)), ('failed', None, 1))
         self.assertRegex(item['error'], pattern)
@@ -933,6 +936,169 @@ class HoldupTests(unittest.TestCase):
         item = self.runner.status('h1')['members'][0]
         self.assertEqual((item['status'], item['attempts']), ('pending', 1))
         self.assertIn('fast_fail', item)
+
+    # ---- B58: a capture without account rows (goatai loser-backcast prereg section 8, storage item 6) ---------------------
+    # capture_account_rows false sets Sequence_Export_Account_Rows=false for that test only. The EA (B58 on) then writes
+    # account.csv's header alone and says so in completion.csv and manifest.json, as test_studio_catchup_verdict's
+    # omit_account_rows lays it out; deals.csv and marks.csv are the default capture's.
+    B58 = 'V1.49-BETA17-58'
+    UNIT_ROWS = len(daily(date(2026, 1, 19), date(2026, 9, 10), 100000, 5))     # the account rows of ea_unit's capture
+    OFF_GATE = (r'capture_account_rows false needs an EA that declares Sequence_Export_Account_Rows \(build B58 or later\); '
+                'the installed EA is ')
+
+    def pin_build(self, build):
+        """The installed EA binary is pinned as ``build`` for this test (studio_installed_build.PINNED_BUILDS, patched)."""
+        import studio_installed_build
+        pinned = patch.dict(studio_installed_build.PINNED_BUILDS, {self.c.install['ea_sha256']: build})
+        pinned.start(); self.addCleanup(pinned.stop)
+
+    def config_inputs(self, member):
+        return '\r\n' + Path(member['config_path']).read_bytes().decode('utf-16').split('[TesterInputs]\r\n')[1]
+
+    def test_b58_prepare_sets_the_input_false_for_that_test_only(self):
+        self.pin_build(self.B58)
+        original = self.source.read_bytes()
+        both = self.plan(self.capture_spec(), self.capture_spec(capture_account_rows=False))
+        self.runner.prepare('h1', both)
+        self.runner.prepare('h2', self.plan(self.spec_for()))
+        default, off = self.member(0), self.member(1)
+        plain = read_json(self.runner.path('h2') / 'manifest.json')['members'][0]
+        self.assertNotEqual(default['member_id'], off['member_id'])          # its own test beside the default capture
+        self.assertEqual((off['capture']['inputs']['Sequence_Export_Account_Rows'], off['capture']['account_rows']), ('false', 'omitted'))
+        self.assertNotIn('Sequence_Export_Account_Rows', default['capture']['inputs'])
+        self.assertNotIn('account_rows', default['capture'])
+        # The startup config is the only place it is set: false for that test, the default's pin (true) for every other run.
+        for member, value in ((default, 'true'), (off, 'false'), (plain, 'true')):
+            with self.subTest(alias=member['alias']):
+                inputs = self.config_inputs(member)
+                self.assertEqual(inputs.count('\r\nSequence_Export_Account_Rows='), 1)
+                self.assertIn('\r\nSequence_Export_Account_Rows=%s\r\n' % value, inputs)
+                frozen = Path(member['set_path']).read_bytes().decode('utf-16')
+                self.assertEqual(frozen.replace('EA_Desc=' + member['alias'], 'EA_Desc=' + self.values['EA_Desc']), original.decode('utf-16'))
+        preview = self.runner.validate(both)['tests']
+        self.assertNotIn('account_rows', preview[0]['capture'])
+        self.assertEqual(preview[1]['capture']['account_rows'], 'omitted')
+        self.assertFalse(self.starts or self.closes or self.common('GOATSequencePending').exists())
+
+    def test_b58_capture_account_rows_true_is_the_default_capture(self):
+        self.runner.prepare('h1', self.plan(self.capture_spec()))
+        self.runner.prepare('h2', self.plan(self.capture_spec(capture_account_rows=True)))     # needs no build: any EA
+        default, same = self.member(), read_json(self.runner.path('h2') / 'manifest.json')['members'][0]
+        self.assertEqual(default['member_id'], same['member_id'])
+        self.assertEqual((sorted(default['capture']), sorted(default['capture']['inputs'])),
+                         (sorted(same['capture']), sorted(same['capture']['inputs'])))
+        self.assertNotIn('account_rows', same['capture'])
+        self.refused(self.plan(self.capture_spec(), self.capture_spec(capture_account_rows=True)), 'repeats another test')
+
+    def test_b58_refusals_happen_before_any_file(self):
+        self.pin_build(self.B58)
+        for bad in ('false', 'true', 0, 1, None, [], {}):
+            with self.subTest(value=bad):
+                self.refused(self.plan(self.capture_spec(capture_account_rows=bad)),
+                             'HOLDUP_CAPTURE: Test 1: capture_account_rows must be true or false, not ')
+        for spec in (self.spec_for(capture_account_rows=False), self.spec_for(capture=False, capture_account_rows=False),
+                     self.spec_for(capture_account_rows=True), self.spec_for(capture=False, capture_account_rows=True)):
+            with self.subTest(spec={key: spec[key] for key in spec if key.startswith('capture')}):
+                self.refused(self.plan(spec), r'HOLDUP_CAPTURE: Test 1: capture_account_rows applies only to a capture test \(capture: true\)')
+        self.refused(self.plan(self.capture_spec(capture_account_row=False)), r'^Test 1 requires .*capture, capture_account_rows\)$')
+        self.assertFalse(self.common('GOATSequencePending').exists() or self.starts or self.closes)
+
+    def test_b58_an_ea_that_does_not_declare_the_input_is_refused_at_prepare(self):
+        off = self.plan(self.capture_spec(capture_account_rows=False))
+        self.assertTrue(self.runner.validate(self.plan(self.capture_spec()))['valid'])      # a default capture never asks
+        self.refused(off, 'HOLDUP_CAPTURE: Test 1: ' + self.OFF_GATE + 'not a pinned GOAT build, so its inputs are not known$')
+        for build, accepted in (('V1.49-BETA17-57', False), (self.B58, True), ('V1.49-BETA17-59', True), ('V1.49-BETA17-5', False)):
+            with self.subTest(build=build):
+                self.pin_build(build)
+                if accepted:
+                    self.assertEqual(self.runner.validate(off)['tests'][0]['capture']['account_rows'], 'omitted')
+                else:
+                    self.refused(off, self.OFF_GATE + build + '$')
+
+    def test_b58_a_prepared_test_never_starts_after_the_ea_stops_declaring_the_input(self):
+        import studio_installed_build
+        self.pin_build(self.B58)
+        self.runner.prepare('h1', self.plan(self.capture_spec(capture_account_rows=False)))
+        studio_installed_build.PINNED_BUILDS[self.c.install['ea_sha256']] = 'V1.49-BETA17-57'      # rolled back since prepare
+        with self.assertRaisesRegex(ValueError, r'^HOLDUP_CAPTURE: H[0-9a-f]{16}_00001: ' + self.OFF_GATE
+                                    + 'V1.49-BETA17-57; nothing was started$'):
+            self.runner.start('h1', 60)
+        self.assertFalse(self.starts or self.common('GOATSequencePending').exists())
+
+    def test_b58_a_capture_without_account_rows_is_kept_and_says_so(self):
+        self.pin_build(self.B58)
+        omitted = []
+        self.native_run = self.captures(after=lambda member, unit: omitted.append(omit_account_rows(unit)[1]))
+        state = self.run_plan(self.plan(self.capture_spec(capture_account_rows=False)))
+        self.assertEqual((state['status'], len(self.starts)), ('completed', 1))
+        member, result = self.member(), read_json(state['members'][0]['result']['path'])
+        self.assertEqual(result['status'], 'verified_holdup_test')
+        self.assertTrue(all(result['checks'].values()))
+        self.assertEqual(result['checks']['inputs_checked'], len(self.values) + 6)    # the five capture inputs and this one
+        kept = result['capture']
+        self.assertEqual(omitted, [self.UNIT_ROWS])
+        self.assertEqual((kept['account_rows'], kept['account_rows_omitted'], kept['deal_rows']), ('omitted', self.UNIT_ROWS, self.UNIT_DEALS))
+        self.assertEqual((result['summary']['capture']['account_rows'], result['identity']['installed_build_id']), ('omitted', self.B58))
+        self.assertIn('Sequence capture %s: %d deal row(s) in 1 sequence(s); account rows not written, as the test asked (%d omitted).'
+                      % (member['capture']['capture_id'], self.UNIT_DEALS, self.UNIT_ROWS), result['summary']['plain'])
+        account = Path(kept['manifest_path']).with_name('account.csv').read_bytes()   # kept with the package: its header alone
+        self.assertEqual(account.count(b'\n'), 1)
+        self.assertTrue(account.startswith(b'ordinal,server_time_msc,quote_server_time_msc,reason,balance,equity,'))
+        self.assertEqual(self.runner.report('h1')['members'][0]['status'], 'completed')
+
+    def omit_in_one_place(self, member, unit):
+        """The package says the rows were omitted in its manifest only: completion.csv lost its two footers."""
+        package, _ = omit_account_rows(unit)
+        completion = package / 'completion.csv'
+        completion.write_text(''.join(line + '\n' for line in completion.read_text(encoding='utf-8').splitlines()
+                                      if not line.startswith('account_rows')), encoding='utf-8')
+
+    @staticmethod
+    def header_only(member, unit):
+        """account.csv cut to its header, with nothing in the package saying so."""
+        account = Path(str(unit)[:-4] + '.goatseq') / 'account.csv'
+        account.write_bytes(account.read_bytes().splitlines()[0] + b'\r\n')
+
+    def test_b58_a_test_asking_without_account_rows_whose_capture_wrote_them_fails_closed(self):
+        self.pin_build(self.B58)
+        self.failed_capture(self.captures(), r'HOLDUP_CAPTURE: the test asked for a capture without account rows \(capture_account_rows '
+                            r'false\), but the capture does not say it omitted them', spec=self.capture_spec(capture_account_rows=False))
+
+    def test_b58_an_omission_said_in_one_place_only_fails_closed(self):
+        self.pin_build(self.B58)
+        self.failed_capture(self.captures(after=self.omit_in_one_place),
+                            r'the sequence capture is missing or belongs to another attempt \(Sequence package unreadable: Sequence '
+                            r'package account rows: the manifest says', spec=self.capture_spec(capture_account_rows=False))
+
+    def test_b58_a_default_capture_that_omitted_its_account_rows_fails_closed(self):
+        self.failed_capture(self.captures(after=lambda member, unit: omit_account_rows(unit)),
+                            'HOLDUP_CAPTURE: the capture says it omitted its account rows, but the test did not ask for that')
+
+    def test_b58_a_default_capture_with_a_header_only_account_csv_fails_closed(self):
+        self.failed_capture(self.captures(after=self.header_only),
+                            'HOLDUP_CAPTURE: the capture account.csv holds no account rows, and the capture does not say it omitted them')
+
+    def test_b58_a_default_capture_without_account_csv_fails_closed(self):
+        drop = lambda member, unit: (Path(str(unit)[:-4] + '.goatseq') / 'account.csv').unlink()
+        self.failed_capture(self.captures(after=drop), r'HOLDUP_CAPTURE: the capture account.csv cannot be read \(account.csv is missing\)')
+
+    def test_b58_a_report_without_the_input_fails_closed(self):
+        self.pin_build(self.B58)
+        self.failed_capture(self.captures(printed=dict(Sequence_Export_Account_Rows=None), after=lambda member, unit: omit_account_rows(unit)),
+                            r'the report does not list frozen input\(s\) Sequence_Export_Account_Rows',
+                            spec=self.capture_spec(capture_account_rows=False))
+
+    def test_b58_a_report_that_ran_the_rows_on_fails_closed(self):
+        self.pin_build(self.B58)
+        self.failed_capture(self.captures(printed=dict(Sequence_Export_Account_Rows='true'), after=lambda member, unit: omit_account_rows(unit)),
+                            'MT5 ran different inputs than the frozen SET: Sequence_Export_Account_Rows frozen false, ran true',
+                            spec=self.capture_spec(capture_account_rows=False))
+
+    def test_b58_a_default_capture_whose_report_ran_the_rows_off_fails_closed(self):
+        # The pin (true) is what every other run gets; a report showing false (an inherited value) is refused.
+        self.failed_capture(self.captures(printed=dict(Sequence_Export_Account_Rows='false')),
+                            r'MT5 ran input\(s\) the frozen SET does not set, not at their default: Sequence_Export_Account_Rows ran false, '
+                            'default true')
 
 
 if __name__ == '__main__':

@@ -104,6 +104,24 @@ def make_unit(folder, *, rows, deals=(), alias='R0001', symbol='EURUSD', period=
     return folder / (stem + '.set')
 
 
+def omit_account_rows(set_path):
+    """B58: make ``make_unit``'s capture what a capture run with Sequence_Export_Account_Rows=false writes instead
+    (GOAT_SequenceExport.mqh): account.csv its header alone (CRLF, as FileWrite ends a line), the two completion.csv
+    footers and the two manifest sampling keys, each with the number of rows not written. Returns (package, count)."""
+    package = Path(str(set_path)[:-4] + '.goatseq')
+    lines = (package / 'account.csv').read_text(encoding='utf-8').splitlines()
+    count = len([line for line in lines[1:] if line.strip()])
+    (package / 'account.csv').write_bytes((lines[0] + '\r\n').encode('utf-8'))
+    manifest = json.loads((package / 'manifest.json').read_text(encoding='utf-8'))
+    manifest['sampling'] = dict(intervalMilliseconds=60000, drawdown='sampled', policy='minute-and-event', accountRows='omitted',
+                                accountRowsOmitted=count)
+    (package / 'manifest.json').write_text(json.dumps(manifest), encoding='utf-8')
+    completion = (package / 'completion.csv').read_text(encoding='utf-8')
+    (package / 'completion.csv').write_text(completion.replace('key,value\n', 'key,value\naccount_rows,omitted\naccount_rows_omitted,%d\n'
+                                                               % count, 1), encoding='utf-8')
+    return package, count
+
+
 ORIGINAL_END = date(2026, 9, 24)
 TESTER = dict(FromDate='2026.01.19', ToDate='2026.08.28', ForwardDate='2026.07.17')
 

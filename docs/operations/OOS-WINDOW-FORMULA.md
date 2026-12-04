@@ -416,7 +416,7 @@ early, for example at the EA's 2,000,000-row cap). Both stay `requalify`.
 
 | Rule | Must hold (re-test vs original) |
 |---|---|
-| `capture` | orders.csv, deals.csv, marks.csv and account.csv of a complete sequence capture on both runs |
+| `capture` | orders.csv, deals.csv, marks.csv and account.csv of a complete sequence capture on both runs; an account.csv with no row counts as missing (B58: a capture run with `Sequence_Export_Account_Rows=false` writes its header only) |
 | `orders` | every order identical, in every column except the capture's `ordinal` (a row counter shared by all capture files) |
 | `deals` | every deal identical on time, type, entry, lots, price **and profit**; magic (run-local) is ignored, swap is judged below |
 | `swap` | \|Δ total swap\| ≤ max(0.025% of the tester **deposit**, 2% of the **original's** \|net P/L\| over the span), i.e. $25 on 100k; the deposit is the one the identity check compares (unknown: not measured); total swap = realized swap + floating swap of positions still open (marks.csv) |
@@ -439,7 +439,9 @@ ordinal. One tester detail: at the rollover the tester charges swap on the open 
 recalculates account equity only on the next tick, so until a tick arrives (the market is often closed
 just after midnight) the account's equity still shows the swap before the charge. The equity rule therefore
 takes the swap difference as of the row's last tick (`quote_server_time_msc`). Account rows that do not
-line up (a different event or minute) fail both money rules.
+line up (a different event or minute) fail both money rules. Without account rows (B58: a run whose capture
+left them out, or no row before the cut on either run) the money rules are not measured: they fail and are
+never passed on zero rows.
 
 **Review flag** (Claude-Mac APPROVE, goatai#1885 6010080246): a re-based re-test whose |final balance
 delta| > 5% of |original net profit| carries `tickHistoryDrift.reviewFlag: true` and a `reviewReason`. A

@@ -259,6 +259,9 @@ try{
  const exporter=f8(unit(main,'bool StartExporter(bool reportMode)')).replace('+(BlindExport ? ",blind=1" : "")','');
  assert.equal(exporter,unit(old,'bool StartExporter(bool reportMode)'));
  let store=unit(main,'int RunAndStoreSet(int rowInd,string mode,bool reportMode,ExportRecord &expArr[],bool Init=false,const int startAttempts=20)');
+ // B58 (account-rows, scripts/test_b58_no_drift.cjs): the line naming Sequence_Export_Account_Rows=true is taken out too.
+ assert.equal(store.split('Sequence_Export_Account_Rows').length,2,'RunAndStoreSet names Sequence_Export_Account_Rows once (B58)');
+ store=store.replace(/\n[^\n]*mode="Sequence_Export_Account_Rows=true\\n"\+mode;[^\n]*/,'');
  const a=store.indexOf('   // B44 item 5: with BlindExport'),b=store.indexOf('   if(profit>0)');
  store=(store.slice(0,a)+store.slice(b)).replace('(BlindExport ? rank_sr  : FetchMetric(exports[0],"SR"))','FetchMetric(exports[0],"SR")')
   .replace('(BlindExport ? rank_arf : FetchMetric(exports[0],"ARF"))','FetchMetric(exports[0],"ARF")')

@@ -1,7 +1,9 @@
 """Read exported GOAT evidence (kept SET + equity CSV + optional .goatseq capture).
 
 Read-only and bounded: nothing here writes, launches or changes MT5 or controller
-state. Large capture files (account.csv, marks.csv) are never read here.
+state. Large capture files (account.csv, marks.csv) are never read here: account.csv is
+opened only when its package says the rows were omitted (B58, ``account_rows``) or a
+reader asks whether it holds rows (``account_csv_rows``), and then only its first 4 KiB.
 
 An export unit is ``<stem>.set`` with its ``<stem>.csv`` equity curve and, when
 sequence capture was on, a ``<stem>.goatseq`` folder. Kept units live under
@@ -40,6 +42,14 @@ _TAIL = (r',(?P<period>' + '|'.join(sorted(PERIODS, key=len, reverse=True)) + r'
          + ''.join('_' + key + '=' + _NUMBER for key in _METRICS))
 _WINDOW = re.compile(r'^;\s*(BOOS|SAMPLE|FWD|FOOS):\s*(\d{4}\.\d{2}\.\d{2})-(\d{4}\.\d{2}\.\d{2})'
                      r'\s+Days=(\d+)\s+Trades=(\d+)\s+PL=(-?\d+(?:\.\d+)?)\s*$')
+# B58 (goatai loser-backcast prereg docs/preregs/loser-backcast-20261203.md section 8, storage item 6): a capture run with
+# Sequence_Export_Account_Rows=false writes account.csv's header only and says so twice, in the manifest's sampling block
+# ("accountRows":"omitted", "accountRowsOmitted":<n>) and in completion.csv (account_rows,omitted; account_rows_omitted,<n>).
+# Every other capture (every build before B58, and B58 at its default) writes its account rows and says nothing.
+ACCOUNT_ROWS_WRITTEN, ACCOUNT_ROWS_OMITTED = 'written', 'omitted'
+ACCOUNT_HEADER = ('ordinal,server_time_msc,quote_server_time_msc,reason,balance,equity,margin,positions,orders,ledger_realized,'
+                  'ledger_floating,balance_residual,equity_residual')     # GoatTraceInit's account.csv header
+ACCOUNT_HEAD_BYTES = 4096
 
 
 def mt5_date(text):
@@ -221,8 +231,51 @@ def csv_last_date(csv_path):
     return None
 
 
+def account_csv_rows(path):
+    """Does a capture's account.csv hold account rows? False when it is the EA's account header alone (B58 with
+    Sequence_Export_Account_Rows=false), True when anything follows the header. Reads at most ACCOUNT_HEAD_BYTES (+1).
+    Fails closed (ValueError): a missing file, or one that does not start with the EA's account header."""
+    from studio_run_folder_archive import checked
+    path = Path(checked(path))
+    if not path.is_file():
+        raise ValueError('account.csv is missing')
+    with path.open('rb') as stream:
+        head = stream.read(ACCOUNT_HEAD_BYTES + 1)
+    lines = head[:ACCOUNT_HEAD_BYTES].decode('utf-8-sig', errors='replace').splitlines()
+    if not lines or lines[0] != ACCOUNT_HEADER:
+        raise ValueError("account.csv does not start with the EA's account header")
+    return len(head) > ACCOUNT_HEAD_BYTES or any(line.strip() for line in lines[1:])
+
+
+def account_rows(folder, manifest, completion):
+    """B58: (state, omitted count) of a package's account rows. ('written', None) when the package does not say they were
+    omitted; ('omitted', n) when its manifest and completion.csv both say so with the same count and its account.csv is
+    the EA's header alone. Fails closed (ValueError): an omission said in one place only, with another word or count, or
+    beside an account.csv that is missing or holds rows. A package that says nothing is not opened here: a reader that
+    needs the rows checks account.csv itself (account_csv_rows; studio_holdup, studio_catchup_rebase)."""
+    sampling = manifest.get('sampling') if isinstance(manifest.get('sampling'), dict) else {}
+    said = {key: sampling[key] for key in ('accountRows', 'accountRowsOmitted') if key in sampling}
+    footers = {key: completion[key] for key in ('account_rows', 'account_rows_omitted') if key in completion}
+    if not said and not footers:
+        return ACCOUNT_ROWS_WRITTEN, None
+    count = said.get('accountRowsOmitted')
+    if said.get('accountRows') != ACCOUNT_ROWS_OMITTED or footers.get('account_rows') != ACCOUNT_ROWS_OMITTED \
+            or type(count) is not int or count < 0 or footers.get('account_rows_omitted') != str(count):
+        raise ValueError('Sequence package account rows: the manifest says %s and completion.csv %s; a capture without its account '
+                         'rows says "omitted" with the same count in both' % (json.dumps(said, sort_keys=True)[:160],
+                                                                              json.dumps(footers, sort_keys=True)[:160]))
+    try:
+        rows = account_csv_rows(Path(folder) / 'account.csv')
+    except ValueError as exc:
+        raise ValueError('Sequence package account rows: the package says they were omitted, but ' + str(exc)) from None
+    if rows:
+        raise ValueError('Sequence package account rows: the package says they were omitted, but account.csv holds rows')
+    return ACCOUNT_ROWS_OMITTED, count
+
+
 def read_capture(goatseq, set_sha256):
-    """Small facts from a .goatseq package: manifest, run.csv and completion.csv only."""
+    """Small facts from a .goatseq package: manifest, run.csv and completion.csv only (and, when the package says its
+    account rows were omitted, account.csv's header: ``account_rows``; only then the result names them)."""
     folder = Path(goatseq)
     manifest_path = folder / 'manifest.json'
     if not manifest_path.is_file():
@@ -238,6 +291,12 @@ def read_capture(goatseq, set_sha256):
     run = _key_values(folder / 'run.csv') if (folder / 'run.csv').is_file() else {}
     exported = (manifest.get('exports') or {}).get('set') or {}
     complete = manifest.get('status') == COMPLETE and completion.get('capture_status', '').startswith('complete')
+    try:
+        rows, omitted = account_rows(folder, manifest, completion)
+    except ValueError:
+        if complete:
+            raise
+        rows, omitted = None, None   # an incomplete capture keeps its own reason; no reader takes its account rows
     return dict(path=str(manifest_path), manifest_sha256=hashlib.sha256(_read(manifest_path, MAX_SMALL_JSON)).hexdigest(),
                 status=manifest.get('status'), reason=manifest.get('reason') or completion.get('error') or '',
                 complete=complete, run_id=manifest.get('runId'), asset=manifest.get('asset'), build_id=manifest.get('buildId'),
@@ -245,7 +304,8 @@ def read_capture(goatseq, set_sha256):
                 leverage=manifest.get('leverage'), server=(manifest.get('timeBasis') or {}).get('server'),
                 requested_start_msc=requested['startServerMsc'], requested_end_msc=requested['endServerMsc'],
                 observed_start_msc=observed['startServerMsc'], observed_end_msc=observed['endServerMsc'],
-                set_binding_matches=exported.get('sha256') == set_sha256, account=run.get('account'))
+                set_binding_matches=exported.get('sha256') == set_sha256, account=run.get('account'),
+                **(dict(account_rows=rows, account_rows_omitted=omitted) if rows == ACCOUNT_ROWS_OMITTED else {}))
 
 
 def find_run_root(set_path):

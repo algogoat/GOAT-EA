@@ -3,8 +3,10 @@
 Each guard that keeps a hold-up result honest is removed in a temporary copy of controller/, and the
 hold-up tests must fail: the hash binding, the frozen-inputs check, the report's own reconciliation,
 the refusals (search axis, AI bias, held-out reveal, unfinished week, held-out lock), the history
-quality floor, the trial-journal peek, the held-out redaction of hold-up replies, and the EA's sequence
-capture in a hold-up test (GOAT-EA#340: its refusals, inputs, staging, collection checks and re-reads).
+quality floor, the trial-journal peek, the held-out redaction of hold-up replies, the EA's sequence
+capture in a hold-up test (GOAT-EA#340: its refusals, inputs, staging, collection checks and re-reads),
+and B58's capture without account rows (the plan option, the build gate at prepare and launch, the input
+and its pin, and the package's omission claim as studio_evidence reads it and the collection checks it).
 The repository is never modified. Works with an embedded Python that ignores cwd.
 """
 import shutil
@@ -19,12 +21,13 @@ RUNNER = ('import sys,unittest\n'
           'sys.path[:]=[p for p in sys.path if not p.rstrip("\\\\/").lower().endswith("controller")]\n'
           'sys.path.insert(0,root)\n'
           'suite=unittest.TestSuite()\n'
-          'for name in ("test_studio_holdup.py","test_studio_tester_report.py","test_demo_holdup_agent.py"):\n'
+          'for name in ("test_studio_holdup.py","test_studio_tester_report.py","test_demo_holdup_agent.py","test_studio_evidence.py"):\n'
           '    suite.addTests(unittest.defaultTestLoader.discover(root,pattern=name,top_level_dir=root))\n'
           'result=unittest.TextTestRunner(stream=open(sys.argv[2],"w"),verbosity=1).run(suite)\n'
           'sys.exit(0 if result.wasSuccessful() else 1)\n')
 HOLDUP = 'studio_holdup.py'
 REPORT = 'studio_tester_report.py'
+EVIDENCE = 'studio_evidence.py'
 MUTATIONS = [
     ('other SET bytes accepted', HOLDUP, "            if actual != test['set_sha256']:", "            if False:"),
     ('a searching SET accepted', HOLDUP, "            if valid['active_axes']:", "            if False:"),
@@ -98,6 +101,51 @@ MUTATIONS = [
      "            if False:\n                raise ValueError(CAPTURE_CODE + ': the capture deals.csv has no '"),
     ('a retained capture not verified on read', HOLDUP, "                if captured:   # GOAT-EA#340: the moved unit",
      "                if False:   # GOAT-EA#340: the moved unit"),
+    # B58: a capture without account rows (goatai loser-backcast prereg section 8, storage item 6).
+    ('a capture_account_rows that is not a boolean accepted', HOLDUP, "            if type(account_rows) is not bool:", "            if False:"),
+    ('capture_account_rows accepted without a capture', HOLDUP, "            if ACCOUNT_ROWS_KEY in test and not capture:", "            if False:"),
+    ('the build gate skipped at prepare', HOLDUP,
+     "            if not account_rows:\n                self._refuse_without_account_rows_input(label)",
+     "            if False:\n                self._refuse_without_account_rows_input(label)"),
+    ('a build before B58 accepted', HOLDUP, "        if number is None or int(number[1]) < ACCOUNT_ROWS_FIRST_BUILD:",
+     "        if number is None:"),
+    ('an unpinned EA accepted', HOLDUP, "        if number is None or int(number[1]) < ACCOUNT_ROWS_FIRST_BUILD:",
+     "        if number is not None and int(number[1]) < ACCOUNT_ROWS_FIRST_BUILD:"),
+    ('the build gate skipped before the launch', HOLDUP,
+     "        if (spec.get(CAPTURE_KEY) or {}).get('account_rows') == ACCOUNT_ROWS_OMITTED:", "        if False:"),
+    ('the input never set false', HOLDUP, "            inputs[ACCOUNT_ROWS_INPUT] = 'false'", "            pass"),
+    ('the omission not recorded on the member', HOLDUP, "            record['account_rows'] = ACCOUNT_ROWS_OMITTED", "            pass"),
+    ('a test without account rows shares the default identity', HOLDUP, " + ([] if account_rows else ['account_rows_off'])", ""),
+    ('the default pin (true) dropped', REPORT, "    'Sequence_Export_Account_Rows': ('true', dict(type='bool')),\n", ""),
+    ('a capture that wrote its rows accepted for a test without them', HOLDUP, "        if found != wanted:",
+     "        if found != wanted and wanted == ACCOUNT_ROWS_WRITTEN:"),
+    ('a capture that omitted its rows accepted for a default test', HOLDUP, "        if found != wanted:",
+     "        if found != wanted and wanted == ACCOUNT_ROWS_OMITTED:"),
+    ('a default capture with a header-only account.csv accepted', HOLDUP, "            if not written:", "            if False:"),
+    ('a default capture with an unreadable account.csv accepted', HOLDUP,
+     "                raise ValueError(CAPTURE_CODE + ': the capture account.csv cannot be read (' + str(exc) + ')') from None",
+     "                written = True"),
+    ('the result does not say the rows were omitted', HOLDUP,
+     "            if omitted:\n                summary[CAPTURE_KEY]['account_rows'] = ACCOUNT_ROWS_OMITTED",
+     "            if False:\n                summary[CAPTURE_KEY]['account_rows'] = ACCOUNT_ROWS_OMITTED"),
+    # B58: the package's own claim (studio_evidence.account_rows / account_csv_rows), read by every capture reader.
+    ("the manifest's word never read", EVIDENCE, "said.get('accountRows') != ACCOUNT_ROWS_OMITTED", "False"),
+    ("completion.csv's word never read", EVIDENCE, "footers.get('account_rows') != ACCOUNT_ROWS_OMITTED", "False"),
+    ('an omitted count that is not a whole number accepted', EVIDENCE, "or type(count) is not int or count < 0", "or False"),
+    ('counts that disagree accepted', EVIDENCE, " or footers.get('account_rows_omitted') != str(count):", ":"),
+    ('an omission beside account rows accepted', EVIDENCE,
+     "    if rows:\n        raise ValueError('Sequence package account rows: the package says they were omitted, but account.csv holds rows')",
+     "    if False:\n        raise ValueError('Sequence package account rows: the package says they were omitted, but account.csv holds rows')"),
+    ('an omission beside a missing or foreign account.csv accepted', EVIDENCE,
+     "        raise ValueError('Sequence package account rows: the package says they were omitted, but ' + str(exc)) from None",
+     "        rows = False"),
+    ('any first line taken for the account header', EVIDENCE, "    if not lines or lines[0] != ACCOUNT_HEADER:", "    if not lines:"),
+    ('a header-only account.csv read as holding rows', EVIDENCE,
+     "    return len(head) > ACCOUNT_HEAD_BYTES or any(line.strip() for line in lines[1:])", "    return True"),
+    ('a bad omission claim on a complete capture ignored', EVIDENCE, "        if complete:\n            raise\n",
+     "        if False:\n            raise\n"),
+    ('the omission never named in the capture facts', EVIDENCE,
+     "**(dict(account_rows=rows, account_rows_omitted=omitted) if rows == ACCOUNT_ROWS_OMITTED else {}))", "**{})"),
 ]
 
 

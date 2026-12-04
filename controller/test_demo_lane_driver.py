@@ -12,6 +12,8 @@ import os
 from pathlib import Path
 import re
 import secrets
+import threading
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -476,6 +478,105 @@ class DetachedHoldupTests(DurableReceipts, unittest.TestCase):
     write_plan = holdup_fixture.DemoHoldupAgentTests.write_plan
     sleep = holdup_fixture.DemoHoldupAgentTests.sleep
     mt5_writes_report = holdup_fixture.DemoHoldupAgentTests.mt5_writes_report
+    actions = holdup_fixture.DemoHoldupAgentTests.actions
+
+    # ---- INV-LEASE-01 (Claude-Mac goatai#2943 7373425273 ruling 2): a lane step waits up to 30 s for the terminal lease ----
+    # Banker, 2026-12-03 08:50:16Z: holdup-prepare met the desktop app's EA-update follower, which re-plans every waiting
+    # terminal on research.finished and reads it under the lease, and was refused in that second.
+    def hold_lease(self, seconds):
+        """Another process holds the terminal lease (the follower's post-run read) from now for at most ``seconds``.
+        Returns (now, let_go); let_go() releases it at once and waits for the holder to finish."""
+        from studio_terminal_lease import foreign_holder
+        taken, release = threading.Event(), threading.Event()
+
+        def hold():
+            with foreign_holder(self.root):
+                taken.set()
+                release.wait(seconds)
+        thread = threading.Thread(target=hold, daemon=True)
+        thread.start()
+        self.assertTrue(taken.wait(10))
+
+        def let_go():
+            release.set()
+            thread.join(10)
+        self.addCleanup(let_go)                         # a failed assertion never leaves the holder behind
+        return time.monotonic(), let_go
+
+    def test_prepare_start_and_report_wait_out_a_one_second_read(self):
+        """Proof 1: a holder released after 1 s lets prepare pass; the detached start and the report wait the same way."""
+        self.assertEqual(DemoAgent.LANE_STEP_WAIT_SECONDS, 30)
+        began, _ = self.hold_lease(1.0)
+        self.assertEqual(self.agent.holdup_prepare('h1', self.plan)['status'], 'prepared')
+        self.assertGreaterEqual(time.monotonic() - began, 0.9)
+        began, _ = self.hold_lease(1.0)
+        self.drive_detached('holdup', 'h1', self.agent.holdup_start, 60)
+        self.assertGreaterEqual(time.monotonic() - began, 0.9)
+        self.process.current = dict(MONITOR)            # the monitor is back, so the report reads the broker under the lease
+        began, _ = self.hold_lease(1.0)
+        report = self.agent.holdup_report('h1')
+        self.assertGreaterEqual(time.monotonic() - began, 0.9)
+        self.assertEqual(report['members'][0]['status'], 'completed')
+
+    def test_a_foreground_start_waits_out_a_one_second_read(self):
+        """Proof 1, foreground start: the same wait; the start runs once the holder lets go."""
+        self.assertEqual(self.agent.holdup_prepare('h1', self.plan)['status'], 'prepared')
+        self.auto = True
+        began, _ = self.hold_lease(1.0)
+        self.assertEqual(self.agent.holdup_start('h1', 60)['status'], 'completed')
+        self.assertGreaterEqual(time.monotonic() - began, 0.9)
+        self.assertEqual(len(self.process.starts), 1)
+
+    def test_a_holder_kept_past_the_wait_refuses_each_step_as_before(self):
+        """Proof 2: a holder kept past the wait refuses as today, with the same words and code, and nothing is written."""
+        with patch.object(DemoAgent, 'LANE_STEP_WAIT_SECONDS', 0.5):
+            began, let_go = self.hold_lease(5.0)
+            with self.assertRaisesRegex(ValueError, 'Another demo agent operation owns this terminal'):
+                self.agent.holdup_prepare('h1', self.plan)
+            waited = time.monotonic() - began
+            self.assertTrue(0.45 <= waited < 4.0, waited)
+            self.assertFalse((self.root / 'holdups/h1').exists())
+            self.assertEqual(self.actions(), [])
+            let_go()
+            self.assertEqual(self.agent.holdup_prepare('h1', self.plan)['status'], 'prepared')
+            began, let_go = self.hold_lease(5.0)
+            with self.assertRaisesRegex(ValueError, 'Another demo agent operation owns this terminal'):
+                self.agent.holdup_start('h1', 60)                                   # foreground
+            self.assertTrue(0.45 <= time.monotonic() - began < 2.0)
+            began = time.monotonic()                                                # same holder: the detached start
+            with patch('studio_durable_driver.launch', side_effect=AssertionError('launched')), \
+                    self.assertRaisesRegex(ValueError, 'Another demo agent operation owns this terminal'):
+                self.agent.holdup_start('h1', 60, detach=True)
+            self.assertTrue(0.45 <= time.monotonic() - began < 2.0)
+            self.assertFalse(self.agent._seed_start_path('h1', 'holdup').exists())
+            self.assertFalse((self.root / 'demo-agent/lane-workers').exists())
+            self.assertEqual(self.process.starts, [])
+            let_go()
+            self.drive_detached('holdup', 'h1', self.agent.holdup_start, 60)
+            self.process.current = dict(MONITOR)
+            began, let_go = self.hold_lease(5.0)
+            with self.assertRaises(ValueError) as refused:
+                self.agent.holdup_report('h1')
+            self.assertEqual(refused.exception.code, 'BROKER_READ_DEFERRED')
+            self.assertTrue(0.45 <= time.monotonic() - began < 4.0)
+            let_go()
+
+    def test_reads_and_the_verbs_outside_the_ruling_never_wait(self):
+        """Reads stay non-waiting (a read cannot even ask to wait), and resume and cancel refuse at once, as before."""
+        with self.assertRaisesRegex(ValueError, 'A read never waits for the terminal lease'):
+            self.agent._broker(read=True, wait_seconds=1)
+        self.assertEqual(self.agent.holdup_prepare('h1', self.plan)['status'], 'prepared')
+        self.hold_lease(5.0)
+        for name, verb in (('status', lambda: self.agent.holdup_status('h1')),
+                           ('resume', lambda: self.agent.holdup_resume('h1', 60, detach=True)),
+                           ('cancel', lambda: self.agent.holdup_cancel('h1'))):
+            with self.subTest(verb=name):
+                began = time.monotonic()
+                with self.assertRaises(ValueError) as refused:
+                    verb()
+                self.assertLess(time.monotonic() - began, 0.5)
+                self.assertTrue(getattr(refused.exception, 'code', None) == 'BROKER_READ_DEFERRED'
+                                or 'Another demo agent operation owns this terminal' in str(refused.exception), str(refused.exception))
 
     def test_a_detached_holdup_driver_never_refuses_itself(self):
         self.assertEqual(self.agent.holdup_prepare('h1', self.plan)['status'], 'prepared')

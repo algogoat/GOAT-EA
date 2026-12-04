@@ -400,3 +400,51 @@ verbs through the demo lane.
 (`same_inputs`, with the SET file). Forks made before this exist only in the desktop's library;
 their records can be added with `seed-promote-fork` from the fork SETs. `goat_studio.py` has no
 copy of the two verbs.
+
+## INV-LEASE-01: a lane step waits out a short read of its terminal instead of refusing
+
+**Incident (Banker, 2026-12-03 08:50:16Z).** Hold-up `rows120b2` was refused at its prepare
+step with "Another demo agent operation owns this terminal", six seconds after `rows120b1`
+completed, so `rows120c` never started (Claude-PC goatai#2943 7373171402). No agent process held
+the terminal lease. The desktop app's EA-update follower did: `research.finished` is one of its
+nudges (goatai `desktop/main/main.ts`, `FOLLOW_NUDGES`), a nudge makes every waiting terminal due
+at once (`desktop/main/services/suiteBundleFollow.ts`), and its check plans each terminal, which
+reads it under the lease. Banker's follow row was updated at 08:50:17Z. Every run that finishes
+brings that read within seconds, so the step an agent takes right after a run ends meets it by
+chance.
+
+**Statement.** A lane step waits up to 30 s for the terminal lease instead of refusing at once.
+The lane steps are the prepare, the start (foreground or detached) and the report of a seed,
+catch-up or hold-up. A holder still there after the wait refuses the step exactly as before:
+same words, same code, nothing written. Reads never wait. The app's read is legitimate; it is
+the step that must not be brittle (Claude-Mac goatai#2943 7373425273 ruling 2).
+
+**Enforcement.** `controller/demo_agent.py`, `DemoAgent.LANE_STEP_WAIT_SECONDS = 30`:
+- `_lane_prepare` and the foreground `_lane_start` take `_exclusive(wait_seconds=...)`. A start
+  made by a detached driver under its own lock (`locked`) is unchanged.
+- `_lane_detach` waits for a first start only (`initial`); a detached resume still refuses at
+  once.
+- `_lane_report` passes the wait through `_seed_scope` and `_studio` to `_broker`, whose
+  broker-readback lease waits before it refuses with `BROKER_READ_DEFERRED`.
+- `_broker` refuses a read (`read=True`) that asks to wait.
+- Validate takes no lease and is unchanged. The lock order is kept
+  (`controller/studio_terminal_lease.py`): every waiting step takes the lease first, holding
+  nothing, and is called only from the command dispatch.
+
+**Tests.** `controller/test_demo_lane_driver.py` (`DetachedHoldupTests`): a holder in another
+process released after 1 s lets the prepare, the detached start, the foreground start and the
+report pass once it has gone. A holder kept past the wait refuses the prepare, both starts and
+the report with the old words and code. It leaves no hold-up folder, start record, lane driver
+record, MT5 launch or action row. A read cannot ask to wait. Status, a detached resume and
+cancel still refuse within 0.5 s. `scripts/test_lane_driver_mutations.py` removes each wait and
+the read guard, and makes the resume wait: each mutation is caught.
+
+**Not covered.**
+- A holder kept longer than 30 s (another agent operation, or a driver for its whole run) still
+  refuses the step. That is what the lease is for.
+- Seed promote and seed-promote-fork share the seed report's scope but are not lane steps; they
+  still refuse at once. So do resume, cancel, reconcile and the other verbs, with their own
+  waits unchanged (run-batch and the compactors already waited 5 s).
+- The tests drive hold-ups. Seeds and catch-ups run the same `_lane_*` code.
+- The same `research.finished` nudge also reaches the app's self-heal and monitor restorer.
+  Whether those take the lease was not read.

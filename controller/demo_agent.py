@@ -206,6 +206,13 @@ class DemoAgent:
             output.flush(); os.fsync(output.fileno())
         return row
 
+    # A lane step waits this long for the terminal lease instead of refusing at once (Claude-Mac goatai#2943 7373425273
+    # ruling 2; INV-LEASE-01): prepare and start of a seed, catch-up or hold-up, and their reports. The desktop app's
+    # EA-update follower re-plans every waiting terminal on research.finished and reads it under this lease, so the step
+    # an agent takes in the seconds after a run ends met that read and was refused (Banker, 2026-12-03 08:50:16Z).
+    # Reads never wait; validate takes no lease; resume, cancel and the rest keep their own waits.
+    LANE_STEP_WAIT_SECONDS = 30
+
     @contextmanager
     def _exclusive(self, *, wait_seconds=0):
         """The installation's terminal lease (studio_terminal_lease). A nested _exclusive in the same thread refuses, as
@@ -277,16 +284,19 @@ class DemoAgent:
             raise ValueError('Exact paired demo account and server required')
         return expected
 
-    def _broker(self, *, idle=True, budget=None, read=False):
+    def _broker(self, *, idle=True, budget=None, read=False, wait_seconds=0):
         """The live broker readback, always under the installation's terminal lease (studio_terminal_lease, goatai#2350
         6095691170 / 6098964146): ``mt5.initialize(path)`` STARTS the terminal when it is not running, and a seed,
         catch-up or hold-up driver closes MT5 after every member and relaunches it for the next. Every driver holds the
         lease for its whole run; a caller that holds it already (inside ``_exclusive``) joins, any other takes it
-        without waiting, and busy is BROKER_READ_DEFERRED (a read answers from retained state instead). ``read``: a
-        read-only caller (status, preflight, *-status), which never leaves a terminal it started (BROKER_READ_LAUNCHED)."""
+        without waiting (a lane report: up to ``wait_seconds``, INV-LEASE-01), and busy is BROKER_READ_DEFERRED (a read
+        answers from retained state instead). ``read``: a read-only caller (status, preflight, *-status), which never
+        leaves a terminal it started (BROKER_READ_LAUNCHED) and never waits."""
         from studio_terminal_lease import BUSY_READ, terminal_lease
+        if read and wait_seconds:
+            raise ValueError('A read never waits for the terminal lease')
         expected = self._paired_account()
-        with terminal_lease(self.root, purpose='broker readback', busy_code='BROKER_READ_DEFERRED',
+        with terminal_lease(self.root, purpose='broker readback', wait_seconds=wait_seconds, busy_code='BROKER_READ_DEFERRED',
                             busy_message=BUSY_READ, broker_reason='terminal_busy'):
             return self._broker_readback(expected, idle=idle, budget=budget, read=read)
 
@@ -1886,12 +1896,13 @@ class DemoAgent:
         return started[1] > started[0] and self._goat_relaunched(current)
 
     @contextmanager
-    def _studio(self, operation_name, *, idle, owner_required=True, job_id=None, recovery=False, budget=None, read=False):
+    def _studio(self, operation_name, *, idle, owner_required=True, job_id=None, recovery=False, budget=None, read=False,
+                wait_seconds=0):
         # The local adapter is the only entry to the demo policy. The broker
         # supplies the demo bit; the saved session cannot assert it by itself.
         if owner_required:
             self._owner_clear(); self._space()
-        broker = self._broker(idle=idle, budget=budget, read=read)
+        broker = self._broker(idle=idle, budget=budget, read=read, wait_seconds=wait_seconds)
         legacy_recovery = (operation_name == 'demo-recover-orphan'
                            and self.session.get('authority_kind') in (None, 'native_human_control'))
         if self.session.get('authority_kind') != 'demo_direct' and not legacy_recovery:
@@ -3160,8 +3171,9 @@ class DemoAgent:
         worker_path = self._lane_worker_path(kind, batch_id)
         # One terminal lock covers the live check, the reservation and the launch (Codex P1 on GOAT-EA#162):
         # overlapping calls are serialized, and the worker (which takes the same lock first) cannot begin
-        # before its reservation and the caller's final record are written.
-        with self._exclusive():
+        # before its reservation and the caller's final record are written. A start waits for the lock (INV-LEASE-01);
+        # a detached resume does not.
+        with self._exclusive(wait_seconds=self.LANE_STEP_WAIT_SECONDS if initial else 0):
             # Under this lock, a launch whose task provably never ran is retired (task removed) before the new one.
             live = self._live_lane_worker(retire=True)
             if live is not None:
@@ -3322,7 +3334,7 @@ class DemoAgent:
         return runner
 
     @contextmanager
-    def _seed_scope(self, operation_name, batch_id, kind='seed', *, budget=None, read=False):
+    def _seed_scope(self, operation_name, batch_id, kind='seed', *, budget=None, read=False, wait_seconds=0):
         """Policy scope for observing, cancelling or continuing a demo seed batch.
 
         While MT5 runs, a fresh broker readback is taken. A batch still 'prepared'
@@ -3330,7 +3342,8 @@ class DemoAgent:
         or report; any batch that has left 'prepared' must have its start record.
         A status read passes ``budget`` so its inventory answers within POLL_BUDGET through a WMI stall, and ``read``:
         it takes the readback only under the terminal lease, and while a driver holds the terminal it answers from the
-        retained start readback, exactly as between members (goatai#2350 6095691170).
+        retained start readback, exactly as between members (goatai#2350 6095691170). ``wait_seconds``: a lane report
+        waits that long for the lease before BROKER_READ_DEFERRED (INV-LEASE-01); a read never does.
         """
         lane = LANES[kind]
         record = self._seed_start_record(batch_id, kind) if self._seed_start_path(batch_id, kind).exists() else None
@@ -3345,7 +3358,8 @@ class DemoAgent:
             with ExitStack() as stack:
                 try:
                     controller, broker = stack.enter_context(self._studio(
-                        operation_name, idle=False, owner_required=False, job_id=batch_id, budget=budget, read=read))
+                        operation_name, idle=False, owner_required=False, job_id=batch_id, budget=budget, read=read,
+                        wait_seconds=wait_seconds))
                 except Refusal as exc:
                     if not (read and exc.code == 'BROKER_READ_DEFERRED' and record is not None):
                         raise
@@ -3450,7 +3464,8 @@ class DemoAgent:
         plan_path = Path(plan).resolve()
         value = read_json(plan_path)
         self._seed_start_path(batch_id, kind)
-        with self._exclusive(), self._studio(kind + '-prepare', idle=True, job_id=batch_id) as (controller, broker):
+        with self._exclusive(wait_seconds=self.LANE_STEP_WAIT_SECONDS), \
+                self._studio(kind + '-prepare', idle=True, job_id=batch_id) as (controller, broker):
             self._seed_unoccupied(kind)
             self._append(kind + '_prepare', 'intent', batch_id=batch_id, plan=str(plan_path),
                          plan_sha256=digest(plan_path), broker=broker)
@@ -3547,7 +3562,8 @@ class DemoAgent:
         path = self._seed_start_path(batch_id, kind)
         if path.exists() and self._seed_left_prepared(batch_id, kind):
             raise ValueError(lane['title'] + ' batch already started; use ' + kind + '-resume for the original attempt')
-        with (nullcontext() if locked else self._exclusive()), self._studio(kind + '-start', idle=True, job_id=batch_id) as (controller, broker):
+        with (nullcontext() if locked else self._exclusive(wait_seconds=self.LANE_STEP_WAIT_SECONDS)), \
+                self._studio(kind + '-start', idle=True, job_id=batch_id) as (controller, broker):
             self._seed_unoccupied(kind, exclude=exclude_worker)
             runner = self._locked_runner(self._lane_start_record(kind, batch_id, controller, broker), kind, 'start', batch_id)
             return self._reopen_after_lane(kind, batch_id,
@@ -3682,7 +3698,7 @@ class DemoAgent:
         return self._lane_cancel('seed', batch_id)
 
     def _lane_report(self, kind, batch_id):
-        with self._seed_scope(kind + '-report', batch_id, kind) as (controller, evidence):
+        with self._seed_scope(kind + '-report', batch_id, kind, wait_seconds=self.LANE_STEP_WAIT_SECONDS) as (controller, evidence):
             result = self._seed_runner(controller, kind).report(batch_id)
             self._append(kind + '_report', 'written', batch_id=batch_id, status=result['status'],
                          report_sha256=result.get('report_sha256'))

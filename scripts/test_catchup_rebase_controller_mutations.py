@@ -5,7 +5,7 @@ every verdict branch and every stamp (comparable_rebased, requalify, not_compara
 tickHistoryDrift, firstFailingRule / firstDifference, the re-based windows with no splice) and B58's account.csv
 without rows (not measured, never passed) is weakened in a temporary copy of controller/, and
 controller/test_studio_catchup_rebase.py or test_studio_catchup_verdict.py must fail. The repository is never modified. Works with an embedded Python that ignores cwd (sys.path is set
-here). GOAT_MUTATION_TMP may name the scratch folder.
+here). GOAT_MUTATION_TMP may name the scratch folder. The unmutated copy must pass before any mutant is read.
 """
 import os
 import shutil
@@ -158,29 +158,43 @@ MUTATIONS = [
 ]
 
 
-def main():
-    caught = 0
-    clock = MutantClock(Path(__file__).stem)
-    scratch = os.environ.get('GOAT_MUTATION_TMP') or None
-    for label, name, old, new in MUTATIONS:
-        started = clock.start()
-        with tempfile.TemporaryDirectory(dir=scratch) as work:
-            copy = Path(work) / 'controller'
-            shutil.copytree(CONTROLLER, copy, ignore=shutil.ignore_patterns('__pycache__'))
+def run(mutation=None, scratch=None):
+    """The catch-up tests on a copy of controller/ with one mutation applied (none: the copy as it is).
+    Returns the runner's exit code and its report."""
+    with tempfile.TemporaryDirectory(dir=scratch) as work:
+        copy = Path(work) / 'controller'
+        shutil.copytree(CONTROLLER, copy, ignore=shutil.ignore_patterns('__pycache__'))
+        if mutation:
+            label, name, old, new = mutation
             module = copy / name
             text = module.read_text(encoding='utf-8').replace('\r\n', '\n')
             if text.count(old) != 1:
                 raise SystemExit('mutation anchor missing or repeated: ' + label)
             module.write_text(text.replace(old, new, 1), encoding='utf-8')
-            log = Path(work) / 'log.txt'
-            result = subprocess.run([sys.executable, '-B', '-c', RUNNER, str(copy), str(log)], timeout=900,
-                                    capture_output=True, text=True,
-                                    creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-            report = log.read_text(encoding='utf-8') if log.exists() else ''
-            # Caught means the tests ran and failed, not that the copy broke.
-            failed = result.returncode == 1 and 'FAILED (' in report and 'ImportError' not in report and 'SyntaxError' not in report
-            caught += failed
-            print(('CAUGHT ' if failed else 'MISSED ') + label + clock.lap(label, started))
+        log = Path(work) / 'log.txt'
+        result = subprocess.run([sys.executable, '-B', '-c', RUNNER, str(copy), str(log)], timeout=900,
+                                capture_output=True, text=True,
+                                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        return result.returncode, (log.read_text(encoding='utf-8') if log.exists() else '')
+
+
+def main():
+    scratch = os.environ.get('GOAT_MUTATION_TMP') or None
+    # The unmutated copy must pass first: a copy that fails on its own (a test reading a file outside controller/, as the
+    # hold-up script's did until 7d3f1e0) would read every mutant as caught (second reader P3-2 on GOAT-EA#387).
+    code, report = run(scratch=scratch)
+    if code != 0:
+        raise SystemExit('the unmutated copy fails the catch-up tests, so no mutant can be read:\n' + report[-3000:])
+    caught = 0
+    clock = MutantClock(Path(__file__).stem)
+    for mutation in MUTATIONS:
+        label = mutation[0]
+        started = clock.start()
+        code, report = run(mutation, scratch)
+        # Caught means the tests ran and failed, not that the copy broke.
+        failed = code == 1 and 'FAILED (' in report and 'ImportError' not in report and 'SyntaxError' not in report
+        caught += failed
+        print(('CAUGHT ' if failed else 'MISSED ') + label + clock.lap(label, started))
     clock.report()
     print(f'{caught}/{len(MUTATIONS)} mutations caught')
     return 0 if caught == len(MUTATIONS) else 1

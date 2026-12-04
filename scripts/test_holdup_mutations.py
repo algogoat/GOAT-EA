@@ -6,7 +6,9 @@ the refusals (search axis, AI bias, held-out reveal, unfinished week, held-out l
 quality floor, the trial-journal peek, the held-out redaction of hold-up replies, the EA's sequence
 capture in a hold-up test (GOAT-EA#340: its refusals, inputs, staging, collection checks and re-reads),
 and B58's capture without account rows (the plan option, the build gate at prepare and launch, the input
-and its pin, and the package's omission claim as studio_evidence reads it and the collection checks it).
+and its pin, and the package's omission claim as studio_evidence reads it and the collection checks it),
+and the rule that requires that pin of a package only where the installed EA declares the input (the one
+build test it shares with the gate, and its wiring into the hold-up runner's check).
 The repository is never modified. Works with an embedded Python that ignores cwd.
 
 The copy's parent holds the repository's top-level EA sources, which test_studio_tester_report's
@@ -112,10 +114,25 @@ MUTATIONS = [
     ('the build gate skipped at prepare', HOLDUP,
      "            if not account_rows:\n                self._refuse_without_account_rows_input(label)",
      "            if False:\n                self._refuse_without_account_rows_input(label)"),
-    ('a build before B58 accepted', HOLDUP, "        if number is None or int(number[1]) < ACCOUNT_ROWS_FIRST_BUILD:",
-     "        if number is None:"),
-    ('an unpinned EA accepted', HOLDUP, "        if number is None or int(number[1]) < ACCOUNT_ROWS_FIRST_BUILD:",
-     "        if number is not None and int(number[1]) < ACCOUNT_ROWS_FIRST_BUILD:"),
+    ('a build before B58 accepted', HOLDUP, "        if not declared:", "        if declared is None:"),
+    ('an unpinned EA accepted', HOLDUP, "        if not declared:", "        if declared is False:"),
+    # Second reader P1-1 on GOAT-EA#387: the pin is required only where the installed EA declares the input (B58 on),
+    # and wherever the build cannot be stated; one build test (declares_runtime_input) for the pin rule and the gate.
+    ('the account-rows pin never required', REPORT,
+     "    return frozenset(name for name in RUNTIME_INPUT_FIRST_BUILD if declares_runtime_input(install, name)[0] is False)",
+     "    return frozenset(RUNTIME_INPUT_FIRST_BUILD)"),
+    ('the account-rows pin required on every build', REPORT,
+     "    return frozenset(name for name in RUNTIME_INPUT_FIRST_BUILD if declares_runtime_input(install, name)[0] is False)",
+     "    return frozenset()"),
+    ('an unknown build exempted from the pin', REPORT, "declares_runtime_input(install, name)[0] is False)",
+     "declares_runtime_input(install, name)[0] is not True)"),
+    ('B58 itself read as not declaring the input', REPORT, "    return int(number[1]) >= RUNTIME_INPUT_FIRST_BUILD[name], build",
+     "    return int(number[1]) > RUNTIME_INPUT_FIRST_BUILD[name], build"),
+    ('an unreadable receipt escapes the build test', REPORT, "    except (KeyError, TypeError, AttributeError):        # an unreadable",
+     "    except ():        # an unreadable"),
+    ("the hold-up runner's check never given the installed build", HOLDUP,
+     "refuse_unpinned_package(batch_id, manifest['members'], self.c.schema, self.COMMAND_PREFIX, self.c.install)",
+     "refuse_unpinned_package(batch_id, manifest['members'], self.c.schema, self.COMMAND_PREFIX, None)"),
     ('the build gate skipped before the launch', HOLDUP,
      "        if (spec.get(CAPTURE_KEY) or {}).get('account_rows') == ACCOUNT_ROWS_OMITTED:", "        if False:"),
     ('the input never set false', HOLDUP, "            inputs[ACCOUNT_ROWS_INPUT] = 'false'", "            pass"),

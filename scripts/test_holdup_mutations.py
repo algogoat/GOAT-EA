@@ -8,6 +8,10 @@ capture in a hold-up test (GOAT-EA#340: its refusals, inputs, staging, collectio
 and B58's capture without account rows (the plan option, the build gate at prepare and launch, the input
 and its pin, and the package's omission claim as studio_evidence reads it and the collection checks it).
 The repository is never modified. Works with an embedded Python that ignores cwd.
+
+The copy's parent holds the repository's top-level EA sources, which test_studio_tester_report's
+completeness test reads (GOAT-EA#250), and the unmutated copy must pass before any mutant is read. Until
+both were added, that test failed in every copy from 0e11270 (2026-10-18) on, and every mutant read as caught.
 """
 import shutil
 import subprocess
@@ -15,7 +19,8 @@ import sys
 import tempfile
 from pathlib import Path
 
-CONTROLLER = Path(__file__).resolve().parent.parent / 'controller'
+REPO = Path(__file__).resolve().parent.parent
+CONTROLLER = REPO / 'controller'
 RUNNER = ('import sys,unittest\n'
           'root=sys.argv[1]\n'
           'sys.path[:]=[p for p in sys.path if not p.rstrip("\\\\/").lower().endswith("controller")]\n'
@@ -149,26 +154,39 @@ MUTATIONS = [
 ]
 
 
-def main():
-    caught = 0
-    for label, name, old, new in MUTATIONS:
-        with tempfile.TemporaryDirectory() as work:
-            copy = Path(work) / 'controller'
-            shutil.copytree(CONTROLLER, copy, ignore=shutil.ignore_patterns('__pycache__'))
+def run(mutation=None):
+    """The hold-up tests on a copy of controller/ with one mutation applied (none: the copy as it is).
+    Returns the runner's exit code and its report."""
+    with tempfile.TemporaryDirectory() as work:
+        copy = Path(work) / 'controller'
+        shutil.copytree(CONTROLLER, copy, ignore=shutil.ignore_patterns('__pycache__'))
+        for source in REPO.glob('*.mq[5h]'):
+            shutil.copy2(source, work)
+        if mutation:
+            label, name, old, new = mutation
             module = copy / name
             text = module.read_text(encoding='utf-8').replace('\r\n', '\n')
             if old not in text:
                 raise SystemExit('mutation anchor missing: ' + label)
             module.write_text(text.replace(old, new, 1), encoding='utf-8')
-            log = Path(work) / 'log.txt'
-            result = subprocess.run([sys.executable, '-B', '-c', RUNNER, str(copy), str(log)], timeout=900,
-                                    capture_output=True, text=True,
-                                    creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-            report = log.read_text(encoding='utf-8') if log.exists() else ''
-            # Caught means the hold-up tests ran and failed, not that the copy broke.
-            failed = result.returncode == 1 and 'FAILED (' in report and 'ImportError' not in report and 'SyntaxError' not in report
-            caught += failed
-            print(('CAUGHT ' if failed else 'MISSED ') + label)
+        log = Path(work) / 'log.txt'
+        result = subprocess.run([sys.executable, '-B', '-c', RUNNER, str(copy), str(log)], timeout=900,
+                                capture_output=True, text=True,
+                                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        return result.returncode, (log.read_text(encoding='utf-8') if log.exists() else '')
+
+
+def main():
+    code, report = run()
+    if code != 0:
+        raise SystemExit('the unmutated copy fails the hold-up tests, so no mutant can be read:\n' + report[-3000:])
+    caught = 0
+    for mutation in MUTATIONS:
+        code, report = run(mutation)
+        # Caught means the hold-up tests ran and failed, not that the copy broke.
+        failed = code == 1 and 'FAILED (' in report and 'ImportError' not in report and 'SyntaxError' not in report
+        caught += failed
+        print(('CAUGHT ' if failed else 'MISSED ') + mutation[0])
     print(f'{caught}/{len(MUTATIONS)} mutations caught')
     return 0 if caught == len(MUTATIONS) else 1
 

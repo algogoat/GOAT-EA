@@ -16,8 +16,10 @@
 //    the class); a scalar, a builtin's result, a builtin constant or a builtin struct's field reaches none, and an
 //    operand of ambiguous type reaches every overload. ArrayResize/ArrayFree on an object array (global, member,
 //    reference parameter) reach the element class's constructor or destructor; pointer and scalar arrays reach
-//    nothing. "a=b" on a class without operator= runs each object member's assignment; a value of a template type
-//    parameter may be any class. An early-return guard cuts only when it
+//    nothing. "a=b" on a class without operator= runs each object member's assignment (nested, array members too); a
+//    value of a template type parameter (a parameter or a member) may be any class. Returning an object by value
+//    copy-constructs the caller's temporary (class and struct); returning a pointer does not. An early-return guard
+//    cuts only when it
 //    dominates the rest of the function (temp data file): first or later top-level statement PASS; nested in a block, an
 //    else-if, or a loop body = guard problem and FAIL. A top-level ternary or comma in an early-return or branch guard
 //    condition = guard problem and FAIL; a ternary inside parentheses PASSES.
@@ -383,12 +385,32 @@ function cleanSection(){
   {name:'implicit assignment: members without an operator= (int, CMutSafe) beside a CMutOp elsewhere: PASS',
    subs:{define:IMPL_NEG,tick:'CMutQuietA a, b; a=b;'},
    exp:{result:'PASS',same:true}},
+  {name:'implicit assignment, nested: CMutHold2 holds a CMutHold that holds a CMutOp, a=b: FAIL in CMutOp::operator=',
+   subs:{define:IMPL_NESTED,tick:'CMutHold2 a, b; a=b;'},
+   exp:{result:'FAIL',added:[{api:'ObjectFind',cls:'forbidden',file:'Clean.mq5',fn:'CMutOp::operator=',roots:['OnTick']}]}},
+  {name:'implicit assignment, array member: CMutHoldArr holds CMutOp items[2], a=b: FAIL in CMutOp::operator=',
+   subs:{define:IMPL_ARR,tick:'CMutHoldArr a, b; a=b;'},
+   exp:{result:'FAIL',added:[{api:'ObjectFind',cls:'forbidden',file:'Clean.mq5',fn:'CMutOp::operator=',roots:['OnTick']}]}},
+  {name:'template member: CMutWrap<CMutOp>::Copy does item=o.item on a T item: FAIL in CMutOp::operator=',
+   subs:{define:TPL_MEMBER_OP,tick:'CMutWrap<CMutOp> a, b; a.Copy(b);'},
+   exp:{result:'FAIL',added:[{api:'ObjectFind',cls:'forbidden',file:'Clean.mq5',fn:'CMutOp::operator=',roots:['OnTick']}]}},
   {name:'template parameter: MutAssign<T>(a,b) does a=b, called with CMutOp objects: FAIL in CMutOp::operator=',
    subs:{define:TPL_OP,tick:'CMutOp x, y; MutAssign(x, y);'},
    exp:{result:'FAIL',added:[{api:'ObjectFind',cls:'forbidden',file:'Clean.mq5',fn:'CMutOp::operator=',roots:['OnTick']}]}},
   {name:'template parameter: MutRunT<T>(a) does a.Run(), called with a CMutRun: FAIL in CMutRun::Run (was unresolved)',
    subs:{define:TPL_MEMBER,tick:'CMutRun r; MutRunT(r);'},
    exp:{result:'FAIL',added:[{api:'ObjectFind',cls:'forbidden',file:'Clean.mq5',fn:'CMutRun::Run',roots:['OnTick']}]}},
+  // 13: returning an object by value copy-constructs the caller's temporary (Codex P2 on #391), whether or not the
+  //     caller keeps it; returning a pointer copies nothing.
+  {name:'return by value: CMutCopy MutMakeCopy() { return g_cp; } with ObjectFind in the copy constructor: FAIL',
+   subs:{define:RET_COPY,tick:'MutMakeCopy();'},
+   exp:{result:'FAIL',added:[{api:'ObjectFind',cls:'forbidden',file:'Clean.mq5',fn:'CMutCopy::CMutCopy',roots:['OnTick']}]}},
+  {name:'return by value: the struct form, SMutCopy MutMakeS() { return g_scp; }: FAIL in the copy constructor',
+   subs:{define:RET_STRUCT,tick:'MutMakeS();'},
+   exp:{result:'FAIL',added:[{api:'ObjectFind',cls:'forbidden',file:'Clean.mq5',fn:'SMutCopy::SMutCopy',roots:['OnTick']}]}},
+  {name:'return a pointer: CMutCopy *MutGetPtr() { return GetPointer(g_cp); }: PASS',
+   subs:{define:RET_PTR,tick:'MutGetPtr();'},
+   exp:{result:'PASS',same:true}},
  ];
  let base=new Set();
  cases.forEach((c,i)=>{
@@ -482,6 +504,12 @@ const OP_NEG='class CMutOpN { public: void operator=(const CMutOpN &o) { ObjectF
  ' class CMutIdx { public: int operator[](int i) { ObjectFind(0,"MUT"); return 0; } };';
 const IMPL_ASSIGN=OP_ASSIGN+' class CMutHold { public: CMutOp m; };';
 const IMPL_NEG=OP_ASSIGN+' '+SCOPE_CLASSES+' class CMutQuietA { public: int n; CMutSafe s; };';
+const IMPL_NESTED=IMPL_ASSIGN+' class CMutHold2 { public: CMutHold h; };';
+const IMPL_ARR=OP_ASSIGN+' class CMutHoldArr { public: CMutOp items[2]; };';
+const TPL_MEMBER_OP=OP_ASSIGN+' template<typename T> class CMutWrap { public: T item; void Copy(CMutWrap &o) { item=o.item; } };';
+const RET_COPY='class CMutCopy { public: CMutCopy() { } CMutCopy(const CMutCopy &o) { ObjectFind(0,"MUT"); } }; CMutCopy g_cp; CMutCopy MutMakeCopy() { return g_cp; }';
+const RET_STRUCT='struct SMutCopy { int n; SMutCopy() { } SMutCopy(const SMutCopy &o) { ObjectFind(0,"MUT"); } }; SMutCopy g_scp; SMutCopy MutMakeS() { return g_scp; }';
+const RET_PTR='class CMutCopy { public: CMutCopy() { } CMutCopy(const CMutCopy &o) { ObjectFind(0,"MUT"); } }; CMutCopy g_cp; CMutCopy *MutGetPtr() { return GetPointer(g_cp); }';
 const TPL_OP=OP_ASSIGN+' template<typename T> void MutAssign(T &a, T &b) { a=b; }';
 const TPL_MEMBER='class CMutRun { public: void Run() { ObjectFind(0,"MUT"); } }; template<typename T> void MutRunT(T &a) { a.Run(); }';
 const ARR_CTOR='class CMutEl { public: CMutEl() { ObjectFind(0,"MUT"); } }; CMutEl g_els[];';

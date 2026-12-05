@@ -578,6 +578,12 @@ function buildSites(T,M){
    // a second site carries the first argument, whose element class is resolved per context
    if(ARRAY_LIFE.has(t.v)){const o=k+1,c=match[o];let a=c;for(let r=o+1;r<c;r++){const v=T[r].v;if(v==='('||v==='['||v==='{'){r=match[r];continue;}if(v===','){a=r;break;}}if(a>o+1)sites.push({kind:'arrayop',name:t.v,argEnd:a-1,k,via:t.via});}
   }
+  // "return x;" in a function returning a class or struct object by value copies x into the caller's temporary (a
+  // constructor, the copy constructor among them) that is destroyed later; the site is in the callee, so every caller
+  // that reaches it counts whether or not it keeps the result (Codex P2 on GOAT-EA#391: "CBox Make(){ return g; }"
+  // with ObjectFind in the copy constructor read PASS)
+  if(f.ret&&!f.ret.ptr&&classes.has(f.ret.type))
+   for(let k=f.start+1;k<f.end;k++)if(T[k].t==='id'&&T[k].v==='return'&&T[k+1]&&T[k+1].v!==';')sites.push({kind:'object',cls:f.ret.type,k,via:T[k].via,ret:true});
   for(const s of sites){if(s.kind==='member'||s.kind==='free'||s.kind==='qual'||s.kind==='global'){const o=s.k+1,c=match[o];let argc=0;if(c>o+1){argc=1;for(let r=o+1;r<c;r++){const v=T[r].v;if(v==='('||v==='['||v==='{'){r=match[r];continue;}if(v===',')argc++;}}s.argc=argc;}}
   f.sites=sites;f.locals=locals;
  }

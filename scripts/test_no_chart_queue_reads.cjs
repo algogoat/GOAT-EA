@@ -268,6 +268,12 @@ function preprocess(mainAbs,root,includeRoot){
 const KEYWORDS=new Set(['if','for','while','switch','return','sizeof','else','do','case','default','break','continue','new','delete','typename','operator','this','true','false','NULL','goto','throw','catch','try','template','class','struct','enum','union','public','private','protected','virtual','static','const','input','sinput','extern','override','final','namespace','typedef','using','export']);
 const TYPEWORDS=new Set(['void','bool','char','uchar','short','ushort','int','uint','long','ulong','float','double','string','color','datetime','unsigned','signed','vector','matrix','vectorf','matrixf','complex']);
 const MODIFIERS=new Set(['static','virtual','const','input','sinput','extern','override','final','inline','export']);
+// scalar types: a local of one is recorded (never a class), so an operator or array op on it reaches nothing
+const SCALARS=new Set(['bool','char','uchar','short','ushort','int','uint','long','ulong','float','double','string','color','datetime']);
+// tokens that are never an overloaded operator use
+const NOT_OPS=new Set(['.','->','::','?',':',';',',','{','}','(',')',']','#','##']);
+// array builtins that construct or destroy the elements of an object array
+const ARRAY_LIFE=new Set(['ArrayResize','ArrayFree','ArrayRemove','ArrayInsert','ArrayCopy']);
 
 function parse(T){
  // bracket matching over the whole translation unit
@@ -291,6 +297,7 @@ function parse(T){
  const freeFuncs=new Map(); // name -> [func]
  const protoRet=new Map();  // "Owner::name" -> [{type,ptr,arity}], one per prototype (overloads keep their own)
  const protoArity=new Map(); // "Owner::name" -> [{total,required}], from prototypes (defaults live on the declaration)
+ const arrayElem=new Set();  // element types of object (not pointer) arrays declared anywhere: what an array op may build
  const arityOf=(p,pe)=>{
   if(pe===p+1||(pe===p+2&&T[p+1].v==='void'))return {total:0,required:0};
   let total=0,required=0;
@@ -323,20 +330,34 @@ function parse(T){
   }
   if(k<e&&T[k].t==='op'&&T[k].v==='~')return;
   for(const [ps,pe] of splitTop(first,e,',')){
-   let q=ps,ptr=false;while(q<pe&&(T[q].v==='*'||T[q].v==='&')){ptr=true;q++;}
+   let q=ps,ptr=false,star=false;while(q<pe&&(T[q].v==='*'||T[q].v==='&')){ptr=true;if(T[q].v==='*')star=true;q++;}
    if(q<pe&&T[q].t==='id'&&!KEYWORDS.has(T[q].v)){
-    const d={type:dt.type,ptr,file:T[q].file,line:T[q].line};
+    const arr=!!(T[q+1]&&T[q+1].v==='['&&q+1<pe);
+    if(arr&&!star)arrayElem.add(dt.type);
+    const d={type:dt.type,ptr,star,arr,file:T[q].file,line:T[q].line};
     if(cls)classes.get(cls).members.set(T[q].v,d);else globals.set(T[q].v,d);
    }
   }
  }
  function recordFunction(s,b,close,cls){
-  // first '(' at depth 0 in [s,b)
-  let p=-1;for(let k=s;k<b;k++){if(T[k].v==='('&&T[k].t==='op'){p=k;break;}if(T[k].v==='['){k=match[k];}}
-  if(p<0||p===s)return false;
-  let ni=p-1;
-  let name=T[ni].v,kind='func';
-  if(T[ni].t!=='id')return false;
+  // "operator<sym>(": an overloaded operator is a method named "operator<sym>" ("operator=", "operator[]", "operator()")
+  // (Codex P2 on GOAT-EA#391: the body was dropped because the token before "(" is "=", so its calls were never seen)
+  let opAt=-1;for(let k=s;k<b;k++){if(T[k].t==='op'&&(T[k].v==='('||T[k].v==='['))break;if(T[k].t==='id'&&T[k].v==='operator'){opAt=k;break;}}
+  let p=-1,ni,name,kind='func';
+  if(opAt>=0){
+   const a=T[opAt+1],c=T[opAt+2];let sym=null;
+   if(a&&a.v==='('&&c&&c.v===')'){sym='()';p=opAt+3;}
+   else if(a&&a.v==='['&&c&&c.v===']'){sym='[]';p=opAt+3;}
+   else if(a&&a.t==='op'&&a.v!=='('){sym=a.v;p=opAt+2;}
+   if(!sym||p>=b||!T[p]||T[p].v!=='(')return false;   // a conversion operator or another form: not recorded
+   ni=opAt;name='operator'+sym;kind='operator';
+  }else{
+   // first '(' at depth 0 in [s,b)
+   for(let k=s;k<b;k++){if(T[k].v==='('&&T[k].t==='op'){p=k;break;}if(T[k].v==='['){k=match[k];}}
+   if(p<0||p===s)return false;
+   ni=p-1;name=T[ni].v;
+   if(T[ni].t!=='id')return false;
+  }
   let owner=cls,qualStart=ni;
   if(T[ni-1]&&T[ni-1].v==='~'){kind='dtor';qualStart=ni-1;}
   if(T[qualStart-1]&&T[qualStart-1].v==='::'&&T[qualStart-2]&&T[qualStart-2].t==='id'){owner=T[qualStart-2].v;qualStart-=2;while(T[qualStart-1]&&T[qualStart-1].v==='::'&&T[qualStart-2]&&T[qualStart-2].t==='id')qualStart-=2;}
@@ -345,7 +366,6 @@ function parse(T){
    let d=0,j=qualStart-2;for(;j>s;j--){const v=T[j].v;if(v==='>')d++;else if(v==='>>')d+=2;else if(v==='<')d--;if(d<=0)break;}
    if(d===0&&T[j-1]&&T[j-1].t==='id'){owner=T[j-1].v;qualStart=j-1;}
   }
-  for(let k=s;k<ni;k++)if(T[k].v==='operator'){name='operator';kind='operator';break;}
   if(kind==='func'&&owner&&name===owner)kind='ctor';
   if(kind==='dtor')name='~'+name;
   const pe=match[p];
@@ -360,7 +380,10 @@ function parse(T){
    const ids=seg.filter(x=>x.t==='id');
    if(ids.length>=2){
     let pname=ids[ids.length-1].v;
-    params.set(pname,{type:ids[0].v,ptr:true});   // a reference or pointer parameter may be any descendant
+    // a reference or pointer parameter may be any descendant; star: a pointer; arr: an array ("CBox &a[]")
+    const star=seg.some(x=>x.v==='*'),arr=seg.some(x=>x.v==='[');
+    params.set(pname,{type:ids[0].v,ptr:true,star,arr});
+    if(arr&&!star)arrayElem.add(ids[0].v);
    }
   }
   const f={id:funcs.length,name,owner:owner||null,kind,file:T[ni].file,line:T[ni].line,start:b,end:close,initStart,initEnd:initStart>=0?b:-1,ret,params,locals:null,arity:arityOf(p,pe)};
@@ -418,13 +441,15 @@ function parse(T){
   return i;
  }
  parseScope(0,T.length,null);
- return {match,classes,funcs,globals,freeFuncs,protoRet,protoArity};
+ return {match,classes,funcs,globals,freeFuncs,protoRet,protoArity,arrayElem};
 }
 
 // ------------------------------------------------------------------------------------------------------------ call sites
 // Per function, the raw call sites (context-free); resolved per object context during the walk.
 function buildSites(T,M){
  const {match,classes}=M;
+ const opSyms=new Set();   // operator symbols some class overloads ("=", "[]", "==", ...)
+ for(const c of classes.values())for(const n of c.methods.keys())if(n.startsWith('operator')&&n.length>8)opSyms.add(n.slice(8));
  for(const f of M.funcs){
   // locals: name -> every declaration of it in the function, each with its lexical scope [at, end). A use resolves to
   // the innermost declaration in scope at that token (localAt), so reusing a name in another block for another class
@@ -449,21 +474,31 @@ function buildSites(T,M){
   };
   const ranges=[[f.start+1,f.end]];
   if(f.initStart>=0)ranges.unshift([f.initStart,f.initEnd]);
-  // locals: "Type [*|&] name" where Type is a known class/struct, and the declarators that follow it
+  // locals: "Type [*|&] name" where Type is a known class/struct, and the declarators that follow it. Scalar locals
+  // ("int n", "string s[]") are recorded too, with no sites: an operator or array op on them reaches no class.
+  const declNames=new Set();   // token index of every local's declared name
   for(const [s,e] of ranges)for(let k=s;k<e;k++){
    const t=T[k];
-   if(t.t!=='id'||!classes.has(t.v))continue;
+   if(t.t!=='id')continue;
+   const scalar=SCALARS.has(t.v);
+   if(!scalar&&!classes.has(t.v))continue;
    const prev=T[k-1];
    if(prev&&(prev.v==='.'||prev.v==='::'||prev.v==='->'||prev.v==='new'))continue;
-   let q=k+1,ptr=false;
+   let q=k+1,ptr=false,star=false;
    // "CBox<int> box": skip the template argument list; a class name is never a value, so "<" after it opens one
    // (Codex P2 on GOAT-EA#391: the declaration was skipped with its constructor and destructor)
-   if(T[q]&&T[q].v==='<'){const z=skipTemplateArgs(T,q);if(z<0)continue;q=z;}
-   while(T[q]&&(T[q].v==='*'||T[q].v==='&')){ptr=true;q++;}
+   if(!scalar&&T[q]&&T[q].v==='<'){const z=skipTemplateArgs(T,q);if(z<0)continue;q=z;}
+   while(T[q]&&(T[q].v==='*'||T[q].v==='&')){ptr=true;if(T[q].v==='*')star=true;q++;}
    if(!(T[q]&&T[q].t==='id'&&!KEYWORDS.has(T[q].v)))continue;
    const nx=T[q+1]&&T[q+1].v;
    if(![';',',','=','[',')','('].includes(nx))continue;
-   addLocal(T[q].v,{type:t.v,ptr,at:q,end:scopeEnd(q)});
+   addLocal(T[q].v,{type:t.v,ptr,star,arr:nx==='[',at:q,end:scopeEnd(q)});declNames.add(q);
+   if(scalar){
+    let r=q+1;
+    for(;r<e;r++){const v=T[r].v;if(v==='('||v==='['||v==='{'){r=match[r];continue;}if(v===';'||v===')')break;if(v===','&&T[r+1]&&T[r+1].t==='id'&&!KEYWORDS.has(T[r+1].v)){const z=r+1;addLocal(T[z].v,{type:t.v,ptr:false,star:false,arr:!!(T[z+1]&&T[z+1].v==='['),at:z,end:scopeEnd(z)});declNames.add(z);}}
+    continue;
+   }
+   if(nx==='['&&!star)M.arrayElem.add(t.v);
    // an object (not a pointer or reference) is constructed and destroyed here, "CBox box(1);" and "CBox<int> box(1);"
    // included: this scanner owns "Type name(args)", and the call scanner skips the name (Ops self-probe on GOAT-EA#391:
    // after "CBox<int>" the name read as a call to an unknown function "box", and no constructor was recorded)
@@ -471,14 +506,42 @@ function buildSites(T,M){
    // further declarators: ", [*] name" and ", name(args)"; every object among them is constructed too (Codex P2 on
    // GOAT-EA#391: "CBox *p, box;" recorded no lifecycle for box)
    let r=q+1;
-   for(;r<e;r++){const v=T[r].v;if(v==='('||v==='['||v==='{'){r=match[r];continue;}if(v===';'||v===')')break;if(v===','){let z=r+1,zp=false;while(T[z]&&(T[z].v==='*'||T[z].v==='&')){zp=true;z++;}if(T[z]&&T[z].t==='id'){addLocal(T[z].v,{type:t.v,ptr:zp,at:z,end:scopeEnd(z)});if(!zp){sites.push({kind:'object',cls:t.v,k:z,via:t.via});if(T[z+1]&&T[z+1].v==='(')declAt.add(z);}}}}
+   for(;r<e;r++){const v=T[r].v;if(v==='('||v==='['||v==='{'){r=match[r];continue;}if(v===';'||v===')')break;if(v===','){let z=r+1,zp=false,zs=false;while(T[z]&&(T[z].v==='*'||T[z].v==='&')){zp=true;if(T[z].v==='*')zs=true;z++;}if(T[z]&&T[z].t==='id'){const za=!!(T[z+1]&&T[z+1].v==='[');addLocal(T[z].v,{type:t.v,ptr:zp,star:zs,arr:za,at:z,end:scopeEnd(z)});declNames.add(z);if(za&&!zs)M.arrayElem.add(t.v);if(!zp){sites.push({kind:'object',cls:t.v,k:z,via:t.via});if(T[z+1]&&T[z+1].v==='(')declAt.add(z);}}}}
   }
+  // An overloaded operator applied here is a call to "operator<sym>" of its (left, or for a prefix operator its only)
+  // operand's class (Codex P2 on GOAT-EA#391: "a=b" with a CBox::operator= that reads the chart gave no site). Only the
+  // symbols some class overloads are looked at, so a program without overloads gets no op sites at all.
+  const fwdEnd=(q)=>{   // the last token of the primary expression that starts at q ("a", "a.b[i].c()", "(x)"), or -1
+   let z=q;const t0=T[z];if(!t0)return -1;
+   if(t0.v==='(')z=match[z];else if(!((t0.t==='id'&&!KEYWORDS.has(t0.v))||t0.v==='this'))return -1;
+   for(;;){const n=T[z+1];if(!n)break;if(n.v==='('||n.v==='['){z=match[z+1];continue;}if((n.v==='.'||n.v==='->')&&T[z+2]&&T[z+2].t==='id'){z+=2;continue;}break;}
+   return z;
+  };
+  const isLit=x=>x&&(x.t==='num'||x.t==='str'||x.t==='chr');
+  const opSite=(k)=>{
+   const t=T[k],prev=T[k-1];
+   if(NOT_OPS.has(t.v))return null;
+   const sym=t.v==='['?'[]':t.v;
+   if(!opSyms.has(sym))return null;
+   // a type context, not an operator: "CBox *p", "int &r", "CBox<int>", "dynamic_cast<CBox*>"
+   if(prev&&prev.t==='id'&&(classes.has(prev.v)||TYPEWORDS.has(prev.v)||prev.v==='dynamic_cast'))return null;
+   if(sym==='>'||sym==='>>'){const z=templateOpen(T,k);if(z>0&&T[z-1]&&T[z-1].t==='id'&&(classes.has(T[z-1].v)||T[z-1].v==='dynamic_cast'))return null;}
+   // a left operand ends here; never for "!" or "~" (prefix only), nor after an if/while/for/switch condition's ")"
+   const condClose=prev&&prev.v===')'&&T[match[k-1]-1]&&T[match[k-1]-1].t==='id'&&COND_KW.has(T[match[k-1]-1].v);
+   const left=sym!=='!'&&sym!=='~'&&!condClose&&prev&&((prev.t==='id'&&!KEYWORDS.has(prev.v))||prev.v==='this'||prev.v===')'||prev.v===']');
+   if(sym==='[]'){if(!left||declNames.has(k-1))return null;return {kind:'op',sym,opnd:k-1,index:true};}   // "CBox a[3]" declares
+   if(left)return {kind:'op',sym,opnd:k-1};          // binary or postfix: the member operator of the left operand
+   if(isLit(prev))return null;                         // "1 + x": a member operator never has a literal on its left
+   if(isLit(T[k+1]))return null;                      // "-1", "!0"
+   return {kind:'op',sym,opnd:fwdEnd(k+1)};           // prefix: the operand on the right (-1: unknown)
+  };
   for(const [s,e,isInit] of ranges.map((r,ix)=>[r[0],r[1],f.initStart>=0&&ix===0]))for(let k=s;k<e;k++){
    const t=T[k];
    if(t.t==='id'&&t.v==='delete'){
     let r=k+1;while(r<e&&T[r].v!==';'&&T[r].v!==')')r++;
     sites.push({kind:'delete',recvEnd:r-1,k,via:t.via});continue;
    }
+   if(t.t==='op'){if(opSyms.size){const o=opSite(k);if(o)sites.push({...o,k,via:t.via});}continue;}
    if(t.t!=='id'||declAt.has(k))continue;
    const prev=T[k-1],next=T[k+1];
    if(prev&&prev.v==='new'){sites.push({kind:'new',cls:t.v,k,via:t.via});continue;}
@@ -509,6 +572,9 @@ function buildSites(T,M){
     continue;
    }
    sites.push({kind:'free',name:t.v,k,via:t.via});
+   // ArrayResize/ArrayFree/... on an array of objects construct or destroy its elements (Codex P2 on GOAT-EA#391):
+   // a second site carries the first argument, whose element class is resolved per context
+   if(ARRAY_LIFE.has(t.v)){const o=k+1,c=match[o];let a=c;for(let r=o+1;r<c;r++){const v=T[r].v;if(v==='('||v==='['||v==='{'){r=match[r];continue;}if(v===','){a=r;break;}}if(a>o+1)sites.push({kind:'arrayop',name:t.v,argEnd:a-1,k,via:t.via});}
   }
   for(const s of sites){if(s.kind==='member'||s.kind==='free'||s.kind==='qual'||s.kind==='global'){const o=s.k+1,c=match[o];let argc=0;if(c>o+1){argc=1;for(let r=o+1;r<c;r++){const v=T[r].v;if(v==='('||v==='['||v==='{'){r=match[r];continue;}if(v===',')argc++;}}s.argc=argc;}}
   f.sites=sites;f.locals=locals;
@@ -519,14 +585,14 @@ function buildSites(T,M){
 // holds e; null when none does (then members and globals are looked up, as the compiler would).
 function localAt(f,name,e){
  const ds=f.locals&&f.locals.get(name);if(!ds)return null;
- let best=null;for(const d of ds)if(d.at<e&&e<d.end&&(!best||d.at>best.at))best=d;
+ let best=null;for(const d of ds)if(d.at<=e&&e<d.end&&(!best||d.at>best.at))best=d;   // at the name itself: that one
  return best;
 }
 
 // ------------------------------------------------------------------------------------------------------------ resolution
 const AMBIG=Object.freeze({ambiguous:true}); // retOf: the overloads that fit return different types
 function makeResolver(T,M,imports,excludedClasses,builtinNames){
- const {match,classes,freeFuncs,globals,protoRet,protoArity}=M;
+ const {match,classes,freeFuncs,globals,protoRet,protoArity,arrayElem}=M;
  // Overloads by argument count (defaults may sit on the prototype only). No overload fits: keep every one (over-approximate).
  const fits=(fn,argc)=>{const a=fn.arity;if(argc>a.total)return false;if(argc>=a.required)return true;return (protoArity.get((fn.owner||'')+'::'+fn.name)||[]).some(p=>p.total===a.total&&argc>=p.required);};
  const byArity=(list,argc)=>{if(argc===undefined)return list;const ok=list.filter(t=>!t.fn||fits(t.fn,argc));if(ok.some(t=>t.fn))return ok;const other=list.filter(t=>!t.fn);return other.length?other:list;};
@@ -563,8 +629,14 @@ function makeResolver(T,M,imports,excludedClasses,builtinNames){
  // Receiver type of the expression that ends at token e: {cls, exact} | {nonclass:true} | null (unknown)
  function recvType(e,f,ctx){
   const t=T[e];if(!t)return null;
-  const asType=(d)=>{if(!d||d===AMBIG)return null;if(classes.has(d.type))return {cls:d.type,exact:!d.ptr};return {nonclass:true,type:d.type};};
-  if(t.v===']'){return recvType(match[e]-1,f,ctx);}
+  // star: declared as a pointer; arr: declared as an array (an index into it is an element, not the array)
+  const asType=(d)=>{if(!d||d===AMBIG)return null;if(classes.has(d.type))return {cls:d.type,exact:!d.ptr,star:!!d.star,arr:!!d.arr};return {nonclass:true,type:d.type};};
+  if(t.v===']'){
+   const r=recvType(match[e]-1,f,ctx);if(!r||r.nonclass)return r;
+   if(r.arr)return {...r,arr:false};                                               // an element of an array
+   if(lookup('operator[]',r.cls).length)return asType(retOf('operator[]',r.cls)); // an overloaded index: its result
+   return r;
+  }
   if(t.v===')'){
    const s=match[e];const fn=T[s-1];
    // a temporary "CBox(args)" / "CBox<int>(args)" is exactly a CBox (a class name is never a function)
@@ -593,6 +665,37 @@ function makeResolver(T,M,imports,excludedClasses,builtinNames){
   if(globals.has(t.v))return asType(globals.get(t.v));
   return null;
  }
+ // An operator operand recvType cannot type: is it plainly not an object? A literal, or a name declared nowhere (a
+ // builtin constant or enum value such as clrWhite, e.g. "(clr)>>8" in the Canvas COLOR2RGB macro). Every object is a
+ // local, member, global or parameter, and the checker records each of those of a class type; a name the function
+ // declares with a known class type it could not scope still counts as an object.
+ const notAnObject=(e,f,ctx)=>{
+  let z=e,guard=0;
+  while(T[z]&&(T[z].v===')'||T[z].v===']')&&guard++<16){
+   if(T[z].v===']'){z=match[z]-1;continue;}   // "a[i]": an element of a, an object only if a holds objects
+   const s=match[z],p=T[s-1];
+   if(p&&p.t==='id'&&!KEYWORDS.has(p.v)){
+    // a call: a builtin or DLL import (or a scalar cast "uchar(x)") never returns an object of the program's classes;
+    // a method, or a function or constructor of the program's own, may
+    if(T[s-2]&&(T[s-2].v==='.'||T[s-2].v==='->'||T[s-2].v==='::'))return false;
+    if(freeFuncs.has(p.v)||classes.has(p.v)||(f.owner&&lookup(p.v,f.owner).length)||(ctx&&lookup(p.v,ctx).length))return false;
+    return true;
+   }
+   z--;   // "(x)": the expression inside
+  }
+  const t=T[z];if(!t)return false;
+  if(t.t==='num'||t.t==='str'||t.t==='chr')return true;
+  if(t.t!=='id'||KEYWORDS.has(t.v))return false;
+  const pv=T[z-1];
+  // "req.action": a field of something that is not an object of the program's classes (a builtin struct such as
+  // MqlTradeRequest, a scalar) is not one either; a field of a program class that recvType could not type may be
+  if(pv&&(pv.v==='.'||pv.v==='->')){const b=recvType(z-2,f,ctx);if(b)return !!b.nonclass;return notAnObject(z-2,f,ctx);}
+  if(pv&&pv.v==='::')return false;
+  if(localAt(f,t.v,z)||(f.owner&&findMember(f.owner,t.v))||(ctx&&findMember(ctx,t.v)))return false;
+  if(globals.has(t.v)||classes.has(t.v)||freeFuncs.has(t.v))return false;
+  for(let k=f.start;k<z;k++){if(T[k].v!==t.v)continue;let q=k-1;while(T[q]&&(T[q].v==='*'||T[q].v==='&'))q--;if(T[q]&&T[q].t==='id'&&classes.has(T[q].v))return false;}
+  return true;
+ };
  const allDefining=(name)=>{const out=[];for(const c of classes.values()){if(excludedClasses.has(c.name))continue;const d=lookup(name,c.name);if(d.length)out.push(...d.map(fn=>({fn,ctx:c.name})));}return out;};
  const lifecycleCache=new Map();
  function lifecycle(cls,which){
@@ -626,7 +729,34 @@ function makeResolver(T,M,imports,excludedClasses,builtinNames){
     const ff=freeFuncs.get(site.name);
     if(ff&&ff.length){const out=ff.map(fn=>({fn,ctx:null}));if(builtinNames.has(site.name))out.push({builtin:site.name});return out;}
     if(imports.has(site.name))return [{dll:site.name,lib:imports.get(site.name).lib}];
+    // "obj(args)" on an object whose class overloads "()": a call to its operator()
+    {const rt=recvType(site.k,f,ctx);if(rt&&!rt.nonclass){const out=[];for(const c of concrete(rt.cls,rt.exact))for(const fn of lookup('operator()',c))out.push(c===rt.cls?{fn,ctx:c}:{fn,ctx:c,approx:'override in '+c});if(out.length)return out;}}
     return [{builtin:site.name}];
+   }
+   case 'op':{
+    // an overloaded operator: the operand's class (and, through a pointer or reference, its descendants); a scalar
+    // operand reaches nothing; an operand of unknown type reaches every class's overload (over-approximate)
+    const nm='operator'+site.sym;
+    const rt=site.opnd>=0?recvType(site.opnd,f,ctx):null;
+    if(rt&&rt.nonclass)return [];
+    if(!rt&&site.opnd>=0&&notAnObject(site.opnd,f,ctx))return [];
+    if(rt){
+     if(site.index&&rt.arr)return [];   // indexing an array of objects is the builtin index, not CBox::operator[]
+     const out=[];for(const c of concrete(rt.cls,rt.exact))for(const fn of lookup(nm,c))out.push(c===rt.cls?{fn,ctx:c}:{fn,ctx:c,approx:'override in '+c});
+     return out;
+    }
+    return allDefining(nm).map(t=>({...t,approx:'operator'+site.sym+' on an operand of unknown type'}));
+   }
+   case 'arrayop':{
+    // the elements of an object array are constructed (growth, insert, copy) and destroyed (shrink, remove, free); an
+    // array of pointers holds no objects; an array of unknown type may be any object array declared in the program
+    if(freeFuncs.has(site.name))return [];    // a function of the program's own with that name: its call site covers it
+    const rt=recvType(site.argEnd,f,ctx);
+    if(rt&&(rt.nonclass||rt.star))return [];
+    const life=c=>[...lifecycle(c,'ctor'),...lifecycle(c,'dtor')];
+    if(rt)return life(rt.cls);
+    const out=[];for(const c of arrayElem){if(!classes.has(c)||excludedClasses.has(c))continue;out.push(...life(c).map(t=>({...t,approx:site.name+' on an array of unknown type'})));}
+    return out;
    }
    case 'global':{
     const ff=freeFuncs.get(site.name);

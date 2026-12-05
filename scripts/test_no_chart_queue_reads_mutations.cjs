@@ -10,7 +10,13 @@
 //    factory (free or member) takes the type of the overloads that fit the call; none fits = every type counts. A data
 //    member named in an inherited method (or through this.) resolves in the declaring class. Objects of a template class
 //    type (local, member) carry their constructor and destructor; a template class's out-of-class method belongs to it.
-//    Every object declarator is constructed ("T *p, box;", "T box(1);"). An early-return guard cuts only when it
+//    Every object declarator is constructed ("T *p, box;", "T box(1);", "T<int> box(1);", "T a(1), b(2);"), and so is
+//    a temporary ("T(1).Run();", "return T(1);", "T<int>(1).Run();"), whose member calls bind to exactly T. An
+//    overloaded operator applied to an object is a call to it (operator=, ==, [], prefix !, (), defined in or outside
+//    the class); a scalar, a builtin's result, a builtin constant or a builtin struct's field reaches none, and an
+//    operand of ambiguous type reaches every overload. ArrayResize/ArrayFree on an object array (global, member,
+//    reference parameter) reach the element class's constructor or destructor; pointer and scalar arrays reach
+//    nothing. An early-return guard cuts only when it
 //    dominates the rest of the function (temp data file): first or later top-level statement PASS; nested in a block, an
 //    else-if, or a loop body = guard problem and FAIL. A top-level ternary or comma in an early-return or branch guard
 //    condition = guard problem and FAIL; a ternary inside parentheses PASSES.
@@ -325,6 +331,49 @@ function cleanSection(){
   {name:'quiet class: CMutQ2 a, b(2); CMutQ2(3); leaves no stray call site for b or CMutQ2: PASS',
    subs:{define:TEMP_NEG,tick:'CMutQ2 a, b(2); CMutQ2(3);'},
    exp:{result:'PASS',same:true}},
+  // 10: an overloaded operator applied to an object is a call to it (Codex P2 on #391: "a=b" with an operator= that
+  //     reads the chart gave no site); an operand that is a scalar, a builtin's result or a builtin constant is not.
+  {name:'operator: g_opa=g_opb; with ObjectFind in CMutOp::operator=: FAIL in operator=',
+   subs:{define:OP_ASSIGN,tick:'g_opa=g_opb;'},
+   exp:{result:'FAIL',added:[{api:'ObjectFind',cls:'forbidden',file:'Clean.mq5',fn:'CMutOp::operator=',roots:['OnTick']}]}},
+  {name:'operator: locals CMutOp a, b; a=b;: FAIL in operator=',
+   subs:{define:OP_ASSIGN,tick:'CMutOp a, b; a=b;'},
+   exp:{result:'FAIL',added:[{api:'ObjectFind',cls:'forbidden',file:'Clean.mq5',fn:'CMutOp::operator=',roots:['OnTick']}]}},
+  {name:'operator: CMutOpO::operator== defined outside the class, if(a==b): FAIL in operator==',
+   subs:{define:OP_OUT,tick:'CMutOpO a, b; if(a==b) { }'},
+   exp:{result:'FAIL',added:[{api:'ObjectFind',cls:'forbidden',file:'Clean.mq5',fn:'CMutOpO::operator==',roots:['OnTick']}]}},
+  {name:'operator: int v=g_idx[0]; with ObjectFind in CMutIdx::operator[]: FAIL in operator[]',
+   subs:{define:OP_INDEX,tick:'int v=g_idx[0];'},
+   exp:{result:'FAIL',added:[{api:'ObjectFind',cls:'forbidden',file:'Clean.mq5',fn:'CMutIdx::operator[]',roots:['OnTick']}]}},
+  {name:'operator: if(!g_not) with ObjectFind in CMutNot::operator! (prefix): FAIL in operator!',
+   subs:{define:OP_PREFIX,tick:'if(!g_not) { }'},
+   exp:{result:'FAIL',added:[{api:'ObjectFind',cls:'forbidden',file:'Clean.mq5',fn:'CMutNot::operator!',roots:['OnTick']}]}},
+  {name:'operator: g_fn(1); with ObjectFind in CMutFn::operator(): FAIL in operator()',
+   subs:{define:OP_CALL,tick:'g_fn(1);'},
+   exp:{result:'FAIL',added:[{api:'ObjectFind',cls:'forbidden',file:'Clean.mq5',fn:'CMutFn::operator()',roots:['OnTick']}]}},
+  {name:'operator: an operand of ambiguous type (MutPick(1) has two one-argument overloads) reaches every overload: FAIL',
+   subs:{define:OP_AMBIG,tick:'if(!MutPick(1)) { }'},
+   exp:{result:'FAIL',added:[{api:'ObjectFind',cls:'forbidden',file:'Clean.mq5',fn:'CMutNot::operator!',roots:['OnTick']}]}},
+  {name:'operator: scalars, a builtin\'s result, a builtin constant and an object array index reach no overload: PASS',
+   subs:{define:OP_NEG,tick:'int n=5; n=n>>1; uint u=(uint)(ChartID()>>8); n=(clrWhite)>>8; CMutIdx ia[2]; CMutIdx e=ia[1];'},
+   exp:{result:'PASS',same:true}},
+  // 11: ArrayResize/ArrayFree/... on an array of objects construct and destroy its elements (Codex P2 on #391); an
+  //     array of pointers or of scalars holds no objects.
+  {name:'array: ArrayResize(g_els,3); with ObjectFind in CMutEl\'s constructor: FAIL in the constructor',
+   subs:{define:ARR_CTOR,tick:'ArrayResize(g_els,3);'},
+   exp:{result:'FAIL',added:[{api:'ObjectFind',cls:'forbidden',file:'Clean.mq5',fn:'CMutEl::CMutEl',roots:['OnTick']}]}},
+  {name:'array: ArrayFree(g_eld); with ObjectFind in CMutElD\'s destructor: FAIL in the destructor',
+   subs:{define:ARR_DTOR,tick:'ArrayFree(g_eld);'},
+   exp:{result:'FAIL',added:[{api:'ObjectFind',cls:'forbidden',file:'Clean.mq5',fn:'CMutElD::~CMutElD',roots:['OnTick']}]}},
+  {name:'array: a member array grown in a method, g_ha.Grow(): FAIL in CMutEl\'s constructor',
+   subs:{define:ARR_MEMBER,tick:'g_ha.Grow();'},
+   exp:{result:'FAIL',added:[{api:'ObjectFind',cls:'forbidden',file:'Clean.mq5',fn:'CMutEl::CMutEl',roots:['OnTick']}]}},
+  {name:'array: a reference array parameter, MutGrow(g_els) does ArrayResize(a,2): FAIL in CMutEl\'s constructor',
+   subs:{define:ARR_PARAM,tick:'MutGrow(g_els);'},
+   exp:{result:'FAIL',added:[{api:'ObjectFind',cls:'forbidden',file:'Clean.mq5',fn:'CMutEl::CMutEl',roots:['OnTick']}]}},
+  {name:'array: arrays of pointers and of scalars hold no objects: PASS',
+   subs:{define:ARR_NEG,tick:'ArrayResize(g_ptrs,3); ArrayResize(g_ints,3); string s[]; ArrayResize(s,2); ArrayFree(g_ptrs);'},
+   exp:{result:'PASS',same:true}},
  ];
  let base=new Set();
  cases.forEach((c,i)=>{
@@ -408,6 +457,19 @@ const TEMP_RET=TEMP+' CMutTmp MutMake() { return CMutTmp(1); }';
 const TEMP_TPL='template<typename T> class CMutTBox { public: CMutTBox(T v) { ObjectFind(0,"MUT"); } void Run() { } };';
 const TEMP_TSAFE=SCOPE_CLASSES+' template<typename T> class CMutTSafe { public: void Step() { } };';
 const TEMP_NEG='class CMutQ2 { public: CMutQ2() { } CMutQ2(int n) { } };';
+const OP_ASSIGN='class CMutOp { public: void operator=(const CMutOp &o) { ObjectFind(0,"MUT"); } }; CMutOp g_opa, g_opb;';
+const OP_OUT='class CMutOpO { public: bool operator==(const CMutOpO &o); }; bool CMutOpO::operator==(const CMutOpO &o) { ObjectFind(0,"MUT"); return true; }';
+const OP_INDEX='class CMutIdx { public: int operator[](int i) { ObjectFind(0,"MUT"); return 0; } }; CMutIdx g_idx;';
+const OP_PREFIX='class CMutNot { public: bool operator!() { ObjectFind(0,"MUT"); return false; } }; CMutNot g_not;';
+const OP_AMBIG=OP_PREFIX+' class CMutOther { }; CMutNot *MutPick(int n) { return NULL; } CMutOther *MutPick(string s) { return NULL; }';
+const OP_CALL='class CMutFn { public: int operator()(int n) { ObjectFind(0,"MUT"); return n; } }; CMutFn g_fn;';
+const OP_NEG='class CMutOpN { public: void operator=(const CMutOpN &o) { ObjectFind(0,"MUT"); } int operator>>(int n) { ObjectFind(0,"MUT"); return 0; } };'+
+ ' class CMutIdx { public: int operator[](int i) { ObjectFind(0,"MUT"); return 0; } };';
+const ARR_CTOR='class CMutEl { public: CMutEl() { ObjectFind(0,"MUT"); } }; CMutEl g_els[];';
+const ARR_DTOR='class CMutElD { public: ~CMutElD() { ObjectFind(0,"MUT"); } }; CMutElD g_eld[];';
+const ARR_MEMBER='class CMutEl { public: CMutEl() { ObjectFind(0,"MUT"); } }; class CMutHolderA { public: CMutEl items[]; void Grow() { ArrayResize(items,2); } }; CMutHolderA g_ha;';
+const ARR_PARAM=ARR_CTOR+' void MutGrow(CMutEl &a[]) { ArrayResize(a,2); }';
+const ARR_NEG=ARR_CTOR+' CMutEl *g_ptrs[]; int g_ints[];';
 
 // ------------------------------------------------------------------------------------------------ 2. + 3. the EA
 function eaSection(OPT,includeRoot){

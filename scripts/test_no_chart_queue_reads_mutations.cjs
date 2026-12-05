@@ -18,7 +18,8 @@
 //    reference parameter) reach the element class's constructor or destructor; pointer and scalar arrays reach
 //    nothing. "a=b" on a class without operator= runs each object member's assignment (nested, array members too); a
 //    value of a template type parameter (a parameter or a member) may be any class. Returning an object by value
-//    copy-constructs the caller's temporary (class and struct); returning a pointer does not. An early-return guard
+//    copy-constructs the caller's temporary (class and struct; a template T: every class's copy constructor);
+//    returning a pointer does not. An early-return guard
 //    cuts only when it
 //    dominates the rest of the function (temp data file): first or later top-level statement PASS; nested in a block, an
 //    else-if, or a loop body = guard problem and FAIL. A top-level ternary or comma in an early-return or branch guard
@@ -411,6 +412,12 @@ function cleanSection(){
   {name:'return a pointer: CMutCopy *MutGetPtr() { return GetPointer(g_cp); }: PASS',
    subs:{define:RET_PTR,tick:'MutGetPtr();'},
    exp:{result:'PASS',same:true}},
+  {name:'return by value of a template T: MutCopyT(g_cp) returns a T: FAIL in CMutCopy\'s copy constructor (every class\'s)',
+   subs:{define:TPL_RET,tick:'MutCopyT(g_cp);'},
+   exp:{result:'FAIL',added:[{api:'ObjectFind',cls:'forbidden',file:'Clean.mq5',fn:'CMutCopy::CMutCopy',roots:['OnTick']}]}},
+  {name:'return a template T pointer: MutPtrT(g_cp) returns a T*: PASS',
+   subs:{define:TPL_RET,tick:'MutPtrT(g_cp);'},
+   exp:{result:'PASS',same:true}},
  ];
  let base=new Set();
  cases.forEach((c,i)=>{
@@ -510,6 +517,8 @@ const TPL_MEMBER_OP=OP_ASSIGN+' template<typename T> class CMutWrap { public: T 
 const RET_COPY='class CMutCopy { public: CMutCopy() { } CMutCopy(const CMutCopy &o) { ObjectFind(0,"MUT"); } }; CMutCopy g_cp; CMutCopy MutMakeCopy() { return g_cp; }';
 const RET_STRUCT='struct SMutCopy { int n; SMutCopy() { } SMutCopy(const SMutCopy &o) { ObjectFind(0,"MUT"); } }; SMutCopy g_scp; SMutCopy MutMakeS() { return g_scp; }';
 const RET_PTR='class CMutCopy { public: CMutCopy() { } CMutCopy(const CMutCopy &o) { ObjectFind(0,"MUT"); } }; CMutCopy g_cp; CMutCopy *MutGetPtr() { return GetPointer(g_cp); }';
+const TPL_RET='class CMutCopy { public: CMutCopy() { } CMutCopy(const CMutCopy &o) { ObjectFind(0,"MUT"); } }; CMutCopy g_cp;'+
+ ' template<typename T> T MutCopyT(T &a) { return a; } template<typename T> T *MutPtrT(T &a) { return GetPointer(a); }';
 const TPL_OP=OP_ASSIGN+' template<typename T> void MutAssign(T &a, T &b) { a=b; }';
 const TPL_MEMBER='class CMutRun { public: void Run() { ObjectFind(0,"MUT"); } }; template<typename T> void MutRunT(T &a) { a.Run(); }';
 const ARR_CTOR='class CMutEl { public: CMutEl() { ObjectFind(0,"MUT"); } }; CMutEl g_els[];';

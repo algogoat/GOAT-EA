@@ -584,6 +584,10 @@ function buildSites(T,M){
   // with ObjectFind in the copy constructor read PASS)
   if(f.ret&&!f.ret.ptr&&classes.has(f.ret.type))
    for(let k=f.start+1;k<f.end;k++)if(T[k].t==='id'&&T[k].v==='return'&&T[k+1]&&T[k+1].v!==';')sites.push({kind:'object',cls:f.ret.type,k,via:T[k].via,ret:true});
+  // a template function returning a T by value: T may be any class, so every class's copy constructor and destructor
+  // (over-approximate)
+  if(f.ret&&!f.ret.ptr&&!classes.has(f.ret.type)&&M.tplParams.has(f.ret.type))
+   for(let k=f.start+1;k<f.end;k++)if(T[k].t==='id'&&T[k].v==='return'&&T[k+1]&&T[k+1].v!==';')sites.push({kind:'tplret',k,via:T[k].via});
   for(const s of sites){if(s.kind==='member'||s.kind==='free'||s.kind==='qual'||s.kind==='global'){const o=s.k+1,c=match[o];let argc=0;if(c>o+1){argc=1;for(let r=o+1;r<c;r++){const v=T[r].v;if(v==='('||v==='['||v==='{'){r=match[r];continue;}if(v===',')argc++;}}s.argc=argc;}}
   f.sites=sites;f.locals=locals;
  }
@@ -771,6 +775,16 @@ function makeResolver(T,M,imports,excludedClasses,builtinNames){
      return out;
     }
     return allDefining(nm).map(t=>({...t,approx:'operator'+site.sym+' on an operand of unknown type'}));
+   }
+   case 'tplret':{
+    // copy constructors (one parameter of the class's own type) and destructors of every class not excluded
+    const out=[];
+    for(const c of classes.values()){
+     if(excludedClasses.has(c.name))continue;
+     for(const fn of (c.methods.get(c.name)||[]))if(fn.arity&&fn.arity.total===1&&fn.params&&[...fn.params.values()].some(p=>p.type===c.name))out.push({fn,ctx:c.name,approx:'return of a template T by value'});
+     for(const fn of (c.methods.get('~'+c.name)||[]))out.push({fn,ctx:c.name,approx:'return of a template T by value'});
+    }
+    return out;
    }
    case 'arrayop':{
     // the elements of an object array are constructed (growth, insert, copy) and destroyed (shrink, remove, free); an

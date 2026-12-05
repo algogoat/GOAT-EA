@@ -16,7 +16,8 @@
 //    the class); a scalar, a builtin's result, a builtin constant or a builtin struct's field reaches none, and an
 //    operand of ambiguous type reaches every overload. ArrayResize/ArrayFree on an object array (global, member,
 //    reference parameter) reach the element class's constructor or destructor; pointer and scalar arrays reach
-//    nothing. An early-return guard cuts only when it
+//    nothing. "a=b" on a class without operator= runs each object member's assignment; a value of a template type
+//    parameter may be any class. An early-return guard cuts only when it
 //    dominates the rest of the function (temp data file): first or later top-level statement PASS; nested in a block, an
 //    else-if, or a loop body = guard problem and FAIL. A top-level ternary or comma in an early-return or branch guard
 //    condition = guard problem and FAIL; a ternary inside parentheses PASSES.
@@ -374,6 +375,20 @@ function cleanSection(){
   {name:'array: arrays of pointers and of scalars hold no objects: PASS',
    subs:{define:ARR_NEG,tick:'ArrayResize(g_ptrs,3); ArrayResize(g_ints,3); string s[]; ArrayResize(s,2); ArrayFree(g_ptrs);'},
    exp:{result:'PASS',same:true}},
+  // 12: "a=b" on a class without operator= runs the implicit member-wise assignment (each object member's operator=);
+  //     a value of a template type parameter T may be any class (operators and member calls on it resolve by name).
+  {name:'implicit assignment: CMutHold (no operator=) with a CMutOp member, a=b: FAIL in CMutOp::operator=',
+   subs:{define:IMPL_ASSIGN,tick:'CMutHold a, b; a=b;'},
+   exp:{result:'FAIL',added:[{api:'ObjectFind',cls:'forbidden',file:'Clean.mq5',fn:'CMutOp::operator=',roots:['OnTick']}]}},
+  {name:'implicit assignment: members without an operator= (int, CMutSafe) beside a CMutOp elsewhere: PASS',
+   subs:{define:IMPL_NEG,tick:'CMutQuietA a, b; a=b;'},
+   exp:{result:'PASS',same:true}},
+  {name:'template parameter: MutAssign<T>(a,b) does a=b, called with CMutOp objects: FAIL in CMutOp::operator=',
+   subs:{define:TPL_OP,tick:'CMutOp x, y; MutAssign(x, y);'},
+   exp:{result:'FAIL',added:[{api:'ObjectFind',cls:'forbidden',file:'Clean.mq5',fn:'CMutOp::operator=',roots:['OnTick']}]}},
+  {name:'template parameter: MutRunT<T>(a) does a.Run(), called with a CMutRun: FAIL in CMutRun::Run (was unresolved)',
+   subs:{define:TPL_MEMBER,tick:'CMutRun r; MutRunT(r);'},
+   exp:{result:'FAIL',added:[{api:'ObjectFind',cls:'forbidden',file:'Clean.mq5',fn:'CMutRun::Run',roots:['OnTick']}]}},
  ];
  let base=new Set();
  cases.forEach((c,i)=>{
@@ -465,6 +480,10 @@ const OP_AMBIG=OP_PREFIX+' class CMutOther { }; CMutNot *MutPick(int n) { return
 const OP_CALL='class CMutFn { public: int operator()(int n) { ObjectFind(0,"MUT"); return n; } }; CMutFn g_fn;';
 const OP_NEG='class CMutOpN { public: void operator=(const CMutOpN &o) { ObjectFind(0,"MUT"); } int operator>>(int n) { ObjectFind(0,"MUT"); return 0; } };'+
  ' class CMutIdx { public: int operator[](int i) { ObjectFind(0,"MUT"); return 0; } };';
+const IMPL_ASSIGN=OP_ASSIGN+' class CMutHold { public: CMutOp m; };';
+const IMPL_NEG=OP_ASSIGN+' '+SCOPE_CLASSES+' class CMutQuietA { public: int n; CMutSafe s; };';
+const TPL_OP=OP_ASSIGN+' template<typename T> void MutAssign(T &a, T &b) { a=b; }';
+const TPL_MEMBER='class CMutRun { public: void Run() { ObjectFind(0,"MUT"); } }; template<typename T> void MutRunT(T &a) { a.Run(); }';
 const ARR_CTOR='class CMutEl { public: CMutEl() { ObjectFind(0,"MUT"); } }; CMutEl g_els[];';
 const ARR_DTOR='class CMutElD { public: ~CMutElD() { ObjectFind(0,"MUT"); } }; CMutElD g_eld[];';
 const ARR_MEMBER='class CMutEl { public: CMutEl() { ObjectFind(0,"MUT"); } }; class CMutHolderA { public: CMutEl items[]; void Grow() { ArrayResize(items,2); } }; CMutHolderA g_ha;';

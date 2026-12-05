@@ -298,6 +298,7 @@ function parse(T){
  const protoRet=new Map();  // "Owner::name" -> [{type,ptr,arity}], one per prototype (overloads keep their own)
  const protoArity=new Map(); // "Owner::name" -> [{total,required}], from prototypes (defaults live on the declaration)
  const arrayElem=new Set();  // element types of object (not pointer) arrays declared anywhere: what an array op may build
+ const tplParams=new Set();  // template type parameter names ("T"): a value of one may be any class
  const arityOf=(p,pe)=>{
   if(pe===p+1||(pe===p+2&&T[p+1].v==='void'))return {total:0,required:0};
   let total=0,required=0;
@@ -420,7 +421,8 @@ function parse(T){
    if(tk.t==='id'&&(tk.v==='public'||tk.v==='private'||tk.v==='protected')&&T[i+1]&&T[i+1].v===':'){i+=2;continue;}
    if(tk.t==='id'&&(tk.v==='class'||tk.v==='struct'||tk.v==='interface'||tk.v==='union')){i=parseClass(i,cls);continue;}
    if(tk.t==='id'&&tk.v==='enum'){while(i<end&&T[i].v!=='{'&&T[i].v!==';')i++;if(T[i].v==='{')i=match[i]+1;while(i<end&&T[i].v!==';')i++;i++;continue;}
-   if(tk.t==='id'&&tk.v==='template'){i++;if(T[i]&&T[i].v==='<'){let d=0;for(;i<end;i++){if(T[i].v==='<')d++;else if(T[i].v==='>'){d--;if(d===0){i++;break;}}else if(T[i].v==='>>'){d-=2;if(d<=0){i++;break;}}}}continue;}
+   // "template<typename T, class U>": T and U are template type parameters, of unknown type wherever they are used
+   if(tk.t==='id'&&tk.v==='template'){i++;if(T[i]&&T[i].v==='<'){let d=0;for(;i<end;i++){if((T[i].v==='typename'||T[i].v==='class')&&T[i+1]&&T[i+1].t==='id')tplParams.add(T[i+1].v);if(T[i].v==='<')d++;else if(T[i].v==='>'){d--;if(d===0){i++;break;}}else if(T[i].v==='>>'){d-=2;if(d<=0){i++;break;}}}}continue;}
    if(tk.t==='id'&&tk.v==='typedef'){while(i<end&&T[i].v!==';'){if(T[i].v==='('||T[i].v==='{')i=match[i];i++;}i++;continue;}
    if(tk.t==='id'&&tk.v==='namespace'){i++;while(i<end&&T[i].v!=='{')i++;const close=match[i];parseScope(i+1,close,cls);i=close+1;continue;}
    let j=i;
@@ -441,7 +443,7 @@ function parse(T){
   return i;
  }
  parseScope(0,T.length,null);
- return {match,classes,funcs,globals,freeFuncs,protoRet,protoArity,arrayElem};
+ return {match,classes,funcs,globals,freeFuncs,protoRet,protoArity,arrayElem,tplParams};
 }
 
 // ------------------------------------------------------------------------------------------------------------ call sites
@@ -592,7 +594,7 @@ function localAt(f,name,e){
 // ------------------------------------------------------------------------------------------------------------ resolution
 const AMBIG=Object.freeze({ambiguous:true}); // retOf: the overloads that fit return different types
 function makeResolver(T,M,imports,excludedClasses,builtinNames){
- const {match,classes,freeFuncs,globals,protoRet,protoArity,arrayElem}=M;
+ const {match,classes,freeFuncs,globals,protoRet,protoArity,arrayElem,tplParams}=M;
  // Overloads by argument count (defaults may sit on the prototype only). No overload fits: keep every one (over-approximate).
  const fits=(fn,argc)=>{const a=fn.arity;if(argc>a.total)return false;if(argc>=a.required)return true;return (protoArity.get((fn.owner||'')+'::'+fn.name)||[]).some(p=>p.total===a.total&&argc>=p.required);};
  const byArity=(list,argc)=>{if(argc===undefined)return list;const ok=list.filter(t=>!t.fn||fits(t.fn,argc));if(ok.some(t=>t.fn))return ok;const other=list.filter(t=>!t.fn);return other.length?other:list;};
@@ -630,7 +632,8 @@ function makeResolver(T,M,imports,excludedClasses,builtinNames){
  function recvType(e,f,ctx){
   const t=T[e];if(!t)return null;
   // star: declared as a pointer; arr: declared as an array (an index into it is an element, not the array)
-  const asType=(d)=>{if(!d||d===AMBIG)return null;if(classes.has(d.type))return {cls:d.type,exact:!d.ptr,star:!!d.star,arr:!!d.arr};return {nonclass:true,type:d.type};};
+  // a template type parameter ("T a") is unknown, not a non-class: it may be instantiated with any class
+  const asType=(d)=>{if(!d||d===AMBIG)return null;if(classes.has(d.type))return {cls:d.type,exact:!d.ptr,star:!!d.star,arr:!!d.arr};if(tplParams.has(d.type))return null;return {nonclass:true,type:d.type};};
   if(t.v===']'){
    const r=recvType(match[e]-1,f,ctx);if(!r||r.nonclass)return r;
    if(r.arr)return {...r,arr:false};                                               // an element of an array
@@ -696,6 +699,18 @@ function makeResolver(T,M,imports,excludedClasses,builtinNames){
   for(let k=f.start;k<z;k++){if(T[k].v!==t.v)continue;let q=k-1;while(T[q]&&(T[q].v==='*'||T[q].v==='&'))q--;if(T[q]&&T[q].t==='id'&&classes.has(T[q].v))return false;}
   return true;
  };
+ // What "a=b" runs on a cls: the class's own operator=; without one, the implicit member-wise assignment, which runs
+ // the base's assignment and each object member's (an array member element by element), recursively (Ops probe on
+ // GOAT-EA#391: a CHolder without operator= whose member's class has one read PASS on "a=b")
+ function assignOf(cls,seen){
+  if(seen.has(cls))return [];seen.add(cls);
+  const c=classes.get(cls);if(!c)return [];
+  const own=c.methods.get('operator=');if(own&&own.length)return own.map(fn=>({fn,ctx:cls}));
+  const out=[];
+  if(c.base&&classes.has(c.base))out.push(...assignOf(c.base,seen).map(t=>t.ctx===c.base?{...t,ctx:cls}:t));
+  for(const m of c.members.values())if(!m.ptr&&classes.has(m.type)&&m.type!==cls)out.push(...assignOf(m.type,seen));
+  return out;
+ }
  const allDefining=(name)=>{const out=[];for(const c of classes.values()){if(excludedClasses.has(c.name))continue;const d=lookup(name,c.name);if(d.length)out.push(...d.map(fn=>({fn,ctx:c.name})));}return out;};
  const lifecycleCache=new Map();
  function lifecycle(cls,which){
@@ -742,7 +757,11 @@ function makeResolver(T,M,imports,excludedClasses,builtinNames){
     if(!rt&&site.opnd>=0&&notAnObject(site.opnd,f,ctx))return [];
     if(rt){
      if(site.index&&rt.arr)return [];   // indexing an array of objects is the builtin index, not CBox::operator[]
-     const out=[];for(const c of concrete(rt.cls,rt.exact))for(const fn of lookup(nm,c))out.push(c===rt.cls?{fn,ctx:c}:{fn,ctx:c,approx:'override in '+c});
+     const out=[];
+     for(const c of concrete(rt.cls,rt.exact)){
+      const ts=site.sym==='='?assignOf(c,new Set()):lookup(nm,c).map(fn=>({fn,ctx:c}));
+      for(const t of ts)out.push(c===rt.cls?t:{...t,approx:'override in '+c});
+     }
      return out;
     }
     return allDefining(nm).map(t=>({...t,approx:'operator'+site.sym+' on an operand of unknown type'}));

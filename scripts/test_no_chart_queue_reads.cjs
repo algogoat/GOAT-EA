@@ -383,8 +383,11 @@ function parse(T){
     let pname=ids[ids.length-1].v;
     // a reference or pointer parameter may be any descendant; star: a pointer; arr: an array ("CBox &a[]")
     const star=seg.some(x=>x.v==='*'),arr=seg.some(x=>x.v==='[');
-    params.set(pname,{type:ids[0].v,ptr:true,star,arr});
-    if(arr&&!star)arrayElem.add(ids[0].v);
+    // the type: the first name, or the last name of a qualified chain ("NMut::CBox &b")
+    let ti=seg.indexOf(ids[0]);while(seg[ti+1]&&seg[ti+1].v==='::'&&seg[ti+2]&&seg[ti+2].t==='id'&&seg[ti+2]!==ids[ids.length-1])ti+=2;
+    const ptype=seg[ti].v;
+    params.set(pname,{type:ptype,ptr:true,star,arr});
+    if(arr&&!star)arrayElem.add(ptype);
    }
   }
   const f={id:funcs.length,name,owner:owner||null,kind,file:T[ni].file,line:T[ni].line,start:b,end:close,initStart,initEnd:initStart>=0?b:-1,ret,params,locals:null,arity:arityOf(p,pe)};
@@ -485,7 +488,10 @@ function buildSites(T,M){
    const scalar=SCALARS.has(t.v);
    if(!scalar&&!classes.has(t.v))continue;
    const prev=T[k-1];
-   if(prev&&(prev.v==='.'||prev.v==='::'||prev.v==='->'||prev.v==='new'))continue;
+   // "NMut::CBox b;" is a declaration too (Ops probe on GOAT-EA#391: a namespace-qualified local had no constructor
+   // site); a static member use "CBox::Count(...)" never matches the declarator shape checked below
+   if(prev&&(prev.v==='.'||prev.v==='->'||prev.v==='new'))continue;
+   if(prev&&prev.v==='::'&&(scalar||!(T[k-2]&&T[k-2].t==='id')))continue;
    let q=k+1,ptr=false,star=false;
    // "CBox<int> box": skip the template argument list; a class name is never a value, so "<" after it opens one
    // (Codex P2 on GOAT-EA#391: the declaration was skipped with its constructor and destructor)
@@ -546,7 +552,8 @@ function buildSites(T,M){
    if(t.t==='op'){if(opSyms.size){const o=opSite(k);if(o)sites.push({...o,k,via:t.via});}continue;}
    if(t.t!=='id'||declAt.has(k))continue;
    const prev=T[k-1],next=T[k+1];
-   if(prev&&prev.v==='new'){sites.push({kind:'new',cls:t.v,k,via:t.via});continue;}
+   // "new NMut::CBox(...)": the class is the last name of the qualified chain
+   if(prev&&prev.v==='new'){let z=k;while(T[z+1]&&T[z+1].v==='::'&&T[z+2]&&T[z+2].t==='id')z+=2;sites.push({kind:'new',cls:T[z].v,k,via:t.via});k=z;continue;}
    // a temporary "CBox(args)" or "CBox<int>(args)" ("return CBox(1);", "CBox(1).Run();") is constructed and destroyed
    // here; a class name is never a function (Ops self-probe on GOAT-EA#391: the template form recorded no site at all,
    // so its constructor was never reached). A base class named in an initializer list is not a temporary: the

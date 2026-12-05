@@ -19,7 +19,8 @@
 //    nothing. "a=b" on a class without operator= runs each object member's assignment (nested, array members too); a
 //    value of a template type parameter (a parameter or a member) may be any class. Returning an object by value
 //    copy-constructs the caller's temporary (class and struct; a template T: every class's copy constructor);
-//    returning a pointer does not. An early-return guard
+//    returning a pointer does not. A namespace-qualified class type (local, new, parameter) is that class. An
+//    early-return guard
 //    cuts only when it
 //    dominates the rest of the function (temp data file): first or later top-level statement PASS; nested in a block, an
 //    else-if, or a loop body = guard problem and FAIL. A top-level ternary or comma in an early-return or branch guard
@@ -418,6 +419,20 @@ function cleanSection(){
   {name:'return a template T pointer: MutPtrT(g_cp) returns a T*: PASS',
    subs:{define:TPL_RET,tick:'MutPtrT(g_cp);'},
    exp:{result:'PASS',same:true}},
+  // 14: a namespace-qualified class type: a local "NMut::C b;", "new NMut::C()" and a parameter "NMut::C &x" are typed
+  //     as C (its constructor, its methods), not skipped or typed as the namespace.
+  {name:'namespace: NMut::CMutNs b; with ObjectFind in the constructor: FAIL in CMutNs::CMutNs',
+   subs:{define:NS_CTOR,tick:'NMut::CMutNs b;'},
+   exp:{result:'FAIL',added:[{api:'ObjectFind',cls:'forbidden',file:'Clean.mq5',fn:'CMutNs::CMutNs',roots:['OnTick']}]}},
+  {name:'namespace: new NMut::CMutNs5() with ObjectFind in the constructor: FAIL in CMutNs5::CMutNs5',
+   subs:{define:NS_NEW,tick:'NMut::CMutNs5 *p=new NMut::CMutNs5(); delete p;'},
+   exp:{result:'FAIL',added:[{api:'ObjectFind',cls:'forbidden',file:'Clean.mq5',fn:'CMutNs5::CMutNs5',roots:['OnTick']}]}},
+  {name:'namespace: a parameter NMut::CMutNs6 &x, x.Run(): FAIL in CMutNs6::Run',
+   subs:{define:NS_PARAM,tick:'MutUse6(g_ns6);'},
+   exp:{result:'FAIL',added:[{api:'ObjectFind',cls:'forbidden',file:'Clean.mq5',fn:'CMutNs6::Run',roots:['OnTick']}]}},
+  {name:'namespace: NMut::CMutNsQ q; q.Step(); binds to CMutNsQ::Step, not every Step by name: PASS',
+   subs:{define:NS_NEG,tick:'NMut::CMutNsQ q; q.Step();'},
+   exp:{result:'PASS',same:true}},
  ];
  let base=new Set();
  cases.forEach((c,i)=>{
@@ -519,6 +534,10 @@ const RET_STRUCT='struct SMutCopy { int n; SMutCopy() { } SMutCopy(const SMutCop
 const RET_PTR='class CMutCopy { public: CMutCopy() { } CMutCopy(const CMutCopy &o) { ObjectFind(0,"MUT"); } }; CMutCopy g_cp; CMutCopy *MutGetPtr() { return GetPointer(g_cp); }';
 const TPL_RET='class CMutCopy { public: CMutCopy() { } CMutCopy(const CMutCopy &o) { ObjectFind(0,"MUT"); } }; CMutCopy g_cp;'+
  ' template<typename T> T MutCopyT(T &a) { return a; } template<typename T> T *MutPtrT(T &a) { return GetPointer(a); }';
+const NS_CTOR='namespace NMut { class CMutNs { public: CMutNs() { ObjectFind(0,"MUT"); } }; }';
+const NS_NEW='namespace NMut { class CMutNs5 { public: CMutNs5() { ObjectFind(0,"MUT"); } }; }';
+const NS_PARAM='namespace NMut { class CMutNs6 { public: void Run() { ObjectFind(0,"MUT"); } }; } NMut::CMutNs6 g_ns6; void MutUse6(NMut::CMutNs6 &x) { x.Run(); }';
+const NS_NEG=SCOPE_CLASSES+' namespace NMut { class CMutNsQ { public: void Step() { } }; }';
 const TPL_OP=OP_ASSIGN+' template<typename T> void MutAssign(T &a, T &b) { a=b; }';
 const TPL_MEMBER='class CMutRun { public: void Run() { ObjectFind(0,"MUT"); } }; template<typename T> void MutRunT(T &a) { a.Run(); }';
 const ARR_CTOR='class CMutEl { public: CMutEl() { ObjectFind(0,"MUT"); } }; CMutEl g_els[];';

@@ -6,7 +6,9 @@
 //    .mqh class method; a throttled chart write; an unclassified builtin. Forbidden names in comments, in string
 //    literals and in a function no root reaches still PASS. Local receivers resolve by lexical scope: a name reused in
 //    another block, a shadowing inner block, a call after an inner block ends, a for-loop declaration, an if or while
-//    condition declaration (it ends with its statement, else branch included). An early-return guard cuts only when it
+//    condition declaration (it ends with its statement, else branch included). A receiver returned by an overloaded
+//    factory (free or member) takes the type of the overloads that fit the call; none fits = every type counts. An
+//    early-return guard cuts only when it
 //    dominates the rest of the function (temp data file): first or later top-level statement PASS; nested in a block, an
 //    else-if, or a loop body = guard problem and FAIL. A top-level ternary or comma in an early-return or branch guard
 //    condition = guard problem and FAIL; a ternary inside parentheses PASSES.
@@ -237,6 +239,24 @@ function cleanSection(){
   {name:'scope: the condition\'s CMutSafe x is in scope in the else branch too: PASS',
    subs:{define:SCOPE_CLASSES,tick:'CMutUnsafe x; if(CMutSafe *x=NULL) { } else { x.Step(); }'},
    exp:{result:'PASS',same:true}},
+  // A receiver returned by an overloaded factory takes the type of the overloads that fit the call (Codex P2 5 on
+  // GOAT-EA#391). The CMutSafe overload is declared first; the first, third and fifth cases PASSED on 61fcffd8 (the first
+  // definition's type stood in for every call).
+  {name:'overload: MutGet() picks the zero-argument CMutUnsafe overload (CMutSafe *MutGet(int) declared first): FAIL',
+   subs:{define:OVL_FREE,tick:'MutGet().Step();'},
+   exp:{result:'FAIL',added:[{api:'ObjectFind',cls:'forbidden',file:'Clean.mq5',fn:'CMutUnsafe::Step',roots:['OnTick']}]}},
+  {name:'overload: MutGet(1) picks the CMutSafe overload: PASS',
+   subs:{define:OVL_FREE,tick:'MutGet(1).Step();'},
+   exp:{result:'PASS',same:true}},
+  {name:'overload: g_mutf.Get() on a class with the same two overloads: FAIL',
+   subs:{define:OVL_MEMBER,tick:'g_mutf.Get().Step();'},
+   exp:{result:'FAIL',added:[{api:'ObjectFind',cls:'forbidden',file:'Clean.mq5',fn:'CMutUnsafe::Step',roots:['OnTick']}]}},
+  {name:'overload: g_mutf.Get(1) picks the CMutSafe overload: PASS',
+   subs:{define:OVL_MEMBER,tick:'g_mutf.Get(1).Step();'},
+   exp:{result:'PASS',same:true}},
+  {name:'overload: MutGet(1,2) fits no overload, so both return types count (receiver unknown, resolved by name): FAIL',
+   subs:{define:OVL_FREE,tick:'MutGet(1,2).Step();'},
+   exp:{result:'FAIL',added:[{api:'ObjectFind',cls:'forbidden',file:'Clean.mq5',fn:'CMutUnsafe::Step',roots:['OnTick']}]}},
  ];
  let base=new Set();
  cases.forEach((c,i)=>{
@@ -303,6 +323,8 @@ function cleanSection(){
  });
 }
 const SCOPE_CLASSES='class CMutUnsafe { public: void Step() { ObjectFind(0,"MUT"); } }; class CMutSafe { public: void Step() { } };';
+const OVL_FREE=SCOPE_CLASSES+' CMutSafe *MutGet(int n) { return NULL; } CMutUnsafe *MutGet() { return NULL; }';
+const OVL_MEMBER=SCOPE_CLASSES+' class CMutFactory { public: CMutSafe *Get(int n) { return NULL; } CMutUnsafe *Get() { return NULL; } }; CMutFactory g_mutf;';
 
 // ------------------------------------------------------------------------------------------------ 2. + 3. the EA
 function eaSection(OPT,includeRoot){

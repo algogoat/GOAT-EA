@@ -289,7 +289,7 @@ function parse(T){
  const funcs=[];            // {id,name,owner,kind,file,line,start,end,initStart,initEnd,ret,params}
  const globals=new Map();   // name -> {type,ptr,file,line}
  const freeFuncs=new Map(); // name -> [func]
- const protoRet=new Map();  // "Owner::name" -> ret type, from prototypes
+ const protoRet=new Map();  // "Owner::name" -> [{type,ptr,arity}], one per prototype (overloads keep their own)
  const protoArity=new Map(); // "Owner::name" -> [{total,required}], from prototypes (defaults live on the declaration)
  const arityOf=(p,pe)=>{
   if(pe===p+1||(pe===p+2&&T[p+1].v==='void'))return {total:0,required:0};
@@ -313,8 +313,9 @@ function parse(T){
   const first=s+dt.k+1;
   let k=first;while(k<e&&(T[k].v==='*'||T[k].v==='&'))k++;
   if(k<e&&T[k].t==='id'&&T[k+1]&&T[k+1].v==='('&&k+1<e){
-   protoRet.set((cls||'')+'::'+T[k].v,{type:dt.type,ptr:T.slice(first,k).some(x=>x.v==='*'||x.v==='&')});
-   const key=(cls||'')+'::'+T[k].v;if(!protoArity.has(key))protoArity.set(key,[]);protoArity.get(key).push(arityOf(k+1,match[k+1]));
+   const key=(cls||'')+'::'+T[k].v,ar=arityOf(k+1,match[k+1]);
+   if(!protoRet.has(key))protoRet.set(key,[]);protoRet.get(key).push({type:dt.type,ptr:T.slice(first,k).some(x=>x.v==='*'||x.v==='&'),arity:ar});
+   if(!protoArity.has(key))protoArity.set(key,[]);protoArity.get(key).push(ar);
    return;
   }
   if(k<e&&T[k].t==='op'&&T[k].v==='~')return;
@@ -498,6 +499,7 @@ function localAt(f,name,e){
 }
 
 // ------------------------------------------------------------------------------------------------------------ resolution
+const AMBIG=Object.freeze({ambiguous:true}); // retOf: the overloads that fit return different types
 function makeResolver(T,M,imports,excludedClasses,builtinNames){
  const {match,classes,freeFuncs,globals,protoRet,protoArity}=M;
  // Overloads by argument count (defaults may sit on the prototype only). No overload fits: keep every one (over-approximate).
@@ -516,25 +518,37 @@ function makeResolver(T,M,imports,excludedClasses,builtinNames){
  const lookup=(name,cls)=>{let x=cls,guard=0;while(x&&guard++<64){const c=classes.get(x);if(!c)return [];const m=c.methods.get(name);if(m&&m.length)return m;x=c.base;}return [];};
  const findMember=(cls,name)=>{let x=cls,guard=0;while(x&&guard++<64){const c=classes.get(x);if(!c)return null;if(c.members.has(name))return c.members.get(name);x=c.base;}return null;};
  const concrete=(cls,exact)=>exact?[cls]:[cls,...descendants(cls)].filter(c=>!excludedClasses.has(c));
- const retOf=(name,cls)=>{
+ // Return type of a call to name (a method of cls, or a free function) with argc arguments: every overload that can take
+ // argc arguments counts (none can: every overload, over-approximate). One class among them: that type. Several:
+ // AMBIG, and the receiver is unknown, so a member call on it resolves by name (Codex P2 on GOAT-EA#391: the first
+ // definition's type stood in even when that overload could not match the call).
+ const argcOf=(s,e)=>{if(e===s+1)return 0;let n=1;for(let k=s+1;k<e;k++){const v=T[k].v;if(T[k].t==='op'&&(v==='('||v==='['||v==='{')){k=match[k];continue;}if(T[k].t==='op'&&v===',')n++;}return n;};
+ const retOf=(name,cls,argc)=>{
   const defs=cls?lookup(name,cls):(freeFuncs.get(name)||[]);
-  for(const d of defs)if(d.ret)return d.ret;
-  let x=cls,guard=0;while(guard++<64){const r=protoRet.get((x||'')+'::'+name);if(r)return r;if(!x)break;x=classes.get(x)&&classes.get(x).base;if(!x)break;}
-  return null;
+  let protos=[];
+  {let x=cls,guard=0;while(guard++<64){const r=protoRet.get((x||'')+'::'+name);if(r&&r.length){protos=r;break;}if(!x)break;x=classes.get(x)&&classes.get(x).base;if(!x)break;}}
+  const cands=[...defs.filter(d=>d.ret).map(d=>({ret:d.ret,ok:argc===undefined||fits(d,argc)})),
+               ...protos.map(p=>({ret:p,ok:argc===undefined||(argc<=p.arity.total&&argc>=p.arity.required)}))];
+  if(!cands.length)return null;
+  const use=cands.some(c=>c.ok)?cands.filter(c=>c.ok):cands;
+  const types=new Map();
+  for(const c of use){const p=types.get(c.ret.type);types.set(c.ret.type,{type:c.ret.type,ptr:!!(c.ret.ptr||(p&&p.ptr))});}
+  return types.size===1?[...types.values()][0]:AMBIG;
  };
  // Receiver type of the expression that ends at token e: {cls, exact} | {nonclass:true} | null (unknown)
  function recvType(e,f,ctx){
   const t=T[e];if(!t)return null;
-  const asType=(d)=>{if(!d)return null;if(classes.has(d.type))return {cls:d.type,exact:!d.ptr};return {nonclass:true,type:d.type};};
+  const asType=(d)=>{if(!d||d===AMBIG)return null;if(classes.has(d.type))return {cls:d.type,exact:!d.ptr};return {nonclass:true,type:d.type};};
   if(t.v===']'){return recvType(match[e]-1,f,ctx);}
   if(t.v===')'){
    const s=match[e];const fn=T[s-1];
    if(fn&&fn.t==='id'&&!KEYWORDS.has(fn.v)&&!TYPEWORDS.has(fn.v)){
-    if(T[s-2]&&(T[s-2].v==='.'||T[s-2].v==='->')){const b=recvType(s-3,f,ctx);if(!b||b.nonclass)return null;return asType(retOf(fn.v,b.cls));}
+    const argc=argcOf(s,e);
+    if(T[s-2]&&(T[s-2].v==='.'||T[s-2].v==='->')){const b=recvType(s-3,f,ctx);if(!b||b.nonclass)return null;return asType(retOf(fn.v,b.cls,argc));}
     if(fn.v==='GetPointer'){return recvType(e-1,f,ctx);}
     const own=ctx||f.owner;
-    if(own&&lookup(fn.v,own).length)return asType(retOf(fn.v,own));
-    return asType(retOf(fn.v,null));
+    if(own&&lookup(fn.v,own).length)return asType(retOf(fn.v,own,argc));
+    return asType(retOf(fn.v,null,argc));
    }
    // a cast "(Type*)x" inside parentheses, or "(expr)"
    if(T[s+1]&&T[s+1].t==='id'&&classes.has(T[s+1].v)&&T[s+2]&&(T[s+2].v==='*'||T[s+2].v===')'))return {cls:T[s+1].v,exact:false};

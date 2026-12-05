@@ -7,8 +7,10 @@
 //    literals and in a function no root reaches still PASS. Local receivers resolve by lexical scope: a name reused in
 //    another block, a shadowing inner block, a call after an inner block ends, a for-loop declaration, an if or while
 //    condition declaration (it ends with its statement, else branch included). A receiver returned by an overloaded
-//    factory (free or member) takes the type of the overloads that fit the call; none fits = every type counts. An
-//    early-return guard cuts only when it
+//    factory (free or member) takes the type of the overloads that fit the call; none fits = every type counts. A data
+//    member named in an inherited method (or through this.) resolves in the declaring class. Objects of a template class
+//    type (local, member) carry their constructor and destructor; a template class's out-of-class method belongs to it.
+//    Every object declarator is constructed ("T *p, box;", "T box(1);"). An early-return guard cuts only when it
 //    dominates the rest of the function (temp data file): first or later top-level statement PASS; nested in a block, an
 //    else-if, or a loop body = guard problem and FAIL. A top-level ternary or comma in an early-return or branch guard
 //    condition = guard problem and FAIL; a ternary inside parentheses PASSES.
@@ -257,6 +259,46 @@ function cleanSection(){
   {name:'overload: MutGet(1,2) fits no overload, so both return types count (receiver unknown, resolved by name): FAIL',
    subs:{define:OVL_FREE,tick:'MutGet(1,2).Step();'},
    exp:{result:'FAIL',added:[{api:'ObjectFind',cls:'forbidden',file:'Clean.mq5',fn:'CMutUnsafe::Step',roots:['OnTick']}]}},
+  // Fourth read (Codex P2 6-8 on GOAT-EA#391). On 5e165f7c every FAIL case below PASSED except CMutBoxR (an unresolved
+  // site, not the real call) and "CMutCtor1 box(1)" (the call scanner's "Type name(args)" rule; a regression case).
+  // 6: a data member named in an inherited method resolves in the method's declaring class, not in a derived class
+  //    that hides it.
+  {name:'inherited: CMutBase::Run steps its CMutUnsafe item; CMutDerived hides item with a CMutSafe; d.Run(): FAIL',
+   subs:{define:INH,tick:'CMutDerived d; d.Run();'},
+   exp:{result:'FAIL',added:[{api:'ObjectFind',cls:'forbidden',file:'Clean.mq5',fn:'CMutUnsafe::Step',roots:['OnTick']}]}},
+  {name:'inherited: the same through this.item: FAIL',
+   subs:{define:INH_THIS,tick:'CMutDerivedT d; d.Run();'},
+   exp:{result:'FAIL',added:[{api:'ObjectFind',cls:'forbidden',file:'Clean.mq5',fn:'CMutUnsafe::Step',roots:['OnTick']}]}},
+  {name:'inherited: the base steps a CMutSafe item and the derived class hides it with a CMutUnsafe nobody steps: PASS',
+   subs:{define:INH_NEG,tick:'CMutDerivedN d; d.Run();'},
+   exp:{result:'PASS',same:true}},
+  // 7: a local of a template class type carries its constructor and destructor (and so does a member of one; and a
+  //    template class's method defined outside the class belongs to the class).
+  {name:'template: CMutBox<int> box; with ObjectFind in CMutBox\'s constructor: FAIL',
+   subs:{define:TPL,tick:'CMutBox<int> box;'},
+   exp:{result:'FAIL',added:[{api:'ObjectFind',cls:'forbidden',file:'Clean.mq5',fn:'CMutBox::CMutBox',roots:['OnTick']}]}},
+  {name:'template: CMutBoxD<int> box; with ObjectFind in the destructor: FAIL',
+   subs:{define:TPL_D,tick:'CMutBoxD<int> box;'},
+   exp:{result:'FAIL',added:[{api:'ObjectFind',cls:'forbidden',file:'Clean.mq5',fn:'CMutBoxD::~CMutBoxD',roots:['OnTick']}]}},
+  {name:'template: a CMutHolder whose member is a CMutBox<int>: FAIL (the member\'s constructor)',
+   subs:{define:TPL_M,tick:'CMutHolder h;'},
+   exp:{result:'FAIL',added:[{api:'ObjectFind',cls:'forbidden',file:'Clean.mq5',fn:'CMutBox::CMutBox',roots:['OnTick']}]}},
+  {name:'template: CMutBoxR<T>::Run defined outside the class, called as r.Run(): FAIL in CMutBoxR::Run',
+   subs:{define:TPL_OUT,tick:'CMutBoxR<int> r; r.Run();'},
+   exp:{result:'FAIL',added:[{api:'ObjectFind',cls:'forbidden',file:'Clean.mq5',fn:'CMutBoxR::Run',roots:['OnTick']}]}},
+  {name:'template: CMutQuiet<int> q; with an empty constructor: PASS',
+   subs:{define:TPL_NEG,tick:'CMutQuiet<int> q;'},
+   exp:{result:'PASS',same:true}},
+  // 8: every object declarator is constructed, not only the first; "Type name(args)" too.
+  {name:'declarators: CMutCtor *p, box; (the object after a pointer): FAIL in CMutCtor\'s constructor',
+   subs:{define:MULTI,tick:'CMutCtor *p, box;'},
+   exp:{result:'FAIL',added:[{api:'ObjectFind',cls:'forbidden',file:'Clean.mq5',fn:'CMutCtor::CMutCtor',roots:['OnTick']}]}},
+  {name:'declarators: CMutCtor1 box(1); (constructor arguments; regression case): FAIL',
+   subs:{define:CTORARG,tick:'CMutCtor1 box(1);'},
+   exp:{result:'FAIL',added:[{api:'ObjectFind',cls:'forbidden',file:'Clean.mq5',fn:'CMutCtor1::CMutCtor1',roots:['OnTick']}]}},
+  {name:'declarators: CMutCtor *p, *q; (pointers only, nothing constructed): PASS',
+   subs:{define:MULTI,tick:'CMutCtor *p, *q;'},
+   exp:{result:'PASS',same:true}},
  ];
  let base=new Set();
  cases.forEach((c,i)=>{
@@ -325,6 +367,16 @@ function cleanSection(){
 const SCOPE_CLASSES='class CMutUnsafe { public: void Step() { ObjectFind(0,"MUT"); } }; class CMutSafe { public: void Step() { } };';
 const OVL_FREE=SCOPE_CLASSES+' CMutSafe *MutGet(int n) { return NULL; } CMutUnsafe *MutGet() { return NULL; }';
 const OVL_MEMBER=SCOPE_CLASSES+' class CMutFactory { public: CMutSafe *Get(int n) { return NULL; } CMutUnsafe *Get() { return NULL; } }; CMutFactory g_mutf;';
+const INH=SCOPE_CLASSES+' class CMutBase { public: CMutUnsafe item; void Run() { item.Step(); } }; class CMutDerived : public CMutBase { public: CMutSafe item; };';
+const INH_THIS=SCOPE_CLASSES+' class CMutBaseT { public: CMutUnsafe item; void Run() { this.item.Step(); } }; class CMutDerivedT : public CMutBaseT { public: CMutSafe item; };';
+const INH_NEG=SCOPE_CLASSES+' class CMutBaseN { public: CMutSafe item; void Run() { item.Step(); } }; class CMutDerivedN : public CMutBaseN { public: CMutUnsafe item; };';
+const TPL='template<typename T> class CMutBox { public: CMutBox() { ObjectFind(0,"MUT"); } };';
+const TPL_D='template<typename T> class CMutBoxD { public: ~CMutBoxD() { ObjectFind(0,"MUT"); } };';
+const TPL_M=TPL+' class CMutHolder { public: CMutBox<int> m; };';
+const TPL_OUT='template<typename T> class CMutBoxR { public: void Run(); }; template<typename T> void CMutBoxR<T>::Run() { ObjectFind(0,"MUT"); }';
+const TPL_NEG='template<typename T> class CMutQuiet { public: CMutQuiet() { } };';
+const MULTI='class CMutCtor { public: CMutCtor() { ObjectFind(0,"MUT"); } };';
+const CTORARG='class CMutCtor1 { public: CMutCtor1(int n) { ObjectFind(0,"MUT"); } };';
 
 // ------------------------------------------------------------------------------------------------ 2. + 3. the EA
 function eaSection(OPT,includeRoot){

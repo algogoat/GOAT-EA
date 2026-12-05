@@ -302,6 +302,9 @@ function parse(T){
   if(k>=seg.length||seg[k].t!=='id')return null;
   let type=seg[k].v;
   while(seg[k+1]&&seg[k+1].v==='::'&&seg[k+2]&&seg[k+2].t==='id'){type=seg[k+2].v;k+=2;}
+  // "CBox<int> m;": the template argument list belongs to the type (Codex P2 on GOAT-EA#391; a member of a template
+  // class type must still carry its constructor and destructor into the containing class's lifecycle)
+  if(seg[k+1]&&seg[k+1].v==='<'){let d=0,j=k+1;for(;j<seg.length;j++){const v=seg[j].v;if(v==='<')d++;else if(v==='>')d--;else if(v==='>>')d-=2;if(d<=0)break;}if(d===0)k=j;}
   return {type,k};
  };
  function splitTop(s,e,sep){const parts=[];let cur=s;for(let k=s;k<e;k++){const v=T[k].v;if(T[k].t==='op'&&(v==='('||v==='['||v==='{')){k=match[k];continue;}if(T[k].t==='op'&&v===sep){parts.push([cur,k]);cur=k+1;}}parts.push([cur,e]);return parts;}
@@ -337,6 +340,11 @@ function parse(T){
   let owner=cls,qualStart=ni;
   if(T[ni-1]&&T[ni-1].v==='~'){kind='dtor';qualStart=ni-1;}
   if(T[qualStart-1]&&T[qualStart-1].v==='::'&&T[qualStart-2]&&T[qualStart-2].t==='id'){owner=T[qualStart-2].v;qualStart-=2;while(T[qualStart-1]&&T[qualStart-1].v==='::'&&T[qualStart-2]&&T[qualStart-2].t==='id')qualStart-=2;}
+  // "CBox<T>::Run(...)": a template class's method defined outside the class belongs to CBox, not to a free Run
+  else if(T[qualStart-1]&&T[qualStart-1].v==='::'&&T[qualStart-2]&&(T[qualStart-2].v==='>'||T[qualStart-2].v==='>>')){
+   let d=0,j=qualStart-2;for(;j>s;j--){const v=T[j].v;if(v==='>')d++;else if(v==='>>')d+=2;else if(v==='<')d--;if(d<=0)break;}
+   if(d===0&&T[j-1]&&T[j-1].t==='id'){owner=T[j-1].v;qualStart=j-1;}
+  }
   for(let k=s;k<ni;k++)if(T[k].v==='operator'){name='operator';kind='operator';break;}
   if(kind==='func'&&owner&&name===owner)kind='ctor';
   if(kind==='dtor')name='~'+name;
@@ -447,15 +455,21 @@ function buildSites(T,M){
    const prev=T[k-1];
    if(prev&&(prev.v==='.'||prev.v==='::'||prev.v==='->'||prev.v==='new'))continue;
    let q=k+1,ptr=false;
+   // "CBox<int> box": skip the template argument list; a class name is never a value, so "<" after it opens one
+   // (Codex P2 on GOAT-EA#391: the declaration was skipped with its constructor and destructor)
+   if(T[q]&&T[q].v==='<'){const z=skipTemplateArgs(T,q);if(z<0)continue;q=z;}
    while(T[q]&&(T[q].v==='*'||T[q].v==='&')){ptr=true;q++;}
    if(!(T[q]&&T[q].t==='id'&&!KEYWORDS.has(T[q].v)))continue;
    const nx=T[q+1]&&T[q+1].v;
    if(![';',',','=','[',')','('].includes(nx))continue;
    addLocal(T[q].v,{type:t.v,ptr,at:q,end:scopeEnd(q)});
+   // an object (not a pointer or reference) is constructed and destroyed here ("CBox box(1);" is recorded by the call
+   // scanner below: "Type name(args)")
    if(!ptr&&nx!=='('&&nx!==')')sites.push({kind:'object',cls:t.v,k,via:t.via});
-   // further declarators: ", [*] name"
+   // further declarators: ", [*] name"; every object among them is constructed too (Codex P2 on GOAT-EA#391:
+   // "CBox *p, box;" recorded no lifecycle for box)
    let r=q+1;
-   for(;r<e;r++){const v=T[r].v;if(v==='('||v==='['||v==='{'){r=match[r];continue;}if(v===';'||v===')')break;if(v===','){let z=r+1,zp=false;while(T[z]&&(T[z].v==='*'||T[z].v==='&')){zp=true;z++;}if(T[z]&&T[z].t==='id')addLocal(T[z].v,{type:t.v,ptr:zp,at:z,end:scopeEnd(z)});}}
+   for(;r<e;r++){const v=T[r].v;if(v==='('||v==='['||v==='{'){r=match[r];continue;}if(v===';'||v===')')break;if(v===','){let z=r+1,zp=false;while(T[z]&&(T[z].v==='*'||T[z].v==='&')){zp=true;z++;}if(T[z]&&T[z].t==='id'){addLocal(T[z].v,{type:t.v,ptr:zp,at:z,end:scopeEnd(z)});if(!zp)sites.push({kind:'object',cls:t.v,k:z,via:t.via});}}}
   }
   for(const [s,e,isInit] of ranges.map((r,ix)=>[r[0],r[1],f.initStart>=0&&ix===0]))for(let k=s;k<e;k++){
    const t=T[k];
@@ -555,12 +569,13 @@ function makeResolver(T,M,imports,excludedClasses,builtinNames){
    return recvType(e-1,f,ctx);
   }
   if(t.t!=='id')return null;
-  if(t.v==='this'){const c=ctx||f.owner;return c?{cls:c,exact:!!ctx}:null;}
-  if(T[e-1]&&(T[e-1].v==='.'||T[e-1].v==='->')){const b=recvType(e-2,f,ctx);if(!b||b.nonclass)return null;return asType(findMember(b.cls,t.v));}
+  // "this": the dynamic class (ctx) for method dispatch, and the declaring class (stat) for data members: a data member
+  // named in a method resolves in the method's own class, never in a derived class that hides it (Codex P2 on #391)
+  if(t.v==='this'){const c=ctx||f.owner;return c?{cls:c,exact:!!ctx,stat:f.owner||c}:null;}
+  if(T[e-1]&&(T[e-1].v==='.'||T[e-1].v==='->')){const b=recvType(e-2,f,ctx);if(!b||b.nonclass)return null;return asType(findMember(b.stat||b.cls,t.v));}
   if(T[e-1]&&T[e-1].v==='::')return null;
   {const d=localAt(f,t.v,e);if(d)return asType(d);}
-  const own=ctx||f.owner;
-  if(own){const m=findMember(own,t.v)||(f.owner&&findMember(f.owner,t.v));if(m)return asType(m);}
+  if(f.owner||ctx){const m=(f.owner&&findMember(f.owner,t.v))||(ctx&&findMember(ctx,t.v));if(m)return asType(m);}
   if(globals.has(t.v))return asType(globals.get(t.v));
   return null;
  }
@@ -622,6 +637,9 @@ function makeResolver(T,M,imports,excludedClasses,builtinNames){
     if(!rt){const all=allDefining(site.name).map(t=>({...t,approx:'by-name'}));if(all.length)return all;return [{unresolved:site.name,why:'no method named '+site.name+' in any class'}];}
     const out=[];
     for(const c of concrete(rt.cls,rt.exact))for(const fn of lookup(site.name,c))out.push(c===rt.cls?{fn,ctx:c}:{fn,ctx:c,approx:'override in '+c});
+    // "this.M()" in an inherited method: a non-virtual M binds to the declaring class's M even when the dynamic class
+    // hides it, so both count (the checker does not know which methods are virtual)
+    if(rt.stat&&rt.stat!==rt.cls)for(const fn of lookup(site.name,rt.stat))if(!out.some(o=>o.fn===fn))out.push({fn,ctx:rt.cls,approx:'static binding in '+rt.stat});
     if(out.length)return out;
     // every class that could answer is excluded (guard kind "class"): it is never this receiver on a trading chart
     if(!rt.exact&&[rt.cls,...descendants(rt.cls)].some(c=>excludedClasses.has(c)&&lookup(site.name,c).length))return [];
@@ -651,6 +669,12 @@ const COND_KW=new Set(['for','if','while','switch']);
 // "(a || b) ? c : d"), so the pinned first term no longer decides the condition.
 const LOOSE_OPS=new Set(['?',':',',','=','+=','-=','*=','/=','%=','&=','|=','^=','<<=','>>=']);
 function qualName(f){return (f.owner?f.owner+'::':'')+f.name;}
+function skipTemplateArgs(T,q){
+ // T[q] is "<": the index after its matching ">" (">>" closes two), or -1 if a ; { } comes first
+ let d=0;
+ for(let k=q;k<T.length;k++){const v=T[k].v;if(v==='<')d++;else if(v==='>')d--;else if(v==='>>')d-=2;else if(v===';'||v==='{'||v==='}')return -1;if(d<=0)return d===0?k+1:-1;}
+ return -1;
+}
 function statementEnd(T,match,k){
  // index of the last token of the statement that starts at k
  const v=T[k].v;

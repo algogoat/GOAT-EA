@@ -417,7 +417,23 @@ function parse(T){
 function buildSites(T,M){
  const {match,classes}=M;
  for(const f of M.funcs){
-  const sites=[],locals=new Map(f.params);
+  // locals: name -> every declaration of it in the function, each with its lexical scope [at, end). A use resolves to
+  // the innermost declaration in scope at that token (localAt), so reusing a name in another block for another class
+  // can never hide a reachable call (Codex P2 on GOAT-EA#391). Parameters are in scope for the whole function.
+  const sites=[],locals=new Map();
+  const addLocal=(n,d)=>{if(!locals.has(n))locals.set(n,[]);locals.get(n).push(d);};
+  for(const [n,d] of f.params)addLocal(n,{...d,at:-1,end:Infinity});
+  const encl=new Map(); // body token -> innermost enclosing '{' or '(' (the function's own '{' at the top)
+  {const st=[f.start];for(let k=f.start+1;k<f.end;k++){const v=T[k].v;encl.set(k,st[st.length-1]);if(T[k].t!=='op')continue;if(v==='{'||v==='(')st.push(k);else if((v==='}'||v===')')&&st.length>1)st.pop();}}
+  const scopeEnd=q=>{
+   if(q<=f.start||q>=f.end)return f.end;              // the constructor initializer list: the whole body
+   let o=encl.get(q);
+   while(o!==f.start&&T[o].v==='('){
+    if(T[o-1]&&T[o-1].v==='for')return statementEnd(T,match,match[o]+1)+1; // for(Type x;...) body: x ends with it
+    o=encl.get(o);
+   }
+   return o===f.start?f.end:match[o];
+  };
   const ranges=[[f.start+1,f.end]];
   if(f.initStart>=0)ranges.unshift([f.initStart,f.initEnd]);
   // locals: "Type [*|&] name" where Type is a known class/struct, and the declarators that follow it
@@ -431,11 +447,11 @@ function buildSites(T,M){
    if(!(T[q]&&T[q].t==='id'&&!KEYWORDS.has(T[q].v)))continue;
    const nx=T[q+1]&&T[q+1].v;
    if(![';',',','=','[',')','('].includes(nx))continue;
-   locals.set(T[q].v,{type:t.v,ptr});
+   addLocal(T[q].v,{type:t.v,ptr,at:q,end:scopeEnd(q)});
    if(!ptr&&nx!=='('&&nx!==')')sites.push({kind:'object',cls:t.v,k,via:t.via});
    // further declarators: ", [*] name"
    let r=q+1;
-   for(;r<e;r++){const v=T[r].v;if(v==='('||v==='['||v==='{'){r=match[r];continue;}if(v===';'||v===')')break;if(v===','){let z=r+1,zp=false;while(T[z]&&(T[z].v==='*'||T[z].v==='&')){zp=true;z++;}if(T[z]&&T[z].t==='id')locals.set(T[z].v,{type:t.v,ptr:zp});}}
+   for(;r<e;r++){const v=T[r].v;if(v==='('||v==='['||v==='{'){r=match[r];continue;}if(v===';'||v===')')break;if(v===','){let z=r+1,zp=false;while(T[z]&&(T[z].v==='*'||T[z].v==='&')){zp=true;z++;}if(T[z]&&T[z].t==='id')addLocal(T[z].v,{type:t.v,ptr:zp,at:z,end:scopeEnd(z)});}}
   }
   for(const [s,e,isInit] of ranges.map((r,ix)=>[r[0],r[1],f.initStart>=0&&ix===0]))for(let k=s;k<e;k++){
    const t=T[k];
@@ -468,6 +484,14 @@ function buildSites(T,M){
   for(const s of sites){if(s.kind==='member'||s.kind==='free'||s.kind==='qual'||s.kind==='global'){const o=s.k+1,c=match[o];let argc=0;if(c>o+1){argc=1;for(let r=o+1;r<c;r++){const v=T[r].v;if(v==='('||v==='['||v==='{'){r=match[r];continue;}if(v===',')argc++;}}s.argc=argc;}}
   f.sites=sites;f.locals=locals;
  }
+}
+
+// The declaration of local or parameter `name` in scope at token e: the innermost (latest-declared) one whose scope
+// holds e; null when none does (then members and globals are looked up, as the compiler would).
+function localAt(f,name,e){
+ const ds=f.locals&&f.locals.get(name);if(!ds)return null;
+ let best=null;for(const d of ds)if(d.at<e&&e<d.end&&(!best||d.at>best.at))best=d;
+ return best;
 }
 
 // ------------------------------------------------------------------------------------------------------------ resolution
@@ -517,7 +541,7 @@ function makeResolver(T,M,imports,excludedClasses,builtinNames){
   if(t.v==='this'){const c=ctx||f.owner;return c?{cls:c,exact:!!ctx}:null;}
   if(T[e-1]&&(T[e-1].v==='.'||T[e-1].v==='->')){const b=recvType(e-2,f,ctx);if(!b||b.nonclass)return null;return asType(findMember(b.cls,t.v));}
   if(T[e-1]&&T[e-1].v==='::')return null;
-  if(f.locals.has(t.v))return asType(f.locals.get(t.v));
+  {const d=localAt(f,t.v,e);if(d)return asType(d);}
   const own=ctx||f.owner;
   if(own){const m=findMember(own,t.v)||(f.owner&&findMember(f.owner,t.v));if(m)return asType(m);}
   if(globals.has(t.v))return asType(globals.get(t.v));
@@ -677,7 +701,7 @@ function applyGuards(T,M,guards,rawLines,classesExcluded,problems){
    const decls=[];
    for(const [n,d] of M.globals)if(d.type===cls)decls.push({n,where:d.file+':'+d.line,scope:'global',d});
    for(const c of M.classes.values())for(const [n,d] of c.members)if(d.type===cls)decls.push({n,where:d.file+':'+d.line,scope:'member of '+c.name,d});
-   for(const f of M.funcs)for(const [n,d] of f.locals||[])if(d.type===cls)decls.push({n,where:f.file+':'+f.line,scope:'local of '+qualName(f),d});
+   for(const f of M.funcs)for(const [n,ds] of f.locals||[])for(const d of ds)if(d.type===cls)decls.push({n,where:f.file+':'+f.line,scope:'local of '+qualName(f),d});
    let bad=false;
    for(const d of decls)if(!g.instances.some(x=>x.name===d.n&&(x.scope||'global')===d.scope)){problems.push(label+': '+cls+' has an instance outside the allowlist: '+d.n+' ('+d.scope+', '+d.where+')');bad=true;}
    for(const x of g.instances)if(!decls.some(d=>d.n===x.name&&d.scope===(x.scope||'global'))){problems.push(label+': listed instance '+x.name+' ('+(x.scope||'global')+') of '+cls+' no longer exists');bad=true;}
@@ -717,6 +741,13 @@ function applyGuards(T,M,guards,rawLines,classesExcluded,problems){
   if(g.kind==='early-return'){
    if(!(T[stmtStart].v==='return'||(T[stmtStart].v==='{'&&T[stmtStart+1].v==='return'))){problems.push(label+': early-return guard does not return at '+g.guard.file+':'+g.guard.line);continue;}
    if(loc.tops.has('&&')){problems.push(label+': an early-return guard condition may not contain a top-level &&');continue;}
+   // It must dominate the rest of the function: a statement of the function body itself, at brace depth 0, starting a
+   // statement (after ; { or }), so not inside another block, not an else-if, not the body of a loop or of another if
+   // (Codex P2 on GOAT-EA#391). Otherwise the return is conditional on something else and the rest may still run.
+   {const ifTok=loc.condOpen-1,prev=T[ifTok-1];let depth=0;
+    for(let r=loc.f.start+1;r<ifTok;r++)if(T[r].t==='op'){if(T[r].v==='{')depth++;else if(T[r].v==='}')depth--;}
+    if(depth!==0||!prev||!(prev.t==='op'&&(prev.v===';'||prev.v==='{'||prev.v==='}'))){
+     problems.push(label+': an early-return guard must be a top-level statement of '+g.function+' (it is '+(depth!==0?'nested '+depth+' block(s) deep':'after "'+(prev?prev.v:'')+'"')+' at '+g.guard.file+':'+g.guard.line+'), or it does not dominate the calls it cuts');continue;}}
    from=stmtEnd+1;to=loc.f.end;
   }else if(g.kind==='branch'){
    if(loc.tops.has('||')){problems.push(label+': a branch guard condition may not contain a top-level ||');continue;}

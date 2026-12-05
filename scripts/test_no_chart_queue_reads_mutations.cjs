@@ -4,14 +4,17 @@
 // 1. The clean fixture (scripts/fixtures/no_chart_queue_reads/clean): PASS as written. Each injected call FAILS: a
 //    forbidden call in OnTick, in a helper reached only from OnTimer, inside a #define used on the path and inside an
 //    .mqh class method; a throttled chart write; an unclassified builtin. Forbidden names in comments, in string
-//    literals and in a function no root reaches still PASS.
+//    literals and in a function no root reaches still PASS. Local receivers resolve by lexical scope: a name reused in
+//    another block, a shadowing inner block, a call after an inner block ends, a for-loop declaration. An early-return
+//    guard cuts only when it dominates the rest of the function (temp data file): first or later top-level statement
+//    PASS; nested in a block, an else-if, or a loop body = guard problem and FAIL.
 // 2. The EA as committed (B57 line): FAIL, naming every site the freeze-cause analysis listed (the REQUIRED table).
 // 3. A temp copy of the EA's compile closure, own files and external includes (scripts/fixtures/no_chart_queue_reads/
 //    .tmp-*, removed afterwards; --keep keeps it). The unmutated copy reports the same sites as the worktree. Each
 //    mutation adds exactly the injected site: GoatTickBody, a helper reached only from OnTimer, a #define used on the
 //    path, an EA .mqh class method, a ControlsPlus class method. Comment and string mutations change nothing. Guard
-//    edits are reported as guard problems: text drift, a one-line shift, a weakened condition, and a `new` or an
-//    escape of an excluded class.
+//    edits are reported as guard problems: text drift, a one-line shift, a weakened condition, the setup-poll early
+//    return wrapped in another if on its own line, and a `new` or an escape of an excluded class.
 // Every edit replaces text within one line or appends at the end of a file, so no other line moves (the line-shift
 // case excepted, which is the point of that case).
 // Exit code: 0 = every proof held, 1 = a proof failed, 2 = the runner itself broke.
@@ -57,9 +60,9 @@ let TMP=null,nRun=0;
 const results=[];
 const out=s=>console.log(s);
 
-function runCheck(root,main,include){
+function runCheck(root,main,include,dataFile){
  const rep=path.join(TMP,'report-'+(++nRun)+'.json');
- const args=[CHECK,'--root',root,'--main',main,'--data',DATA_FILE,'--report',rep];
+ const args=[CHECK,'--root',root,'--main',main,'--data',dataFile||DATA_FILE,'--report',rep];
  if(include)args.push('--include',include);
  const r=spawnSync(process.execPath,args,{encoding:'utf8',maxBuffer:512*1024*1024});
  let report=null;
@@ -112,7 +115,8 @@ function evaluate(name,run,exp,baseKeys,pre){
   if(removed.length)fail(removed.length+' site(s) disappeared: '+removed.slice(0,3).join('; '));
   if(exp.same)lines.push('violation set unchanged: '+keys.size+' site(s), the same as the unmutated run');
  }else{
-  lines.push('violation set vs the unmutated run: +'+added.length+' -'+removed.length+' (line keys move in this case)');
+  lines.push('violation set vs the unmutated run: +'+added.length+' -'+removed.length+(exp.minAdded!=null?'':' (line keys move in this case)'));
+  if(exp.minAdded!=null&&added.length<exp.minAdded)fail('expected at least '+exp.minAdded+' new site(s) (the cut lifted), got '+added.length);
  }
  if(exp.problems){for(const re of exp.problems)if(!R.problems.some(p=>re.test(p)))fail('no guard problem matches '+re);}
  else if(R.problems.length)fail('unexpected guard problems: '+R.problems.slice(0,3).join(' | '));
@@ -197,6 +201,26 @@ function cleanSection(){
    exp:{result:'PASS',same:true}},
   {name:'clean + forbidden calls in a function no root reaches: PASS',subs:{unreached:'ObjectsDeleteAll(0,"CLEAN"); ChartGetString(0,CHART_COMMENT);'},
    exp:{result:'PASS',same:true}},
+  // Local receivers resolve by lexical scope (Codex P2 1 on GOAT-EA#391). CMutUnsafe::Step reads the chart queue;
+  // CMutSafe::Step does not. The first, fifth and sixth PASSED before the fix (a later declaration overwrote the type).
+  {name:'scope: { CMutUnsafe x; x.Step(); } { CMutSafe x; x.Step(); } in OnTick: FAIL (the reused name does not hide the read)',
+   subs:{define:SCOPE_CLASSES,tick:'{ CMutUnsafe x; x.Step(); } { CMutSafe x; x.Step(); }'},
+   exp:{result:'FAIL',added:[{api:'ObjectFind',cls:'forbidden',file:'Clean.mq5',fn:'CMutUnsafe::Step',roots:['OnTick']}]}},
+  {name:'scope: the same two blocks in the other order: FAIL',
+   subs:{define:SCOPE_CLASSES,tick:'{ CMutSafe x; x.Step(); } { CMutUnsafe x; x.Step(); }'},
+   exp:{result:'FAIL',added:[{api:'ObjectFind',cls:'forbidden',file:'Clean.mq5',fn:'CMutUnsafe::Step',roots:['OnTick']}]}},
+  {name:'scope: both blocks CMutSafe (CMutUnsafe defined, never used): PASS',
+   subs:{define:SCOPE_CLASSES,tick:'{ CMutSafe x; x.Step(); } { CMutSafe x; x.Step(); }'},
+   exp:{result:'PASS',same:true}},
+  {name:'scope: an inner CMutSafe x shadows an outer CMutUnsafe x for a call inside the inner block: PASS',
+   subs:{define:SCOPE_CLASSES,tick:'CMutUnsafe x; { CMutSafe x; x.Step(); }'},
+   exp:{result:'PASS',same:true}},
+  {name:'scope: the call after the inner block ends reaches the outer CMutUnsafe x: FAIL',
+   subs:{define:SCOPE_CLASSES,tick:'CMutUnsafe x; { CMutSafe x; } x.Step();'},
+   exp:{result:'FAIL',added:[{api:'ObjectFind',cls:'forbidden',file:'Clean.mq5',fn:'CMutUnsafe::Step',roots:['OnTick']}]}},
+  {name:'scope: a for(CMutSafe x;;) declaration ends with its loop; the call after it reaches the outer CMutUnsafe x: FAIL',
+   subs:{define:SCOPE_CLASSES,tick:'CMutUnsafe x; for(CMutSafe x;false;){ x.Step(); } x.Step();'},
+   exp:{result:'FAIL',added:[{api:'ObjectFind',cls:'forbidden',file:'Clean.mq5',fn:'CMutUnsafe::Step',roots:['OnTick']}]}},
  ];
  let base=new Set();
  cases.forEach((c,i)=>{
@@ -205,7 +229,38 @@ function cleanSection(){
   const R=evaluate(c.name,run,c.exp,base,Object.entries(c.subs).map(([m,code])=>'inject at /*MUT:'+m+'*/: '+code));
   if(i===0&&R)base=new Set(R.violations.map(key));
  });
+
+ // An early-return guard cuts the rest of the function only when it dominates it (Codex P2 2 on GOAT-EA#391). A temp
+ // data file adds one guard for the fixture: early-return "if(InpLots!=1 ||" on the OnTick marker line. Every case puts
+ // ObjectFind after it. Nested, else-if and loop-body guards PASSED before the fix; now each is a guard problem and the
+ // call counts.
+ const tickLine=pristine[0].text.split('\n').findIndex(l=>l.includes('/*MUT:tick*/'))+1;
+ if(tickLine<1)throw new Error('no /*MUT:tick*/ line in Clean.mq5');
+ const DATA=JSON.parse(fs.readFileSync(DATA_FILE,'utf8'));
+ DATA.guards={...(DATA.guards||{}),'Clean.mq5':[{id:'mut-early',kind:'early-return',mode:'fixture',function:'OnTick',cuts:'*',
+  guard:{file:'Clean.mq5',line:tickLine,text:'if(InpLots!=1 ||'},reason:'fixture'}]};
+ const earlyData=path.join(TMP,'data-early-return.json');fs.writeFileSync(earlyData,JSON.stringify(DATA));
+ const read={api:'ObjectFind',cls:'forbidden',file:'Clean.mq5',line:tickLine,fn:'OnTick',roots:['OnTick']};
+ const notDom=/^guard mut-early: an early-return guard must be a top-level statement of OnTick /;
+ const early=[
+  {name:'early-return guard as the first statement of OnTick, then ObjectFind: PASS (the cut holds)',
+   tick:'if(InpLots!=1 || false) return; ObjectFind(0,"MUT");',exp:{result:'PASS',same:true}},
+  {name:'early-return guard as a later top-level statement (after a declaration): PASS',
+   tick:'int mut_n=0; if(InpLots!=1 || false) return; ObjectFind(0,"MUT");',exp:{result:'PASS',same:true}},
+  {name:'early-return guard nested in if(false){...} (Codex\'s case): guard problem, FAIL on the ObjectFind',
+   tick:'if(false) { if(InpLots!=1 || false) return; } ObjectFind(0,"MUT");',exp:{result:'FAIL',added:[read],problems:[notDom],problemCount:1}},
+  {name:'early-return guard as an else-if: guard problem, FAIL on the ObjectFind',
+   tick:'if(false) { } else if(InpLots!=1 || false) return; ObjectFind(0,"MUT");',exp:{result:'FAIL',added:[read],problems:[notDom],problemCount:1}},
+  {name:'early-return guard as the body of a loop: guard problem, FAIL on the ObjectFind',
+   tick:'while(false) if(InpLots!=1 || false) return; ObjectFind(0,"MUT");',exp:{result:'FAIL',added:[read],problems:[notDom],problemCount:1}},
+ ];
+ early.forEach((c,i)=>{
+  const dir=build('e'+i,{tick:c.tick});
+  const run=runCheck(dir,'Clean.mq5',null,earlyData);
+  evaluate(c.name,run,c.exp,base,['guard: early-return "if(InpLots!=1 ||" at Clean.mq5:'+tickLine+' (temp data file)','inject at /*MUT:tick*/: '+c.tick]);
+ });
 }
+const SCOPE_CLASSES='class CMutUnsafe { public: void Step() { ObjectFind(0,"MUT"); } }; class CMutSafe { public: void Step() { } };';
 
 // ------------------------------------------------------------------------------------------------ 2. + 3. the EA
 function eaSection(OPT,includeRoot){
@@ -290,7 +345,7 @@ function eaSection(OPT,includeRoot){
  const editText=edits=>edits.map(e=>e.append!=null?e.file+' +EOF: '+e.append:e.insertBefore!=null?e.file+':'+e.insertBefore+' insert line '+JSON.stringify(e.text):e.file+':'+e.line+' '+JSON.stringify(e.from)+' -> '+JSON.stringify(e.to));
 
  const shiftGuardCount=guards.reduce((n,g)=>n+[g.guard,...(g.supports||[])].filter(x=>x.file===MAIN&&x.line>=timerBody+1).length,0);
- const dashG=guardLine('timer-dashboard'),refreshG=guardLine('timer-batch-refresh');
+ const dashG=guardLine('timer-dashboard'),refreshG=guardLine('timer-batch-refresh'),pollG=guardLine('setup-poll-dashboard');
  const cases=[
   {name:'forbidden call added in GoatTickBody: FAIL, exactly that site',
    edits:[{file:MAIN,line:tick,...brace('ObjectsTotal(0,0,-1);')}],
@@ -323,6 +378,10 @@ function eaSection(OPT,includeRoot){
   {name:'guard weakened behind an unchanged prefix (timer-batch-refresh gains a top-level ||): guard problem, cut lifted',
    edits:[{file:MAIN,line:refreshG.line,from:'GlobalVariableGet("RefreshQueue")!=0)',to:'GlobalVariableGet("RefreshQueue")!=0 || GlobalVariableGet("B58_MUT")!=0)'}],
    exp:{result:'FAIL',problems:[/^guard timer-batch-refresh: a branch guard condition may not contain a top-level \|\|/],problemCount:1}},
+  {name:'setup-poll-dashboard early return wrapped in another if on its own line (text and line unchanged): guard problem, cut lifted',
+   edits:[{file:pollG.file,line:pollG.line,from:'if(Mode_Operation!=Operation_Dash || MQLInfoInteger(MQL_TESTER)) return;',
+    to:'if(GlobalVariableCheck("B58_MUT")) { if(Mode_Operation!=Operation_Dash || MQLInfoInteger(MQL_TESTER)) return; }'}],
+   exp:{result:'FAIL',anyChange:true,minAdded:1,problems:[/^guard setup-poll-dashboard: an early-return guard must be a top-level statement of GoatSetupControlPoll /],problemCount:1}},
   {name:'excluded class created with new on the trading path (CStrategyTesterDialog in GoatTickBody): guard problem',
    edits:[{file:MAIN,line:tick,...brace('CStrategyTesterDialog *b58_p=new CStrategyTesterDialog;')}],
    exp:{result:'FAIL',problems:[/^guard class-tester-dialog: CStrategyTesterDialog is created with new at /]}},

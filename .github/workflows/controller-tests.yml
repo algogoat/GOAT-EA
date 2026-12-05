@@ -457,6 +457,7 @@ jobs:
           - test_b52_review_mutations.cjs
           - test_dash_ack_once_mutations.cjs
           - test_dash_policy_touch_mutations.cjs
+          - test_no_chart_queue_reads_mutations.cjs
     steps:
       - name: Check out proposed source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

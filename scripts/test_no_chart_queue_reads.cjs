@@ -430,6 +430,7 @@ function buildSites(T,M){
   // the innermost declaration in scope at that token (localAt), so reusing a name in another block for another class
   // can never hide a reachable call (Codex P2 on GOAT-EA#391). Parameters are in scope for the whole function.
   const sites=[],locals=new Map();
+  const declAt=new Set();   // "Type name(args)" names seen by the declaration scanner: not calls
   const addLocal=(n,d)=>{if(!locals.has(n))locals.set(n,[]);locals.get(n).push(d);};
   for(const [n,d] of f.params)addLocal(n,{...d,at:-1,end:Infinity});
   const encl=new Map(); // body token -> innermost enclosing '{' or '(' (the function's own '{' at the top)
@@ -463,13 +464,14 @@ function buildSites(T,M){
    const nx=T[q+1]&&T[q+1].v;
    if(![';',',','=','[',')','('].includes(nx))continue;
    addLocal(T[q].v,{type:t.v,ptr,at:q,end:scopeEnd(q)});
-   // an object (not a pointer or reference) is constructed and destroyed here ("CBox box(1);" is recorded by the call
-   // scanner below: "Type name(args)")
-   if(!ptr&&nx!=='('&&nx!==')')sites.push({kind:'object',cls:t.v,k,via:t.via});
-   // further declarators: ", [*] name"; every object among them is constructed too (Codex P2 on GOAT-EA#391:
-   // "CBox *p, box;" recorded no lifecycle for box)
+   // an object (not a pointer or reference) is constructed and destroyed here, "CBox box(1);" and "CBox<int> box(1);"
+   // included: this scanner owns "Type name(args)", and the call scanner skips the name (Ops self-probe on GOAT-EA#391:
+   // after "CBox<int>" the name read as a call to an unknown function "box", and no constructor was recorded)
+   if(!ptr&&nx!==')'){sites.push({kind:'object',cls:t.v,k,via:t.via});if(nx==='(')declAt.add(q);}
+   // further declarators: ", [*] name" and ", name(args)"; every object among them is constructed too (Codex P2 on
+   // GOAT-EA#391: "CBox *p, box;" recorded no lifecycle for box)
    let r=q+1;
-   for(;r<e;r++){const v=T[r].v;if(v==='('||v==='['||v==='{'){r=match[r];continue;}if(v===';'||v===')')break;if(v===','){let z=r+1,zp=false;while(T[z]&&(T[z].v==='*'||T[z].v==='&')){zp=true;z++;}if(T[z]&&T[z].t==='id'){addLocal(T[z].v,{type:t.v,ptr:zp,at:z,end:scopeEnd(z)});if(!zp)sites.push({kind:'object',cls:t.v,k:z,via:t.via});}}}
+   for(;r<e;r++){const v=T[r].v;if(v==='('||v==='['||v==='{'){r=match[r];continue;}if(v===';'||v===')')break;if(v===','){let z=r+1,zp=false;while(T[z]&&(T[z].v==='*'||T[z].v==='&')){zp=true;z++;}if(T[z]&&T[z].t==='id'){addLocal(T[z].v,{type:t.v,ptr:zp,at:z,end:scopeEnd(z)});if(!zp){sites.push({kind:'object',cls:t.v,k:z,via:t.via});if(T[z+1]&&T[z+1].v==='(')declAt.add(z);}}}}
   }
   for(const [s,e,isInit] of ranges.map((r,ix)=>[r[0],r[1],f.initStart>=0&&ix===0]))for(let k=s;k<e;k++){
    const t=T[k];
@@ -477,9 +479,18 @@ function buildSites(T,M){
     let r=k+1;while(r<e&&T[r].v!==';'&&T[r].v!==')')r++;
     sites.push({kind:'delete',recvEnd:r-1,k,via:t.via});continue;
    }
-   if(t.t!=='id')continue;
+   if(t.t!=='id'||declAt.has(k))continue;
    const prev=T[k-1],next=T[k+1];
    if(prev&&prev.v==='new'){sites.push({kind:'new',cls:t.v,k,via:t.via});continue;}
+   // a temporary "CBox(args)" or "CBox<int>(args)" ("return CBox(1);", "CBox(1).Run();") is constructed and destroyed
+   // here; a class name is never a function (Ops self-probe on GOAT-EA#391: the template form recorded no site at all,
+   // so its constructor was never reached). A base class named in an initializer list is not a temporary: the
+   // constructor's own lifecycle walk covers it.
+   if(classes.has(t.v)&&next&&(next.v==='('||next.v==='<')&&!(prev&&(prev.v==='.'||prev.v==='->'||prev.v==='::'||prev.v==='~'))
+      &&!(isInit&&(!prev||prev.v===':'||prev.v===','))){
+    const z=next.v==='<'?skipTemplateArgs(T,k+1):k+1;
+    if(z>0&&T[z]&&T[z].v==='('){sites.push({kind:'object',cls:t.v,k,via:t.via,temp:true});continue;}
+   }
    if(!next||next.v!=='(')continue;
    if(KEYWORDS.has(t.v)||TYPEWORDS.has(t.v))continue;
    if(isInit&&(!prev||prev.v===':'||prev.v===','))continue;    // "m_member(" in an initializer list
@@ -556,6 +567,9 @@ function makeResolver(T,M,imports,excludedClasses,builtinNames){
   if(t.v===']'){return recvType(match[e]-1,f,ctx);}
   if(t.v===')'){
    const s=match[e];const fn=T[s-1];
+   // a temporary "CBox(args)" / "CBox<int>(args)" is exactly a CBox (a class name is never a function)
+   if(fn&&fn.t==='id'&&classes.has(fn.v)&&!(T[s-2]&&(T[s-2].v==='.'||T[s-2].v==='->'||T[s-2].v==='::')))return {cls:fn.v,exact:true};
+   if(fn&&(fn.v==='>'||fn.v==='>>')){const z=templateOpen(T,s-1);if(z>0&&T[z-1].t==='id'&&classes.has(T[z-1].v))return {cls:T[z-1].v,exact:true};}
    if(fn&&fn.t==='id'&&!KEYWORDS.has(fn.v)&&!TYPEWORDS.has(fn.v)){
     const argc=argcOf(s,e);
     if(T[s-2]&&(T[s-2].v==='.'||T[s-2].v==='->')){const b=recvType(s-3,f,ctx);if(!b||b.nonclass)return null;return asType(retOf(fn.v,b.cls,argc));}
@@ -673,6 +687,12 @@ function skipTemplateArgs(T,q){
  // T[q] is "<": the index after its matching ">" (">>" closes two), or -1 if a ; { } comes first
  let d=0;
  for(let k=q;k<T.length;k++){const v=T[k].v;if(v==='<')d++;else if(v==='>')d--;else if(v==='>>')d-=2;else if(v===';'||v==='{'||v==='}')return -1;if(d<=0)return d===0?k+1:-1;}
+ return -1;
+}
+function templateOpen(T,e){
+ // T[e] is ">" or ">>" closing a template argument list: the index of its opening "<", or -1 if a ; { } comes first
+ let d=0;
+ for(let k=e;k>=0;k--){const v=T[k].v;if(v==='>')d++;else if(v==='>>')d+=2;else if(v==='<')d--;else if(v===';'||v==='{'||v==='}')return -1;if(d===0)return k;if(d<0)return -1;}
  return -1;
 }
 function statementEnd(T,match,k){

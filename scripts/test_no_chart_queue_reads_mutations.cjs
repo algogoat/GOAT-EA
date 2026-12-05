@@ -299,6 +299,32 @@ function cleanSection(){
   {name:'declarators: CMutCtor *p, *q; (pointers only, nothing constructed): PASS',
    subs:{define:MULTI,tick:'CMutCtor *p, *q;'},
    exp:{result:'PASS',same:true}},
+  // 9: temporaries "C(args)" and "C<T>(args)" are constructed and destroyed, and a member call on one binds to exactly
+  //    C; "C<T> name(args)" and a later ", name(args)" declarator are declarations, not calls.
+  {name:'temporary: CMutTmp(1).Run(); with ObjectFind in CMutTmp(int): FAIL in CMutTmp\'s constructor',
+   subs:{define:TEMP,tick:'CMutTmp(1).Run();'},
+   exp:{result:'FAIL',added:[{api:'ObjectFind',cls:'forbidden',file:'Clean.mq5',fn:'CMutTmp::CMutTmp',roots:['OnTick']}]}},
+  {name:'temporary: return CMutTmp(1); in a function OnTick calls: FAIL in CMutTmp\'s constructor',
+   subs:{define:TEMP_RET,tick:'MutMake();'},
+   exp:{result:'FAIL',added:[{api:'ObjectFind',cls:'forbidden',file:'Clean.mq5',fn:'CMutTmp::CMutTmp',roots:['OnTick']}]}},
+  {name:'temporary: CMutTBox<int>(1).Run(); (template): FAIL in CMutTBox\'s constructor',
+   subs:{define:TEMP_TPL,tick:'CMutTBox<int>(1).Run();'},
+   exp:{result:'FAIL',added:[{api:'ObjectFind',cls:'forbidden',file:'Clean.mq5',fn:'CMutTBox::CMutTBox',roots:['OnTick']}]}},
+  {name:'declarators: CMutTBox<int> box(1); (template with constructor arguments): FAIL',
+   subs:{define:TEMP_TPL,tick:'CMutTBox<int> box(1);'},
+   exp:{result:'FAIL',added:[{api:'ObjectFind',cls:'forbidden',file:'Clean.mq5',fn:'CMutTBox::CMutTBox',roots:['OnTick']}]}},
+  {name:'declarators: CMutCtor1 a(1), b(2); (a later declarator with arguments is not a call): FAIL in the constructor only',
+   subs:{define:CTORARG,tick:'CMutCtor1 a(1), b(2);'},
+   exp:{result:'FAIL',added:[{api:'ObjectFind',cls:'forbidden',file:'Clean.mq5',fn:'CMutCtor1::CMutCtor1',roots:['OnTick']}]}},
+  {name:'temporary: CMutSafe().Step(); binds to CMutSafe::Step, not every Step by name: PASS',
+   subs:{define:SCOPE_CLASSES,tick:'CMutSafe().Step();'},
+   exp:{result:'PASS',same:true}},
+  {name:'temporary: CMutTSafe<int>().Step(); (template) binds to CMutTSafe::Step: PASS',
+   subs:{define:TEMP_TSAFE,tick:'CMutTSafe<int>().Step();'},
+   exp:{result:'PASS',same:true}},
+  {name:'quiet class: CMutQ2 a, b(2); CMutQ2(3); leaves no stray call site for b or CMutQ2: PASS',
+   subs:{define:TEMP_NEG,tick:'CMutQ2 a, b(2); CMutQ2(3);'},
+   exp:{result:'PASS',same:true}},
  ];
  let base=new Set();
  cases.forEach((c,i)=>{
@@ -377,6 +403,11 @@ const TPL_OUT='template<typename T> class CMutBoxR { public: void Run(); }; temp
 const TPL_NEG='template<typename T> class CMutQuiet { public: CMutQuiet() { } };';
 const MULTI='class CMutCtor { public: CMutCtor() { ObjectFind(0,"MUT"); } };';
 const CTORARG='class CMutCtor1 { public: CMutCtor1(int n) { ObjectFind(0,"MUT"); } };';
+const TEMP='class CMutTmp { public: CMutTmp() { } CMutTmp(int n) { ObjectFind(0,"MUT"); } void Run() { } };';
+const TEMP_RET=TEMP+' CMutTmp MutMake() { return CMutTmp(1); }';
+const TEMP_TPL='template<typename T> class CMutTBox { public: CMutTBox(T v) { ObjectFind(0,"MUT"); } void Run() { } };';
+const TEMP_TSAFE=SCOPE_CLASSES+' template<typename T> class CMutTSafe { public: void Step() { } };';
+const TEMP_NEG='class CMutQ2 { public: CMutQ2() { } CMutQ2(int n) { } };';
 
 // ------------------------------------------------------------------------------------------------ 2. + 3. the EA
 function eaSection(OPT,includeRoot){

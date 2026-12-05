@@ -1,0 +1,368 @@
+// Proofs for scripts/test_no_chart_queue_reads.cjs (B58 source check v1). Run from the GOAT-EA worktree:
+//   node scripts/test_no_chart_queue_reads_mutations.cjs [--root DIR] [--include DIR] [--keep]
+//
+// 1. The clean fixture (scripts/fixtures/no_chart_queue_reads/clean): PASS as written. Each injected call FAILS: a
+//    forbidden call in OnTick, in a helper reached only from OnTimer, inside a #define used on the path and inside an
+//    .mqh class method; a throttled chart write; an unclassified builtin. Forbidden names in comments, in string
+//    literals and in a function no root reaches still PASS.
+// 2. The EA as committed (B57 line): FAIL, naming every site the freeze-cause analysis listed (the REQUIRED table).
+// 3. A temp copy of the EA's compile closure, own files and external includes (scripts/fixtures/no_chart_queue_reads/
+//    .tmp-*, removed afterwards; --keep keeps it). The unmutated copy reports the same sites as the worktree. Each
+//    mutation adds exactly the injected site: GoatTickBody, a helper reached only from OnTimer, a #define used on the
+//    path, an EA .mqh class method, a ControlsPlus class method. Comment and string mutations change nothing. Guard
+//    edits are reported as guard problems: text drift, a one-line shift, a weakened condition, and a `new` or an
+//    escape of an excluded class.
+// Every edit replaces text within one line or appends at the end of a file, so no other line moves (the line-shift
+// case excepted, which is the point of that case).
+// Exit code: 0 = every proof held, 1 = a proof failed, 2 = the runner itself broke.
+'use strict';
+const fs=require('node:fs'),path=require('node:path'),{spawnSync}=require('node:child_process');
+
+const HERE=__dirname;
+const CHECK=path.join(HERE,'test_no_chart_queue_reads.cjs');
+const DATA_FILE=path.join(HERE,'no_chart_queue_reads.json');
+const FIX=path.join(HERE,'fixtures','no_chart_queue_reads');
+const MAIN='GOAT V1.49.mq5';
+
+// The sites the B57 analysis (claude-pc-ops research/freeze-cause-1205/source-analysis.md) says the check must name.
+// Matched by API and enclosing function; chainHas = some root chain passes through that function. Drop a row when the
+// EA fixes that site.
+const REQUIRED=[
+ {what:'CID walk ChartGetString (GOAT V1.49.mq5 ~:434)',api:'ChartGetString',fn:'GoatCidGuardLiveCharts'},
+ {what:'direction guard ChartGetString (GOAT_DirectionGuard.mqh ~:107)',api:'ChartGetString',fn:'GuardOwnerAlive',file:'GOAT_DirectionGuard.mqh'},
+ {what:'End_Sequence ObjectFind',api:'ObjectFind',fn:'SEQUENCE::End_Sequence'},
+ {what:'End_Sequence ObjectsDeleteAll',api:'ObjectsDeleteAll',fn:'SEQUENCE::End_Sequence'},
+ {what:'GoatTickBody minute-block ObjectGetInteger',api:'ObjectGetInteger',fn:'GoatTickBody'},
+ {what:'ShowPrompt ChartGetInteger',api:'ChartGetInteger',fn:'ShowPrompt'},
+ {what:'DashboardBusSendStatus EventChartCustom',api:'EventChartCustom',fn:'DashboardBusSendStatus'},
+ {what:'ControlsPlus CHART_CHANGE read: CChart::HeightInPixels',api:'ChartGetInteger',fn:'CChart::HeightInPixels',chainHas:'CAppDialog::ChartEvent'},
+ {what:'ControlsPlus CHART_CHANGE read: CChart::WidthInPixels',api:'ChartGetInteger',fn:'CChart::WidthInPixels',chainHas:'CAppDialog::ChartEvent'},
+ {what:'ControlsPlus CHART_CHANGE read: CChart::SubwindowY',api:'ChartGetInteger',fn:'CChart::SubwindowY',chainHas:'CAppDialog::ChartEvent'},
+ {what:'ControlsPlus CHART_CHANGE ChartWindowFind',api:'ChartWindowFind',fn:'CAppDialog::ChartEvent'},
+];
+
+function parseArgs(argv){
+ const o={root:path.join(HERE,'..'),include:null,keep:false};
+ for(let i=2;i<argv.length;i++){
+  const a=argv[i];
+  if(a==='--root')o.root=path.resolve(argv[++i]);
+  else if(a==='--include')o.include=path.resolve(argv[++i]);
+  else if(a==='--keep')o.keep=true;
+  else throw new Error('unknown argument '+a);
+ }
+ return o;
+}
+
+let TMP=null,nRun=0;
+const results=[];
+const out=s=>console.log(s);
+
+function runCheck(root,main,include){
+ const rep=path.join(TMP,'report-'+(++nRun)+'.json');
+ const args=[CHECK,'--root',root,'--main',main,'--data',DATA_FILE,'--report',rep];
+ if(include)args.push('--include',include);
+ const r=spawnSync(process.execPath,args,{encoding:'utf8',maxBuffer:512*1024*1024});
+ let report=null;
+ try{report=JSON.parse(fs.readFileSync(rep,'utf8'));}catch{report=null;}
+ const last=(r.stdout||'').trim().split(/\r?\n/).pop()||'';
+ return {code:r.status,stdout:r.stdout||'',stderr:r.stderr||'',report,last};
+}
+const key=v=>v.api+' @'+v.file+':'+v.line+((v.via&&v.via.length)?' via '+v.via.map(x=>x.name).join('>'):'');
+const fnIs=(v,fn)=>v.function===fn||v.function.startsWith(fn+' [this=');
+const bestRoot=v=>Object.keys(v.roots).sort((a,b)=>v.cost[a]-v.cost[b])[0];
+const chainOf=v=>{const r=bestRoot(v);return r+': '+v.roots[r].map(x=>x.fn).join(' > ');};
+const siteText=v=>(v.approxOnly?'~':'')+v.class+' '+key(v)+'  in '+v.function+'  [roots '+Object.keys(v.roots).join(',')+']';
+function record(name,ok,lines){
+ results.push({name,ok});
+ out((ok?'[ok]   ':'[FAIL] ')+name);
+ for(const l of lines||[])out('       '+l);
+}
+function matchSite(v,e){
+ if(v.api!==e.api)return false;
+ if(e.file&&v.file!==e.file)return false;
+ if(e.line&&v.line!==e.line)return false;
+ if(e.fn&&!fnIs(v,e.fn))return false;
+ if(e.cls&&v.class!==e.cls)return false;
+ const rs=Object.keys(v.roots).sort();
+ if(e.roots&&rs.join(',')!==[...e.roots].sort().join(','))return false;
+ if(e.rootsInclude&&!e.rootsInclude.every(r=>rs.includes(r)))return false;
+ if(e.via&&!(v.via&&v.via.some(x=>x.name===e.via)))return false;
+ return true;
+}
+// exp: {result, same?, added?:[site spec], problems?:[RegExp], anyChange?:true (no set comparison)}
+function evaluate(name,run,exp,baseKeys,pre){
+ if(run.code===2||!run.report){
+  record(name,false,[...(pre||[]),'check broke (exit '+run.code+'): '+(run.stderr||run.stdout).trim().split(/\r?\n/).slice(0,4).join(' | ')]);
+  return null;
+ }
+ const R=run.report,lines=[...(pre||[])];let ok=true;
+ const fail=m=>{ok=false;lines.push('MISMATCH: '+m);};
+ lines.push('check: exit '+run.code+', '+run.last);
+ if(R.result!==exp.result)fail('expected '+exp.result+', got '+R.result);
+ if((exp.result==='PASS'?0:1)!==run.code)fail('exit code '+run.code);
+ const keys=new Map(R.violations.map(v=>[key(v),v]));
+ const added=[...keys.keys()].filter(k=>!baseKeys.has(k)).map(k=>keys.get(k));
+ const removed=[...baseKeys].filter(k=>!keys.has(k));
+ if(!exp.anyChange){
+  if(exp.same&&(added.length||removed.length))fail('the violation set changed: +'+added.length+' -'+removed.length);
+  if(exp.added){
+   if(added.length!==exp.added.length)fail('expected exactly '+exp.added.length+' new site(s), got '+added.length);
+   for(const e of exp.added)if(!added.some(v=>matchSite(v,e)))fail('no new site matches '+JSON.stringify(e));
+  }
+  if(removed.length)fail(removed.length+' site(s) disappeared: '+removed.slice(0,3).join('; '));
+  if(exp.same)lines.push('violation set unchanged: '+keys.size+' site(s), the same as the unmutated run');
+ }else{
+  lines.push('violation set vs the unmutated run: +'+added.length+' -'+removed.length+' (line keys move in this case)');
+ }
+ if(exp.problems){for(const re of exp.problems)if(!R.problems.some(p=>re.test(p)))fail('no guard problem matches '+re);}
+ else if(R.problems.length)fail('unexpected guard problems: '+R.problems.slice(0,3).join(' | '));
+ if(exp.problemCount!=null&&R.problems.length!==exp.problemCount)fail('expected '+exp.problemCount+' guard problem(s), got '+R.problems.length);
+ if(!exp.anyChange){
+  const show=exp.showAdded||4;
+  for(const v of added.slice(0,show)){lines.push('new: '+siteText(v));lines.push('     chain '+chainOf(v));}
+  if(added.length>show)lines.push('... '+(added.length-show)+' more new site(s)');
+ }
+ const showP=exp.showProblems||3;
+ for(const p of R.problems.slice(0,showP))lines.push('guard problem: '+p);
+ if(R.problems.length>showP)lines.push('... '+(R.problems.length-showP)+' more guard problem(s)');
+ record(name,ok,lines);
+ return R;
+}
+
+// ------------------------------------------------------------------------------------------------ text files
+function readText(abs){
+ const b=fs.readFileSync(abs);
+ if(b.length>=2&&b[0]===0xFF&&b[1]===0xFE)return {enc:'utf16le',bom:true,text:b.subarray(2).toString('utf16le')};
+ const bom=b.length>=3&&b[0]===0xEF&&b[1]===0xBB&&b[2]===0xBF;
+ return {enc:'utf8',bom,text:b.subarray(bom?3:0).toString('utf8')};
+}
+function writeText(abs,f,text){
+ let body=Buffer.from(text,f.enc);
+ if(f.bom)body=Buffer.concat([f.enc==='utf16le'?Buffer.from([0xFF,0xFE]):Buffer.from([0xEF,0xBB,0xBF]),body]);
+ fs.writeFileSync(abs,body);
+}
+function lineOf(lines,re,from){
+ for(let i=(from||1)-1;i<lines.length;i++)if(re.test(lines[i]))return i+1;
+ throw new Error('pattern not found: '+re);
+}
+function braceLineAfter(lines,re){
+ const i=lineOf(lines,re);
+ for(let j=i-1;j<lines.length;j++)if(lines[j].includes('{'))return j+1;
+ throw new Error('no { after '+re);
+}
+
+// ------------------------------------------------------------------------------------------------ 1. clean fixture
+function cleanSection(){
+ out('== 1. clean fixture (scripts/fixtures/no_chart_queue_reads/clean)');
+ const src=path.join(FIX,'clean');
+ const files=['Clean.mq5','CleanLib.mqh'];
+ const pristine=files.map(f=>({f,text:fs.readFileSync(path.join(src,f),'utf8')}));
+ const build=(name,subs)=>{
+  const dir=path.join(TMP,'clean-'+name);fs.mkdirSync(dir,{recursive:true});
+  const seen=new Set();
+  for(const p of pristine){
+   let t=p.text;
+   for(const [m,code] of Object.entries(subs)){
+    const marker='/*MUT:'+m+'*/';const parts=t.split(marker);
+    if(parts.length>2)throw new Error('marker '+marker+' appears more than once in '+p.f);
+    if(parts.length===2){t=parts.join(code);seen.add(m);}
+   }
+   fs.writeFileSync(path.join(dir,p.f),t);
+  }
+  for(const m of Object.keys(subs))if(!seen.has(m))throw new Error('marker /*MUT:'+m+'*/ not found');
+  return dir;
+ };
+ const cases=[
+  {name:'clean fixture as written: PASS',subs:{},exp:{result:'PASS',same:true}},
+  {name:'clean + forbidden call in OnTick: FAIL',subs:{tick:'ObjectFind(0,"CLEAN");'},
+   exp:{result:'FAIL',added:[{api:'ObjectFind',cls:'forbidden',file:'Clean.mq5',fn:'OnTick',roots:['OnTick']}]}},
+  {name:'clean + forbidden call in a helper reached only from OnTimer: FAIL',subs:{timer:'ChartGetInteger(0,CHART_WIDTH_IN_PIXELS,0);'},
+   exp:{result:'FAIL',added:[{api:'ChartGetInteger',cls:'forbidden',file:'Clean.mq5',fn:'CleanTimerOnly',roots:['OnTimer']}]}},
+  {name:'clean + forbidden call inside a #define used on the path: FAIL',
+   subs:{define:'#define CLEAN_PEEK(c) ObjectGetInteger(c,"CLEAN",OBJPROP_TYPE)',transaction:'CLEAN_PEEK(0);'},
+   exp:{result:'FAIL',added:[{api:'ObjectGetInteger',cls:'forbidden',file:'Clean.mq5',fn:'OnTradeTransaction',roots:['OnTradeTransaction'],via:'CLEAN_PEEK'}]}},
+  {name:'clean + forbidden call inside an .mqh class method: FAIL',subs:{method:'EventChartCustom(0,1,0,0.0,"");'},
+   exp:{result:'FAIL',added:[{api:'EventChartCustom',cls:'forbidden',file:'CleanLib.mqh',fn:'CCleanBook::Step',roots:['OnTick']}]}},
+  {name:'clean + throttled chart write in OnTick: FAIL',subs:{tick:'ObjectSetInteger(0,"CLEAN",OBJPROP_COLOR,0);'},
+   exp:{result:'FAIL',added:[{api:'ObjectSetInteger',cls:'throttled',file:'Clean.mq5',fn:'OnTick',roots:['OnTick']}]}},
+  {name:'clean + builtin with no table row (Sleep) in the OnTimer helper: FAIL',subs:{timer:'Sleep(1);'},
+   exp:{result:'FAIL',added:[{api:'Sleep',cls:'unclassified',file:'Clean.mq5',fn:'CleanTimerOnly',roots:['OnTimer']}]}},
+  {name:'clean + forbidden names in comments (line, block, inside a #define body): PASS',
+   subs:{tick:'// ObjectFind(0,"CLEAN"); ChartGetInteger(0,CHART_WIDTH_IN_PIXELS,0);',method:'/* EventChartCustom(0,1,0,0.0,""); */',
+    define:'#define CLEAN_QUIET(c) (c) /* ObjectFind(c,"CLEAN") */',transaction:'CLEAN_QUIET(0);'},
+   exp:{result:'PASS',same:true}},
+  {name:'clean + forbidden names in string literals (also a #define of a string): PASS',
+   subs:{tick:'string s1="ObjectFind(0,\\"CLEAN\\")";',method:'string s2="EventChartCustom(0,1,0,0.0,\\"\\")";',
+    define:'#define CLEAN_TEXT "ChartGetString(0,CHART_COMMENT)"',transaction:'string s3=CLEAN_TEXT;'},
+   exp:{result:'PASS',same:true}},
+  {name:'clean + forbidden calls in a function no root reaches: PASS',subs:{unreached:'ObjectsDeleteAll(0,"CLEAN"); ChartGetString(0,CHART_COMMENT);'},
+   exp:{result:'PASS',same:true}},
+ ];
+ let base=new Set();
+ cases.forEach((c,i)=>{
+  const dir=build('c'+i,c.subs);
+  const run=runCheck(dir,'Clean.mq5',null);
+  const R=evaluate(c.name,run,c.exp,base,Object.entries(c.subs).map(([m,code])=>'inject at /*MUT:'+m+'*/: '+code));
+  if(i===0&&R)base=new Set(R.violations.map(key));
+ });
+}
+
+// ------------------------------------------------------------------------------------------------ 2. + 3. the EA
+function eaSection(OPT,includeRoot){
+ out('');
+ out('== 2. the EA as committed ('+MAIN+' in '+OPT.root+')');
+ const base=runCheck(OPT.root,MAIN,includeRoot);
+ if(base.code===2||!base.report){record('B57 worktree run',false,['check broke (exit '+base.code+'): '+base.stderr.trim().split(/\r?\n/).slice(0,4).join(' | ')]);return;}
+ {
+  const R=base.report,lines=['check: exit '+base.code+', '+base.last];let ok=R.result==='FAIL'&&base.code===1&&R.problems.length===0;
+  if(!ok)lines.push('MISMATCH: expected FAIL with exit 1 and no guard problems');
+  for(const q of REQUIRED){
+   const hits=R.violations.filter(v=>v.api===q.api&&fnIs(v,q.fn)&&(!q.file||v.file===q.file)&&
+    (!q.chainHas||Object.values(v.roots).some(ch=>ch.some(x=>x.fn.startsWith(q.chainHas)))));
+   if(!hits.length){ok=false;lines.push('MISSING: '+q.what);continue;}
+   const resolved=hits.filter(v=>!v.approxOnly);
+   lines.push('named: '+q.what+' -> '+hits.map(v=>(v.approxOnly?'~':'')+v.file+':'+v.line).join(', ')+'  [roots '+[...new Set(hits.flatMap(v=>Object.keys(v.roots)))].join(',')+']'+(resolved.length?'':'  (only through over-approximate edges)'));
+   lines.push('       chain '+chainOf(resolved[0]||hits[0]));
+  }
+  record('B57 worktree: FAIL naming every required site',ok,lines);
+ }
+
+ out('');
+ out('== 3. temp copy of the compile closure');
+ const eaDir=path.join(TMP,'ea'),incDir=path.join(TMP,'include');
+ const pristine=new Map(); // display name -> {abs, enc, bom, text}
+ for(const f of base.report.files){
+  const ext=f.startsWith('Include/');
+  if(ext&&!includeRoot)throw new Error('external file '+f+' but no include root');
+  const src=ext?path.join(includeRoot,f.slice(8)):path.join(OPT.root,f);
+  const dst=ext?path.join(incDir,f.slice(8)):path.join(eaDir,f);
+  fs.mkdirSync(path.dirname(dst),{recursive:true});
+  fs.copyFileSync(src,dst);
+  pristine.set(f,{abs:dst,...readText(dst)});
+ }
+ out('copied '+pristine.size+' closure files ('+[...pristine.keys()].filter(f=>f.startsWith('Include/')).length+' external) to '+path.relative(OPT.root,TMP));
+ const control=runCheck(eaDir,MAIN,incDir);
+ const baseKeys=new Set(base.report.violations.map(key));
+ const C=evaluate('unmutated copy reports the same sites as the worktree',control,{result:'FAIL',same:true},baseKeys);
+ if(!C)return;
+ const ctlKeys=new Set(C.violations.map(key));
+
+ const L=f=>pristine.get(f).text.split('\n');
+ const guards=(JSON.parse(fs.readFileSync(DATA_FILE,'utf8')).guards||{})[MAIN]||[];
+ const guardLine=id=>{const g=guards.find(x=>x.id===id);if(!g)throw new Error('guard '+id+' not in the data file');return g.guard;};
+ const tick=braceLineAfter(L(MAIN),/^void GoatTickBody\(\)/);
+ const timerOnly=braceLineAfter(L(MAIN),/^void GoatDashPolicyHourlyTouch\(/);
+ const tx=braceLineAfter(L(MAIN),/^void GoatTradeTransactionBody\(/);
+ const timerBody=braceLineAfter(L(MAIN),/^void GoatTimerBody\(/);
+ const wire=braceLineAfter(L('GOATAIWireV2.mqh'),/^\s*bool GetState\(string asset,SGOATAIWireV2State &state\)/);
+ const dlg=braceLineAfter(L('Include/ControlsPlus/Dialog.mqh'),/^void CAppDialog::ChartEvent\(/);
+ const INPUTS='GOAT_Inputs_Definitions.mqh';
+ const brace=code=>({from:'{',to:'{ '+code});
+
+ // A case: edits [{file, line, from, to} | {file, append} | {file, insertBefore, text}], then the expectation.
+ const apply=(edits)=>{
+  const touched=new Set();
+  const work=new Map();
+  for(const e of edits){
+   const p=pristine.get(e.file);if(!p)throw new Error('not in the closure: '+e.file);
+   if(!work.has(e.file))work.set(e.file,p.text);
+   let t=work.get(e.file);
+   const eol=t.includes('\r\n')?'\r\n':'\n';
+   if(e.append!=null){if(!t.endsWith('\n'))t+=eol;t+=e.append+eol;}
+   else{
+    const lines=t.split('\n');
+    if(e.insertBefore!=null){lines.splice(e.insertBefore-1,0,e.text+(eol==='\r\n'?'\r':''));}
+    else{
+     const l=lines[e.line-1];
+     if(l==null||!l.includes(e.from))throw new Error(e.file+':'+e.line+' does not contain '+JSON.stringify(e.from));
+     lines[e.line-1]=l.replace(e.from,e.to);
+    }
+    const nt=lines.join('\n');
+    if(e.insertBefore==null&&nt.split('\n').length!==t.split('\n').length)throw new Error('edit moved lines in '+e.file);
+    t=nt;
+   }
+   work.set(e.file,t);touched.add(e.file);
+  }
+  for(const [f,t] of work)writeText(pristine.get(f).abs,pristine.get(f),t);
+  return touched;
+ };
+ const restore=touched=>{for(const f of touched){const p=pristine.get(f);writeText(p.abs,p,p.text);}};
+ const editText=edits=>edits.map(e=>e.append!=null?e.file+' +EOF: '+e.append:e.insertBefore!=null?e.file+':'+e.insertBefore+' insert line '+JSON.stringify(e.text):e.file+':'+e.line+' '+JSON.stringify(e.from)+' -> '+JSON.stringify(e.to));
+
+ const shiftGuardCount=guards.reduce((n,g)=>n+[g.guard,...(g.supports||[])].filter(x=>x.file===MAIN&&x.line>=timerBody+1).length,0);
+ const dashG=guardLine('timer-dashboard'),refreshG=guardLine('timer-batch-refresh');
+ const cases=[
+  {name:'forbidden call added in GoatTickBody: FAIL, exactly that site',
+   edits:[{file:MAIN,line:tick,...brace('ObjectsTotal(0,0,-1);')}],
+   exp:{result:'FAIL',added:[{api:'ObjectsTotal',cls:'forbidden',file:MAIN,line:tick,fn:'GoatTickBody',rootsInclude:['OnTick']}]}},
+  {name:'forbidden call added in GoatDashPolicyHourlyTouch (reached only from OnTimer): FAIL, roots = OnTimer only',
+   edits:[{file:MAIN,line:timerOnly,...brace('ChartGetInteger(0,CHART_WIDTH_IN_PIXELS,0);')}],
+   exp:{result:'FAIL',added:[{api:'ChartGetInteger',cls:'forbidden',file:MAIN,line:timerOnly,fn:'GoatDashPolicyHourlyTouch',roots:['OnTimer']}]}},
+  {name:'forbidden call inside a #define (defined at the end of '+INPUTS+') used in GoatTradeTransactionBody: FAIL, via the macro',
+   edits:[{file:INPUTS,append:'#define B58_MUT_PEEK(c) ObjectGetInteger(c,"b58",OBJPROP_TYPE)'},{file:MAIN,line:tx,...brace('B58_MUT_PEEK(0);')}],
+   exp:{result:'FAIL',added:[{api:'ObjectGetInteger',cls:'forbidden',file:MAIN,line:tx,fn:'GoatTradeTransactionBody',rootsInclude:['OnTradeTransaction'],via:'B58_MUT_PEEK'}]}},
+  {name:'forbidden call inside an EA .mqh class method (CGOATAIWireV2::GetState, GOATAIWireV2.mqh): FAIL',
+   edits:[{file:'GOATAIWireV2.mqh',line:wire,...brace('ChartGetString(0,CHART_COMMENT);')}],
+   exp:{result:'FAIL',added:[{api:'ChartGetString',cls:'forbidden',file:'GOATAIWireV2.mqh',line:wire,fn:'CGOATAIWireV2::GetState',rootsInclude:['OnTick']}]}},
+  {name:'forbidden call inside a ControlsPlus class method (CAppDialog::ChartEvent, Dialog.mqh): FAIL',
+   edits:[{file:'Include/ControlsPlus/Dialog.mqh',line:dlg,...brace('ObjectFind(0,"b58");')}],
+   exp:{result:'FAIL',added:[{api:'ObjectFind',cls:'forbidden',file:'Include/ControlsPlus/Dialog.mqh',line:dlg,fn:'CAppDialog::ChartEvent',rootsInclude:['OnChartEvent']}]}},
+  {name:'forbidden names in comments (line comment, block comment, comment inside a #define body): set unchanged',
+   edits:[{file:MAIN,line:tick,...brace('// ObjectsTotal(0,0,-1); ChartGetInteger(0,CHART_WIDTH_IN_PIXELS,0);')},
+    {file:MAIN,line:timerOnly,...brace('/* ObjectFind(0,"b58"); EventChartCustom(0,0,0,0.0,""); */')},
+    {file:INPUTS,append:'#define B58_MUT_QUIET(c) (c) /* ObjectFind(c,"b58") */'},{file:MAIN,line:tx,...brace('B58_MUT_QUIET(0);')}],
+   exp:{result:'FAIL',same:true}},
+  {name:'forbidden names in string literals (also a #define of a string): set unchanged',
+   edits:[{file:MAIN,line:tick,...brace('string b58_s1="ObjectsTotal(0,0,-1); ChartGetString(0,CHART_COMMENT)";')},
+    {file:'GOATAIWireV2.mqh',line:wire,...brace('string b58_s2="EventChartCustom(0,0,0,0.0,\\"\\")";')},
+    {file:INPUTS,append:'#define B58_MUT_TEXT "ObjectFind(0,\\"b58\\")"'},{file:MAIN,line:tx,...brace('string b58_s3=B58_MUT_TEXT;')}],
+   exp:{result:'FAIL',same:true}},
+  {name:'guard text drift: the timer-dashboard condition widened in place: guard problem, cut lifted',
+   edits:[{file:MAIN,line:dashG.line,from:'if(Mode_Operation==Operation_Dash)',to:'if(Mode_Operation==Operation_Dash || Mode_Operation==Operation_Standard)'}],
+   exp:{result:'FAIL',problems:[/^guard timer-dashboard: DRIFT: /],problemCount:1}},
+  {name:'guard weakened behind an unchanged prefix (timer-batch-refresh gains a top-level ||): guard problem, cut lifted',
+   edits:[{file:MAIN,line:refreshG.line,from:'GlobalVariableGet("RefreshQueue")!=0)',to:'GlobalVariableGet("RefreshQueue")!=0 || GlobalVariableGet("B58_MUT")!=0)'}],
+   exp:{result:'FAIL',problems:[/^guard timer-batch-refresh: a branch guard condition may not contain a top-level \|\|/],problemCount:1}},
+  {name:'excluded class created with new on the trading path (CStrategyTesterDialog in GoatTickBody): guard problem',
+   edits:[{file:MAIN,line:tick,...brace('CStrategyTesterDialog *b58_p=new CStrategyTesterDialog;')}],
+   exp:{result:'FAIL',problems:[/^guard class-tester-dialog: CStrategyTesterDialog is created with new at /]}},
+  {name:'excluded-class instance escapes as a pointer (GetPointer(TesterDialog) in GoatTickBody): guard problem',
+   edits:[{file:MAIN,line:tick,...brace('CheckPointer(GetPointer(TesterDialog));')}],
+   exp:{result:'FAIL',problems:[/^guard class-tester-dialog: instance TesterDialog escapes /]}},
+  {name:'one line inserted at the top of GoatTimerBody: every guard line below it drifts',
+   edits:[{file:MAIN,insertBefore:timerBody+1,text:'   // b58 mutation: one inserted line'}],
+   exp:{result:'FAIL',anyChange:true,problems:[/DRIFT: .*\(found at line [\d, ]+\)/],problemCount:shiftGuardCount}},
+ ];
+ for(const c of cases){
+  let touched=new Set();
+  try{
+   touched=apply(c.edits);
+   const run=runCheck(eaDir,MAIN,incDir);
+   evaluate(c.name,run,c.exp,ctlKeys,editText(c.edits).map(t=>'edit: '+t));
+  }finally{restore(touched);}
+ }
+}
+
+function main(){
+ const OPT=parseArgs(process.argv);
+ const DATA=JSON.parse(fs.readFileSync(DATA_FILE,'utf8'));
+ const includeRoot=OPT.include||process.env.GOAT_MQL5_INCLUDE||DATA.include_root||null;
+ TMP=path.join(FIX,'.tmp-'+process.pid+'-'+Date.now());
+ fs.mkdirSync(TMP,{recursive:true});
+ try{
+  cleanSection();
+  eaSection(OPT,includeRoot&&fs.existsSync(includeRoot)?includeRoot:null);
+ }finally{
+  if(OPT.keep)out('kept '+TMP);
+  else fs.rmSync(TMP,{recursive:true,force:true});
+ }
+ const bad=results.filter(r=>!r.ok);
+ out('');
+ out((bad.length?'PROOFS FAILED: ':'PROOFS HELD: ')+(results.length-bad.length)+'/'+results.length+(bad.length?' (failed: '+bad.map(r=>r.name).join('; ')+')':''));
+ return bad.length?1:0;
+}
+
+if(require.main===module){
+ try{process.exitCode=main();}
+ catch(e){console.error('RUNNER BROKEN: '+(e&&e.stack||e));process.exitCode=2;}
+}

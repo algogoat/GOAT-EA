@@ -5,9 +5,11 @@
 //    forbidden call in OnTick, in a helper reached only from OnTimer, inside a #define used on the path and inside an
 //    .mqh class method; a throttled chart write; an unclassified builtin. Forbidden names in comments, in string
 //    literals and in a function no root reaches still PASS. Local receivers resolve by lexical scope: a name reused in
-//    another block, a shadowing inner block, a call after an inner block ends, a for-loop declaration. An early-return
-//    guard cuts only when it dominates the rest of the function (temp data file): first or later top-level statement
-//    PASS; nested in a block, an else-if, or a loop body = guard problem and FAIL.
+//    another block, a shadowing inner block, a call after an inner block ends, a for-loop declaration, an if or while
+//    condition declaration (it ends with its statement, else branch included). An early-return guard cuts only when it
+//    dominates the rest of the function (temp data file): first or later top-level statement PASS; nested in a block, an
+//    else-if, or a loop body = guard problem and FAIL. A top-level ternary or comma in an early-return or branch guard
+//    condition = guard problem and FAIL; a ternary inside parentheses PASSES.
 // 2. The EA as committed (B57 line): FAIL, naming every site the freeze-cause analysis listed (the REQUIRED table).
 // 3. A temp copy of the EA's compile closure, own files and external includes (scripts/fixtures/no_chart_queue_reads/
 //    .tmp-*, removed afterwards; --keep keeps it). The unmutated copy reports the same sites as the worktree. Each
@@ -221,6 +223,20 @@ function cleanSection(){
   {name:'scope: a for(CMutSafe x;;) declaration ends with its loop; the call after it reaches the outer CMutUnsafe x: FAIL',
    subs:{define:SCOPE_CLASSES,tick:'CMutUnsafe x; for(CMutSafe x;false;){ x.Step(); } x.Step();'},
    exp:{result:'FAIL',added:[{api:'ObjectFind',cls:'forbidden',file:'Clean.mq5',fn:'CMutUnsafe::Step',roots:['OnTick']}]}},
+  // Condition declarations end with their controlled statement (Codex P2 3 on GOAT-EA#391). The if and while cases
+  // PASSED on 56c663d9: the declaration took the enclosing block's scope and hid the outer receiver after the statement.
+  {name:'scope: an if(CMutSafe *x=NULL) declaration ends with the if; the call after it reaches the outer CMutUnsafe x: FAIL',
+   subs:{define:SCOPE_CLASSES,tick:'CMutUnsafe x; if(CMutSafe *x=NULL) { } x.Step();'},
+   exp:{result:'FAIL',added:[{api:'ObjectFind',cls:'forbidden',file:'Clean.mq5',fn:'CMutUnsafe::Step',roots:['OnTick']}]}},
+  {name:'scope: a while(CMutSafe *x=NULL) declaration ends with the loop; the call after it reaches the outer CMutUnsafe x: FAIL',
+   subs:{define:SCOPE_CLASSES,tick:'CMutUnsafe x; while(CMutSafe *x=NULL) { } x.Step();'},
+   exp:{result:'FAIL',added:[{api:'ObjectFind',cls:'forbidden',file:'Clean.mq5',fn:'CMutUnsafe::Step',roots:['OnTick']}]}},
+  {name:'scope: inside the if\'s own statement the condition\'s CMutSafe x still shadows the outer CMutUnsafe x: PASS',
+   subs:{define:SCOPE_CLASSES,tick:'CMutUnsafe x; if(CMutSafe *x=NULL) x.Step();'},
+   exp:{result:'PASS',same:true}},
+  {name:'scope: the condition\'s CMutSafe x is in scope in the else branch too: PASS',
+   subs:{define:SCOPE_CLASSES,tick:'CMutUnsafe x; if(CMutSafe *x=NULL) { } else { x.Step(); }'},
+   exp:{result:'PASS',same:true}},
  ];
  let base=new Set();
  cases.forEach((c,i)=>{
@@ -253,11 +269,37 @@ function cleanSection(){
    tick:'if(false) { } else if(InpLots!=1 || false) return; ObjectFind(0,"MUT");',exp:{result:'FAIL',added:[read],problems:[notDom],problemCount:1}},
   {name:'early-return guard as the body of a loop: guard problem, FAIL on the ObjectFind',
    tick:'while(false) if(InpLots!=1 || false) return; ObjectFind(0,"MUT");',exp:{result:'FAIL',added:[read],problems:[notDom],problemCount:1}},
+  // Only && or || may join a guard condition's top-level terms (Codex P2 4 on GOAT-EA#391). The ternary and comma cases
+  // PASSED on 56c663d9; for InpLots!=1 each condition is false, so the ObjectFind runs.
+  {name:'early-return guard "if(InpLots!=1 || false ? false : true)" (Codex\'s case): guard problem, FAIL on the ObjectFind',
+   tick:'if(InpLots!=1 || false ? false : true) return; ObjectFind(0,"MUT");',exp:{result:'FAIL',added:[read],problems:[/^guard mut-early: the guard condition has a top-level "\?" /],problemCount:1}},
+  {name:'early-return guard "if(InpLots!=1 || true, false)" (top-level comma): guard problem, FAIL on the ObjectFind',
+   tick:'if(InpLots!=1 || true, false) return; ObjectFind(0,"MUT");',exp:{result:'FAIL',added:[read],problems:[/^guard mut-early: the guard condition has a top-level "," /],problemCount:1}},
+  {name:'early-return guard with the ternary inside parentheses, one || term: PASS (the cut holds)',
+   tick:'if(InpLots!=1 || (false ? false : true)) return; ObjectFind(0,"MUT");',exp:{result:'PASS',same:true}},
  ];
  early.forEach((c,i)=>{
   const dir=build('e'+i,{tick:c.tick});
   const run=runCheck(dir,'Clean.mq5',null,earlyData);
   evaluate(c.name,run,c.exp,base,['guard: early-return "if(InpLots!=1 ||" at Clean.mq5:'+tickLine+' (temp data file)','inject at /*MUT:tick*/: '+c.tick]);
+ });
+
+ // The same rule for a branch guard: a second temp data file pins branch "if(InpLots==7 &&" on the OnTick marker line,
+ // with ObjectFind inside its block.
+ const DATA_B=JSON.parse(fs.readFileSync(DATA_FILE,'utf8'));
+ DATA_B.guards={...(DATA_B.guards||{}),'Clean.mq5':[{id:'mut-branch',kind:'branch',mode:'fixture',function:'OnTick',cuts:'*',
+  guard:{file:'Clean.mq5',line:tickLine,text:'if(InpLots==7 &&'},reason:'fixture'}]};
+ const branchData=path.join(TMP,'data-branch.json');fs.writeFileSync(branchData,JSON.stringify(DATA_B));
+ const branch=[
+  {name:'branch guard "if(InpLots==7 && true) { ObjectFind }": PASS (the cut holds)',
+   tick:'if(InpLots==7 && true) { ObjectFind(0,"MUT"); }',exp:{result:'PASS',same:true}},
+  {name:'branch guard "if(InpLots==7 && false ? false : true) { ObjectFind }": guard problem, FAIL on the ObjectFind',
+   tick:'if(InpLots==7 && false ? false : true) { ObjectFind(0,"MUT"); }',exp:{result:'FAIL',added:[read],problems:[/^guard mut-branch: the guard condition has a top-level "\?" /],problemCount:1}},
+ ];
+ branch.forEach((c,i)=>{
+  const dir=build('b'+i,{tick:c.tick});
+  const run=runCheck(dir,'Clean.mq5',null,branchData);
+  evaluate(c.name,run,c.exp,base,['guard: branch "if(InpLots==7 &&" at Clean.mq5:'+tickLine+' (temp data file)','inject at /*MUT:tick*/: '+c.tick]);
  });
 }
 const SCOPE_CLASSES='class CMutUnsafe { public: void Step() { ObjectFind(0,"MUT"); } }; class CMutSafe { public: void Step() { } };';

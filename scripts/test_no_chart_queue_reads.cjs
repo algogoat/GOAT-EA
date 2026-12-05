@@ -429,7 +429,10 @@ function buildSites(T,M){
    if(q<=f.start||q>=f.end)return f.end;              // the constructor initializer list: the whole body
    let o=encl.get(q);
    while(o!==f.start&&T[o].v==='('){
-    if(T[o-1]&&T[o-1].v==='for')return statementEnd(T,match,match[o]+1)+1; // for(Type x;...) body: x ends with it
+    // for/if/while/switch(Type x...): x ends with the controlled statement, an if's else chain included (Codex P2 on
+    // GOAT-EA#391: a condition declaration must not hide an outer receiver after the statement)
+    const kw=T[o-1];
+    if(kw&&kw.t==='id'&&COND_KW.has(kw.v))return statementEnd(T,match,o-1)+1;
     o=encl.get(o);
    }
    return o===f.start?f.end:match[o];
@@ -629,6 +632,10 @@ function makeResolver(T,M,imports,excludedClasses,builtinNames){
 
 // ------------------------------------------------------------------------------------------------------------ guards
 const norm=s=>s.replace(/\s+/g,'');
+const COND_KW=new Set(['for','if','while','switch']);
+// Operators that bind looser than && and ||: at the top level of a guard condition they regroup it ("a || b ? c : d" is
+// "(a || b) ? c : d"), so the pinned first term no longer decides the condition.
+const LOOSE_OPS=new Set(['?',':',',','=','+=','-=','*=','/=','%=','&=','|=','^=','<<=','>>=']);
 function qualName(f){return (f.owner?f.owner+'::':'')+f.name;}
 function statementEnd(T,match,k){
  // index of the last token of the statement that starts at k
@@ -647,6 +654,7 @@ function statementEnd(T,match,k){
 // - the text starts the statement ("if(" or "else if(") and either is the whole condition or stops right after a
 //   top-level operator, and the condition's top-level operators are all "&&" (branch: the block runs only when the
 //   first term holds) or all "||" (early-return: the rest of the function runs only when the first term is false);
+//   a top-level ternary, comma or assignment is refused, since it regroups the condition;
 // - a "branch" cuts the calls inside the controlled statement; an "early-return" (the statement is a return) cuts every
 //   call after it in the function.
 function locateGuard(T,M,g,label,problems){
@@ -667,7 +675,13 @@ function locateGuard(T,M,g,label,problems){
  if(T[k].v!=='if'||!T[k+1]||T[k+1].v!=='('){problems.push(label+': the guard text must start with if( or else if(');return null;}
  const condOpen=k+1,condEnd=M.match[condOpen];
  const tops=new Set();
- for(let r=condOpen+1;r<condEnd;r++){const v=T[r].v;if(v==='('||v==='['){r=M.match[r];continue;}if(v==='&&'||v==='||')tops.add(v);}
+ for(let r=condOpen+1;r<condEnd;r++){
+  const v=T[r].v;if(v==='('||v==='['){r=M.match[r];continue;}
+  if(v==='&&'||v==='||')tops.add(v);
+  // only && or || may join the condition's top-level terms (Codex P2 on GOAT-EA#391: "mode!=1 || false ? false : true"
+  // is false for mode!=1, so the call after the return runs); inside parentheses a ternary is one term and stays legal
+  if(T[r].t==='op'&&LOOSE_OPS.has(v)){problems.push(label+': the guard condition has a top-level "'+v+'" at '+T[r].file+':'+T[r].line+'; only && or || may join its terms, or the pinned first term does not decide it');return null;}
+ }
  const lastV=T[hit.last].v;
  const wholeCond=hit.last>=condEnd;
  if(!wholeCond&&!((lastV==='&&'||lastV==='||')&&(()=>{let d=0;for(let r=condOpen+1;r<hit.last;r++){if(T[r].v==='('||T[r].v==='[')d++;else if(T[r].v===')'||T[r].v===']')d--;}return d===0;})())){

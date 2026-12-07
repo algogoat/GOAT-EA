@@ -7427,7 +7427,7 @@ void GoatTimerBody(void)
    GoatNoTickTimer(); // B49b (F4): exits without a tick (live trading charts only)
    GoatStatusFlush(); // B49b (LAG-A): the feed-age status file (at most every GOAT_STATUS_WRITE_MS; live trading charts only)
    GoatTimingFlush(); // B49b (LAG-T): one timing line a minute
-   GoatWarmRecover(); // B58 warm: once a second, a cold handle goes back into its slot when BarsCalculated shows data (an empty list: nothing)
+   GoatWarmRecover(); // B58 warm: once a second, a cold handle goes back into its slot when GoatWarmReady shows every bar its roots read calculated (an empty list: nothing)
    if(g_GoatStudioReadOnlyMonitor)
    {
       if(g_GoatStudioWorkerDiagnosticPending)
@@ -8751,18 +8751,19 @@ int GoatWarmDepth(const int slot)
   {
    return ((slot==1 || slot==3 || slot==5) ? 3 : 2);
   }
-bool GoatWarmReady(const int handle,const int slot,int &calc)
+// The bars calculated when the handle is ready, else 0.
+int GoatWarmReady(const int handle,const int slot)
   {
-   calc=BarsCalculated(handle);
-   if(calc<=0) return false;
+   int calc=BarsCalculated(handle);
+   if(calc<=0) return 0;
    int bars=Bars(_Symbol,GoatWarmTf(slot)),depth=GoatWarmDepth(slot);
-   if(calc<bars || bars<depth) return false;
+   if(calc<bars || bars<depth) return 0;
    for(int k=0;GoatWarmBuffer(slot,k)>=0;k++)
      {
       double v[];
-      if(CopyBuffer(handle,GoatWarmBuffer(slot,k),0,depth,v)!=depth) return false;
+      if(CopyBuffer(handle,GoatWarmBuffer(slot,k),0,depth,v)!=depth) return 0;
      }
-   return true;
+   return calc;
   }
 void GoatWarmColdRemove(const int i)
   {
@@ -8828,16 +8829,16 @@ int GoatWarmHandles()
    if(BB_Mode  !=BB_Disabled)    GoatWarmAdd(handles,slots,names,BB_handle,3,"BB");
    if(MACD_Mode!=Trade_Disabled) GoatWarmAdd(handles,slots,names,MACD_handle,4,"MACD");
    if(RSI2_Mode!=RSI_Disabled)   GoatWarmAdd(handles,slots,names,RSI2_handle,5,"RSI2");
-   int n=ArraySize(handles),open=0,calc=0;
+   int n=ArraySize(handles),open=0;
    bool read[];
    ArrayResize(read,n);
    uint t0=GetTickCount();
-   for(int i=0;i<n;i++) {read[i]=GoatWarmCopy(handles[i],GoatWarmBuffer(slots[i],0)) && GoatWarmReady(handles[i],slots[i],calc); if(!read[i]) open++;}
+   for(int i=0;i<n;i++) {read[i]=GoatWarmCopy(handles[i],GoatWarmBuffer(slots[i],0)) && GoatWarmReady(handles[i],slots[i])>0; if(!read[i]) open++;}
    uint p0=GetTickCount();
    while(open>0 && GetTickCount()-p0<GOAT_WARM_POLL_MS && !IsStopped())
      {
       Sleep(100);
-      for(int i=0;i<n;i++) if(!read[i] && GoatWarmCopy(handles[i],GoatWarmBuffer(slots[i],0)) && GoatWarmReady(handles[i],slots[i],calc)) {read[i]=true; open--;}
+      for(int i=0;i<n;i++) if(!read[i] && GoatWarmCopy(handles[i],GoatWarmBuffer(slots[i],0)) && GoatWarmReady(handles[i],slots[i])>0) {read[i]=true; open--;}
      }
    for(int i=0;i<n;i++) if(!read[i])
      {
@@ -8855,8 +8856,8 @@ void GoatWarmRecover()
   {
    for(int i=ArraySize(g_GoatWarmColdHandle)-1;i>=0;i--)
      {
-      int calc=0;
-      if(!GoatWarmReady(g_GoatWarmColdHandle[i],g_GoatWarmColdSlot[i],calc)) continue;
+      int calc=GoatWarmReady(g_GoatWarmColdHandle[i],g_GoatWarmColdSlot[i]);
+      if(calc<=0) continue;
       GoatWarmSlotSet(g_GoatWarmColdSlot[i],g_GoatWarmColdHandle[i]);
       Print("GOAT warm-up: ",g_GoatWarmColdName[i]," is ready now (",IntegerToString(calc)," bars calculated, every one its series holds); the roots read it again");
       GoatWarmColdRemove(i);

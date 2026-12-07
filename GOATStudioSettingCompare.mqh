@@ -43,6 +43,7 @@ bool GoatStudioFixedInternal(const string identity,const string value)
    if(identity=="[TesterInputs]|Sequence_Export_Start" || identity=="[TesterInputs]|Sequence_Export_End") return value=="0";
    if(identity=="[TesterInputs]|Sequence_Export_Model") return value=="4";
    if(identity=="[TesterInputs]|Sequence_Export_Account_Rows") return value=="true" || value=="1"; // B58 account-rows: only at its default (every account row written, as B57)
+   if(identity=="[TesterInputs]|Chart_Headless") return value=="false" || value=="0"; // B58 headless: a research run only at its default (B57); the live install sets it on the chart
    if(identity=="[TesterInputs]|Ledger_Mode") return value=="0"; // B49a (F2): a SET from before the appended input runs it at its Legacy default, never PositionJoin
    // B50:begin b50-fixed
    // B50 (A0): a SET from before the B50 inputs runs each at its default (the grid engine, the server clock), as B49a; any

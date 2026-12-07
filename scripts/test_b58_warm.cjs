@@ -22,7 +22,8 @@
 //    (never in the tester, never with the switch off), after every handle is made; the timer body recovers;
 // 6. readiness (Codex 7477916053 item 2): asked in order; a handle with one calculated bar is not ready (Codex's fixture);
 //    not every bar calculated, a series shorter than the depth, one short buffer: not ready; cold until GoatWarmReady holds;
-// 7. release before acquire (item 1): with MT5's identical-indicator dedupe, the new generation's handle is never released;
+// 7. release before acquire (item 1): under MT5's identical-indicator dedupe, freeing on release or counting references (as
+//    probe pass 6 measured), the new generation's handle stays live; in PR 3's old order the strict model loses it;
 // 8. caches bound to the indicator (item 3): the source key covers every creation argument; a changed indicator frees its
 //    slot's cache (Codex's changed-source fixture: NEUTRAL, ATR unavailable), an unchanged one keeps it (B49b's reuse); a
 //    switch-off init in between drops the record; EMA_Count changes.
@@ -401,20 +402,25 @@ let clearLine,hookLine;
 ok();
 
 // 7. Release before acquire (Codex 7477916053 item 1). MT5 hands back the handle it already has for an identical indicator.
-// The production order, from the source (the clear's line before every creation line), never releases the new generation's
-// handle; the order PR 3 had (create, then clear) does: the regression the old order would fail.
-{const dedupe=()=>{const live=new Map();let next=30;return {live,create:sig=>{if(!live.has(sig))live.set(sig,next++);return live.get(sig);},
-  release:h=>{for(const [s,x] of live)if(x===h)live.delete(s);return true;},alive:h=>[...live.values()].includes(h)};};
+// Two models of the terminal: one that frees a handle on its first release (the strictest), and one that counts references,
+// as probe pass 6 measured on 6380 (after one release of a deduped handle, the other request's kept calculating and copying).
+// The production order, from the source (the clear's line before every creation line), keeps the new generation's handle
+// live in both. The order PR 3 had (create, then clear) loses it in the strict model, the regression the old order would
+// fail, and keeps it in the counted one.
+{const dedupe=counted=>{const live=new Map(),refs=new Map();let next=30;return {live,
+  create:sig=>{if(!live.has(sig)){live.set(sig,next++);refs.set(sig,0);}refs.set(sig,refs.get(sig)+1);return live.get(sig);},
+  release:h=>{for(const [s,x] of live)if(x===h){const n=counted?refs.get(s)-1:0;if(n>0)refs.set(s,n);else{live.delete(s);refs.delete(s);}}return true;},
+  alive:h=>[...live.values()].includes(h)};};
  const MACD='iCustom MACD_TF 12 26 9';
  const generation=(t,d,clearFirst)=>{if(clearFirst)t.c.GoatWarmColdClear();t.c.MACD_handle=d.create(MACD);if(!clearFirst)t.c.GoatWarmColdClear();return t.c.MACD_handle;};
  const order=clearLine<Math.min(...ls.map((l,j)=>[j,code(l)]).filter(([j,c])=>j>clearLine&&j<hookLine&&/\bMACD_handle\s*=\s*iCustom\s*\(/.test(c)).map(([j])=>j));
  assert.equal(order,true,'the source clears before it makes MACD');
- for(const [clearFirst,want] of [[true,true],[false,false]]){
-  const d=dedupe(),t=terminal({...OFF,MACD_Mode:'Trade_Trend'},{30:{readyAt:Infinity}});t.c.IndicatorRelease=h=>{t.released.push(h);return d.release(h);};
+ for(const [counted,clearFirst,want] of [[false,true,true],[false,false,false],[true,true,true],[true,false,true]]){
+  const d=dedupe(counted),t=terminal({...OFF,MACD_Mode:'Trade_Trend'},{30:{readyAt:Infinity}});t.c.IndicatorRelease=h=>{t.released.push(h);return d.release(h);};
   const h1=generation(t,d,clearFirst);t.c.GoatWarmHandles();
   assert.deepEqual([h1,t.cold()[0],t.c.MACD_handle],[30,[30],-1],'generation 1: MACD 30 cold');
   const h2=generation(t,d,clearFirst);
-  assert.equal(d.alive(h2),want,(clearFirst?'clear first (the source\'s order): ':'create first (PR 3\'s order): ')+'generation 2\'s MACD '+h2+(want?' is live':' was released'));
+  assert.equal(d.alive(h2),want,(counted?'counted references: ':'freed on release: ')+(clearFirst?'clear first (the source\'s order): ':'create first (PR 3\'s order): ')+'generation 2\'s MACD '+h2+(want?' is live':' was released'));
   if(clearFirst){assert.deepEqual([t.released,h2],[[30],31],'the old cold handle released before the new one is made');
    t.c.CopyBuffer=(h,b,s,n,a)=>{a.length=n;return d.alive(h)?n:-1;};t.calc[31]=BARS;t.c.GoatWarmHandles();
    assert.deepEqual([t.c.MACD_handle,t.cold()],[31,[[],[],[]]],'generation 2 warms its own handle');}}

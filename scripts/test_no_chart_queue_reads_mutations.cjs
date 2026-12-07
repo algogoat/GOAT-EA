@@ -27,12 +27,16 @@
 //    dominates the rest of the function (temp data file): first or later top-level statement PASS; nested in a block, an
 //    else-if, or a loop body = guard problem and FAIL. A top-level ternary or comma in an early-return or branch guard
 //    condition = guard problem and FAIL; a ternary inside parentheses PASSES.
-// 2. The EA as committed (B57 line): FAIL, naming every site the freeze-cause analysis listed (the REQUIRED table),
-//    each in a gate class.
+// 2. The EA as committed (B58 on the B57 line), two ways:
+//    - with the committed table (the Chart_Headless switch on): PASS, no gate site, no guard problem;
+//    - with the same table less every guard whose text calls GoatChartHeadless() (the switch off; a temp data file):
+//      FAIL, naming every site the freeze-cause analysis listed that B58 still has behind the switch (the REQUIRED
+//      table), each in a gate class. The rows B58 fixed outright (`fixed`) are named nowhere.
 // 3. A temp copy of the EA's compile closure, own files and external includes (scripts/fixtures/no_chart_queue_reads/
-//    .tmp-*, removed afterwards; --keep keeps it). The unmutated copy reports the same sites as the worktree. Each
-//    mutation adds exactly the injected site: GoatTickBody, a helper reached only from OnTimer, a #define used on the
-//    path, an EA .mqh class method, a ControlsPlus class method. Comment and string mutations change nothing. Guard
+//    .tmp-*, removed afterwards; --keep keeps it). The unmutated copy reports the same sites as the worktree, switch on
+//    and switch off. Each mutation adds exactly the injected site: GoatTickBody, a helper reached only from OnTimer, a
+//    #define used on the path, an EA .mqh class method, and (switch off, since the headless guard cuts OnChartEvent's
+//    dialog path when on) a ControlsPlus class method. Comment and string mutations change nothing. Guard
 //    edits are reported as guard problems: text drift, a one-line shift, a weakened condition, the setup-poll early
 //    return wrapped in another if on its own line, and a `new`, an escape or a template-argument use of an excluded
 //    class.
@@ -50,11 +54,11 @@ const MAIN='GOAT V1.49.mq5';
 const GATE=['forbidden','unresolved']; // v2: the classes that fail the check (test_no_chart_queue_reads.cjs)
 
 // The sites the B57 analysis (claude-pc-ops research/freeze-cause-1205/source-analysis.md) says the check must name.
-// Matched by API and enclosing function; chainHas = some root chain passes through that function. Drop a row when the
-// EA fixes that site.
+// Matched by API and enclosing function; chainHas = some root chain passes through that function. A row the EA fixes
+// outright keeps its place with `fixed` (where): it must then be named nowhere, switch on or off.
 const REQUIRED=[
- {what:'CID walk ChartGetString (GOAT V1.49.mq5 ~:434)',api:'ChartGetString',fn:'GoatCidGuardLiveCharts'},
- {what:'direction guard ChartGetString (GOAT_DirectionGuard.mqh ~:107)',api:'ChartGetString',fn:'GuardOwnerAlive',file:'GOAT_DirectionGuard.mqh'},
+ {what:'CID walk ChartGetString (GOAT V1.49.mq5 ~:434)',api:'ChartGetString',fn:'GoatCidGuardLiveCharts',fixed:'B58 PR 1, GOAT-EA#395 (liveness stamp)'},
+ {what:'direction guard ChartGetString (GOAT_DirectionGuard.mqh ~:107)',api:'ChartGetString',fn:'GuardOwnerAlive',file:'GOAT_DirectionGuard.mqh',fixed:'B58 PR 1, GOAT-EA#395 (liveness stamp)'},
  {what:'End_Sequence ObjectFind',api:'ObjectFind',fn:'SEQUENCE::End_Sequence'},
  {what:'End_Sequence ObjectsDeleteAll',api:'ObjectsDeleteAll',fn:'SEQUENCE::End_Sequence'},
  {what:'GoatTickBody minute-block ObjectGetInteger',api:'ObjectGetInteger',fn:'GoatTickBody'},
@@ -613,21 +617,37 @@ const ARR_NEG=ARR_CTOR+' CMutEl *g_ptrs[]; int g_ints[];';
 function eaSection(OPT,includeRoot){
  out('');
  out('== 2. the EA as committed ('+MAIN+' in '+OPT.root+')');
+ // the switch-off table: the committed one less every guard whose text calls GoatChartHeadless()
+ const OFF_FILE=path.join(TMP,'table-switch-off.json');
+ const offData=JSON.parse(fs.readFileSync(DATA_FILE,'utf8'));let nOff=0;
+ for(const f of Object.keys(offData.guards||{})){const keep=offData.guards[f].filter(g=>!/\bGoatChartHeadless\s*\(\s*\)/.test(g.guard.text));nOff+=offData.guards[f].length-keep.length;offData.guards[f]=keep;}
+ fs.writeFileSync(OFF_FILE,JSON.stringify(offData,null,1));
+ const hitsOf=(R,q)=>R.violations.filter(v=>v.api===q.api&&fnIs(v,q.fn)&&(!q.file||v.file===q.file)&&
+  (!q.chainHas||Object.values(v.roots).some(ch=>ch.some(x=>x.fn.startsWith(q.chainHas)))));
  const base=runCheck(OPT.root,MAIN,includeRoot);
- if(base.code===2||!base.report){record('B57 worktree run',false,['check broke (exit '+base.code+'): '+base.stderr.trim().split(/\r?\n/).slice(0,4).join(' | ')]);return;}
+ if(base.code===2||!base.report){record('B58 worktree run (switch on)',false,['check broke (exit '+base.code+'): '+base.stderr.trim().split(/\r?\n/).slice(0,4).join(' | ')]);return;}
  {
-  const R=base.report,lines=['check: exit '+base.code+', '+base.last];let ok=R.result==='FAIL'&&base.code===1&&R.problems.length===0&&R.gateSites>0;
-  if(!ok)lines.push('MISMATCH: expected FAIL with exit 1, gate sites and no guard problems');
+  const R=base.report,lines=['check: exit '+base.code+', '+base.last];let ok=R.result==='PASS'&&base.code===0&&R.problems.length===0&&R.gateSites===0;
+  if(!ok)lines.push('MISMATCH: expected PASS with exit 0, no gate site and no guard problems');
+  for(const q of REQUIRED){const h=hitsOf(R,q).filter(v=>GATE.includes(v.class));if(h.length){ok=false;lines.push('STILL GATED: '+q.what+' -> '+h.map(v=>v.file+':'+v.line).join(', '));}}
+  record('B58 worktree, switch on (committed table): PASS, no gate site, no guard problem',ok,lines);
+ }
+ const baseOff=runCheck(OPT.root,MAIN,includeRoot,OFF_FILE);
+ if(baseOff.code===2||!baseOff.report){record('B58 worktree run (switch off)',false,['check broke (exit '+baseOff.code+'): '+baseOff.stderr.trim().split(/\r?\n/).slice(0,4).join(' | ')]);return;}
+ {
+  const R=baseOff.report,lines=['switch-off table: '+nOff+' GoatChartHeadless() guard(s) removed','check: exit '+baseOff.code+', '+baseOff.last];
+  let ok=nOff>0&&R.result==='FAIL'&&baseOff.code===1&&R.problems.length===0&&R.gateSites>0;
+  if(!ok)lines.push('MISMATCH: expected headless guards removed, then FAIL with exit 1, gate sites and no guard problems');
   for(const q of REQUIRED){
-   const hits=R.violations.filter(v=>v.api===q.api&&fnIs(v,q.fn)&&(!q.file||v.file===q.file)&&
-    (!q.chainHas||Object.values(v.roots).some(ch=>ch.some(x=>x.fn.startsWith(q.chainHas)))));
+   const hits=hitsOf(R,q);
+   if(q.fixed){if(hits.length){ok=false;lines.push('NOT FIXED: '+q.what+' -> '+hits.map(v=>v.file+':'+v.line).join(', '));}else lines.push('fixed ('+q.fixed+'): '+q.what+' is named nowhere');continue;}
    if(!hits.length){ok=false;lines.push('MISSING: '+q.what);continue;}
    if(!hits.every(v=>GATE.includes(v.class))){ok=false;lines.push('NOT GATED: '+q.what+' is '+[...new Set(hits.map(v=>v.class))].join(',')+' (v2 gates only '+GATE.join(', ')+')');}
    const resolved=hits.filter(v=>!v.approxOnly);
    lines.push('named: '+q.what+' -> '+hits.map(v=>(v.approxOnly?'~':'')+v.file+':'+v.line).join(', ')+'  [roots '+[...new Set(hits.flatMap(v=>Object.keys(v.roots)))].join(',')+']'+(resolved.length?'':'  (only through over-approximate edges)'));
    lines.push('       chain '+chainOf(resolved[0]||hits[0]));
   }
-  record('B57 worktree: FAIL naming every required site',ok,lines);
+  record('B58 worktree, switch off (headless guards removed): FAIL naming every required site B58 keeps behind the switch; fixed rows nowhere',ok,lines);
  }
 
  out('');
@@ -646,9 +666,13 @@ function eaSection(OPT,includeRoot){
  out('copied '+pristine.size+' closure files ('+[...pristine.keys()].filter(f=>f.startsWith('Include/')).length+' external) to '+path.relative(OPT.root,TMP));
  const control=runCheck(eaDir,MAIN,incDir);
  const baseKeys=new Set(base.report.violations.map(key));
- const C=evaluate('unmutated copy reports the same sites as the worktree',control,{result:'FAIL',same:true},baseKeys);
+ const C=evaluate('unmutated copy, switch on: the same sites as the worktree (PASS)',control,{result:'PASS',same:true},baseKeys);
  if(!C)return;
  const ctlKeys=new Set(C.violations.map(key));
+ const controlOff=runCheck(eaDir,MAIN,incDir,OFF_FILE);
+ const COff=evaluate('unmutated copy, switch off: the same sites as the worktree (FAIL)',controlOff,{result:'FAIL',same:true},new Set(baseOff.report.violations.map(key)));
+ if(!COff)return;
+ const ctlOffKeys=new Set(COff.violations.map(key));
 
  const L=f=>pristine.get(f).text.split('\n');
  const guards=(JSON.parse(fs.readFileSync(DATA_FILE,'utf8')).guards||{})[MAIN]||[];
@@ -707,19 +731,22 @@ function eaSection(OPT,includeRoot){
   {name:'forbidden call inside an EA .mqh class method (CGOATAIWireV2::GetState, GOATAIWireV2.mqh): FAIL',
    edits:[{file:'GOATAIWireV2.mqh',line:wire,...brace('ChartGetString(0,CHART_COMMENT);')}],
    exp:{result:'FAIL',added:[{api:'ChartGetString',cls:'forbidden',file:'GOATAIWireV2.mqh',line:wire,fn:'CGOATAIWireV2::GetState',rootsInclude:['OnTick']}]}},
-  {name:'forbidden call inside a ControlsPlus class method (CAppDialog::ChartEvent, Dialog.mqh): FAIL',
-   edits:[{file:'Include/ControlsPlus/Dialog.mqh',line:dlg,...brace('ObjectFind(0,"b58");')}],
+  {name:'switch off: forbidden call inside a ControlsPlus class method (CAppDialog::ChartEvent, Dialog.mqh): FAIL, exactly that site',
+   data:OFF_FILE,edits:[{file:'Include/ControlsPlus/Dialog.mqh',line:dlg,...brace('ObjectFind(0,"b58");')}],
    exp:{result:'FAIL',added:[{api:'ObjectFind',cls:'forbidden',file:'Include/ControlsPlus/Dialog.mqh',line:dlg,fn:'CAppDialog::ChartEvent',rootsInclude:['OnChartEvent']}]}},
+  {name:'switch on: the same ControlsPlus call is cut by headless-chart-event (OnChartEvent returns first): PASS, set unchanged',
+   edits:[{file:'Include/ControlsPlus/Dialog.mqh',line:dlg,...brace('ObjectFind(0,"b58");')}],
+   exp:{result:'PASS',same:true}},
   {name:'forbidden names in comments (line comment, block comment, comment inside a #define body): set unchanged',
    edits:[{file:MAIN,line:tick,...brace('// ObjectsTotal(0,0,-1); ChartGetInteger(0,CHART_WIDTH_IN_PIXELS,0);')},
     {file:MAIN,line:timerOnly,...brace('/* ObjectFind(0,"b58"); EventChartCustom(0,0,0,0.0,""); */')},
     {file:INPUTS,append:'#define B58_MUT_QUIET(c) (c) /* ObjectFind(c,"b58") */'},{file:MAIN,line:tx,...brace('B58_MUT_QUIET(0);')}],
-   exp:{result:'FAIL',same:true}},
+   exp:{result:'PASS',same:true}},
   {name:'forbidden names in string literals (also a #define of a string): set unchanged',
    edits:[{file:MAIN,line:tick,...brace('string b58_s1="ObjectsTotal(0,0,-1); ChartGetString(0,CHART_COMMENT)";')},
     {file:'GOATAIWireV2.mqh',line:wire,...brace('string b58_s2="EventChartCustom(0,0,0,0.0,\\"\\")";')},
     {file:INPUTS,append:'#define B58_MUT_TEXT "ObjectFind(0,\\"b58\\")"'},{file:MAIN,line:tx,...brace('string b58_s3=B58_MUT_TEXT;')}],
-   exp:{result:'FAIL',same:true}},
+   exp:{result:'PASS',same:true}},
   {name:'guard text drift: the timer-dashboard condition widened in place: guard problem, cut lifted',
    edits:[{file:MAIN,line:dashG.line,from:'if(Mode_Operation==Operation_Dash)',to:'if(Mode_Operation==Operation_Dash || Mode_Operation==Operation_Standard)'}],
    exp:{result:'FAIL',problems:[/^guard timer-dashboard: DRIFT: /],problemCount:1}},
@@ -747,8 +774,8 @@ function eaSection(OPT,includeRoot){
   let touched=new Set();
   try{
    touched=apply(c.edits);
-   const run=runCheck(eaDir,MAIN,incDir);
-   evaluate(c.name,run,c.exp,ctlKeys,editText(c.edits).map(t=>'edit: '+t));
+   const run=runCheck(eaDir,MAIN,incDir,c.data);
+   evaluate(c.name,run,c.exp,c.data===OFF_FILE?ctlOffKeys:ctlKeys,editText(c.edits).map(t=>(c.data===OFF_FILE?'switch off; ':'')+'edit: '+t));
   }finally{restore(touched);}
  }
 }

@@ -17,7 +17,8 @@
 //    the class); a scalar, a builtin's result, a builtin constant or a builtin struct's field reaches none, and an
 //    operand of ambiguous type reaches every overload. ArrayResize/ArrayFree on an object array (global, member,
 //    reference parameter) reach the element class's constructor or destructor; pointer and scalar arrays reach
-//    nothing. "a=b" on a class without operator= runs each object member's assignment (nested, array members too); a
+//    nothing. A template's "T arr[]" member named through an object ("holder.arr") reaches any class's; "T *arr[]"
+//    reaches nothing. "a=b" on a class without operator= runs each object member's assignment (nested, array members too); a
 //    value of a template type parameter (a parameter or a member) may be any class. Returning an object by value
 //    copy-constructs the caller's temporary (class and struct; a template T: every class's copy constructor);
 //    returning a pointer does not. A namespace-qualified class type (local, new, parameter) is that class. An
@@ -33,7 +34,8 @@
 //    mutation adds exactly the injected site: GoatTickBody, a helper reached only from OnTimer, a #define used on the
 //    path, an EA .mqh class method, a ControlsPlus class method. Comment and string mutations change nothing. Guard
 //    edits are reported as guard problems: text drift, a one-line shift, a weakened condition, the setup-poll early
-//    return wrapped in another if on its own line, and a `new` or an escape of an excluded class.
+//    return wrapped in another if on its own line, and a `new`, an escape or a template-argument use of an excluded
+//    class.
 // Every edit replaces text within one line or appends at the end of a file, so no other line moves (the line-shift
 // case excepted, which is the point of that case).
 // Exit code: 0 = every proof held, 1 = a proof failed, 2 = the runner itself broke.
@@ -475,6 +477,12 @@ function cleanSection(){
   {name:'template allocation, generic: MutNewT(g_nw) { return new T(); }: FAIL in CMutNw::CMutNw (Codex\'s case)',
    subs:{define:TPL_NEW,tick:'CMutNw *q=MutNewT(g_nw); delete q;'},
    exp:{result:'FAIL',added:[{api:'ObjectFind',cls:'forbidden',file:'Clean.mq5',fn:'CMutNw::CMutNw',roots:['OnTick']}]}},
+  {name:'template-typed array member: ArrayResize(g_tah.arr,3) on a global CMutArrHolder<CMutTa> ("T arr[]"): FAIL in CMutTa::CMutTa (Codex\'s case)',
+   subs:{define:TPL_ARR,tick:'ArrayResize(g_tah.arr,3);'},
+   exp:{result:'FAIL',added:[{api:'ObjectFind',cls:'forbidden',file:'Clean.mq5',fn:'CMutTa::CMutTa',roots:['OnTick']}]}},
+  {name:'template-typed pointer array member: ArrayResize(g_tph.arr,3) ("T *arr[]") constructs nothing: PASS',
+   subs:{define:TPL_PARR,tick:'ArrayResize(g_tph.arr,3);'},
+   exp:{result:'PASS',same:true}},
  ];
  let base=new Set();
  cases.forEach((c,i)=>{
@@ -589,6 +597,8 @@ const TPL_PTR_NEG='class CMutTc { public: CMutTc() { ObjectFind(0,"MUT"); } }; C
  ' template<typename T> class CMutPtrHolder { public: T *item; }; template<typename T> void MutPtrLocal(T &a) { T *p=GetPointer(a); }';
 const TPL_NEW='class CMutNw { public: CMutNw() { ObjectFind(0,"MUT"); } }; CMutNw g_nw;'+
  ' template<typename T> T *MutNewT(T &a) { return new T(); } template<typename T> CMutNw *MutNewC(T &a) { return new CMutNw(); }';
+const TPL_ARR='class CMutTa { public: CMutTa() { ObjectFind(0,"MUT"); } }; template<typename T> class CMutArrHolder { public: T arr[]; }; CMutArrHolder<CMutTa> g_tah;';
+const TPL_PARR='class CMutTa { public: CMutTa() { ObjectFind(0,"MUT"); } }; template<typename T> class CMutPArrHolder { public: T *arr[]; }; CMutPArrHolder<CMutTa> g_tph;';
 const CMP_OBJ='class CMutRes { public: bool operator==(int n) { ObjectFind(0,"MUT"); return false; } };'+
  ' class CMutPlus { public: CMutRes operator+(int n) { CMutRes r; return r; } }; CMutPlus g_pl;';
 const TPL_OP=OP_ASSIGN+' template<typename T> void MutAssign(T &a, T &b) { a=b; }';
@@ -726,6 +736,9 @@ function eaSection(OPT,includeRoot){
   {name:'excluded-class instance escapes as a pointer (GetPointer(TesterDialog) in GoatTickBody): guard problem',
    edits:[{file:MAIN,line:tick,...brace('CheckPointer(GetPointer(TesterDialog));')}],
    exp:{result:'FAIL',problems:[/^guard class-tester-dialog: instance TesterDialog escapes /]}},
+  {name:'excluded class as a template argument (a CB58MutHolder<CStrategyTesterDialog> local in GoatTickBody, "T item"): guard problem (Codex\'s case)',
+   edits:[{file:MAIN,line:tick,...brace('CB58MutHolder<CStrategyTesterDialog> b58_h;')},{file:MAIN,append:'template<typename T> class CB58MutHolder { public: T item; };'}],
+   exp:{result:'FAIL',anyChange:true,problems:[/^guard class-tester-dialog: CStrategyTesterDialog is a template argument at GOAT V1\.49\.mq5:\d+; instances made through the template cannot be listed$/]}},
   {name:'one line inserted at the top of GoatTimerBody: every guard line below it drifts',
    edits:[{file:MAIN,insertBefore:timerBody+1,text:'   // b58 mutation: one inserted line'}],
    exp:{result:'FAIL',anyChange:true,problems:[/DRIFT: .*\(found at line [\d, ]+\)/],problemCount:shiftGuardCount}},

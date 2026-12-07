@@ -789,7 +789,10 @@ function makeResolver(T,M,imports,excludedClasses,builtinNames){
  const anyLifecycle=(which,why)=>{const out=[];for(const c of classes.values()){if(excludedClasses.has(c.name))continue;out.push(...lifecycle(c.name,which,true).map(t=>({...t,approx:why})));}return out;};
  // The declared type of the plain name that ends at e (a local, parameter, member or global), or null: lets an operand
  // that recvType leaves unknown be told apart as template-typed
- const declOf=(e,f,ctx)=>{const t=T[e];if(!t||t.t!=='id')return null;if(T[e-1]&&(T[e-1].v==='.'||T[e-1].v==='->'||T[e-1].v==='::'))return null;
+ // A member expression ("holder.arr", "p.box.arr", "this.arr") resolves in its receiver's class, as recvType does (Codex
+ // P2 on GOAT-EA#391: ArrayResize(holder.arr,3) on a global CHolder<CBox> with "T arr[]" reached no constructor)
+ const declOf=(e,f,ctx)=>{const t=T[e];if(!t||t.t!=='id')return null;if(T[e-1]&&T[e-1].v==='::')return null;
+  if(T[e-1]&&(T[e-1].v==='.'||T[e-1].v==='->')){const b=recvType(e-2,f,ctx);return b&&!b.nonclass?findMember(b.stat||b.cls,t.v):null;}
   return localAt(f,t.v,e)||(f.owner&&findMember(f.owner,t.v))||(ctx&&findMember(ctx,t.v))||(globals.has(t.v)?globals.get(t.v):null);};
  const isTpl=d=>!!(d&&!classes.has(d.type)&&tplParams.has(d.type));
  const allDefining=(name)=>{const out=[];for(const c of classes.values()){if(excludedClasses.has(c.name))continue;const d=lookup(name,c.name);if(d.length)out.push(...d.map(fn=>({fn,ctx:c.name})));}return out;};
@@ -872,9 +875,12 @@ function makeResolver(T,M,imports,excludedClasses,builtinNames){
     if(rt&&(rt.nonclass||rt.star))return [];
     const life=c=>[...lifecycle(c,'ctor'),...lifecycle(c,'dtor')];
     if(rt)return life(rt.cls);
-    // "T arr[]" in a template: its elements may be objects of any class
-    if(isTpl(declOf(site.argEnd,f,ctx)))return [...anyLifecycle('ctor',site.name+' on a template-typed array'),...anyLifecycle('dtor',site.name+' on a template-typed array')];
+    // "T arr[]" in a template (a local, parameter or member, also named through a member expression): its elements may
+    // be objects of any class; "T *arr[]" holds pointers and constructs nothing
+    {const d=declOf(site.argEnd,f,ctx);if(isTpl(d))return d.star?[]:[...anyLifecycle('ctor',site.name+' on a template-typed array'),...anyLifecycle('dtor',site.name+' on a template-typed array')];}
     const out=[];for(const c of arrayElem){if(!classes.has(c)||excludedClasses.has(c))continue;out.push(...life(c).map(t=>({...t,approx:site.name+' on an array of unknown type'})));}
+    // an array of unknown type may also be a template's "T arr[]": any class's elements
+    if([...arrayElem].some(c=>!classes.has(c)&&tplParams.has(c)))out.push(...anyLifecycle('ctor',site.name+' on an array of unknown type (a template-typed array is declared)'),...anyLifecycle('dtor',site.name+' on an array of unknown type (a template-typed array is declared)'));
     return out;
    }
    case 'global':{
@@ -1000,6 +1006,20 @@ function locateGuard(T,M,g,label,problems){
  }
  return {f:hit.f,condOpen,condEnd,tops,lastV,wholeCond};
 }
+// Is the name at k inside a template argument list ("X<A,B*>", "X<Y<int>,B>")? Walk back over the list's own tokens
+// (names, ",", "*", "&", "::", nested <...>) to an unmatched "<" that follows a name.
+function templateArgAt(T,k){
+ let depth=0;
+ for(let j=k-1;j>=0&&j>k-128;j--){
+  const v=T[j].v;
+  if(v==='>'){depth++;continue;}
+  if(v==='>>'){depth+=2;continue;}
+  if(v==='<'){if(depth>0){depth--;continue;}return !!(T[j-1]&&T[j-1].t==='id');}
+  if(v===','||v==='*'||v==='&'||v==='::'||T[j].t==='id'||T[j].t==='num')continue;
+  return false;
+ }
+ return false;
+}
 function applyGuards(T,M,guards,rawLines,classesExcluded,problems){
  const cuts=[]; // {fid, from, to, names:Set|null, entry}
  const textAt=(g,label)=>{
@@ -1031,6 +1051,9 @@ function applyGuards(T,M,guards,rawLines,classesExcluded,problems){
    for(const d of decls)if(!g.instances.some(x=>x.name===d.n&&(x.scope||'global')===d.scope)){problems.push(label+': '+cls+' has an instance outside the allowlist: '+d.n+' ('+d.scope+', '+d.where+')');bad=true;}
    for(const x of g.instances)if(!decls.some(d=>d.n===x.name&&d.scope===(x.scope||'global'))){problems.push(label+': listed instance '+x.name+' ('+(x.scope||'global')+') of '+cls+' no longer exists');bad=true;}
    for(let k=0;k<T.length;k++)if(T[k].t==='id'&&T[k].v==='new'&&T[k+1]&&T[k+1].v===cls){problems.push(label+': '+cls+' is created with new at '+T[k].file+':'+T[k].line);bad=true;}
+   // A template argument ("CHolder<CBox> local", "MutMake<CBox>()"): the template's "T item" members and "T x" locals
+   // are instances the census above cannot list, so the class is not excluded (Codex P2 on GOAT-EA#391)
+   for(let k=0;k<T.length;k++)if(T[k].t==='id'&&T[k].v===cls&&!(T[k+1]&&T[k+1].v==='::')&&templateArgAt(T,k)){problems.push(label+': '+cls+' is a template argument at '+T[k].file+':'+T[k].line+'; instances made through the template cannot be listed');bad=true;}
    if(g.member_of){
     if(!classesExcluded.has(g.member_of)){problems.push(label+': '+g.member_of+' is not an excluded class');bad=true;}
     for(const x of g.instances)if(!(x.scope||'').startsWith('member of ')||!classesExcluded.has(x.scope.slice(10))){problems.push(label+': instance '+x.name+' is not a member of an excluded class');bad=true;}

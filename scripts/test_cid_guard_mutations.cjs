@@ -34,8 +34,12 @@ const MUTANTS=[
  // Codex goatai#2943 7471323147: the check must not depend on the state shown, nor print a lock that is not stuck.
  ["the publisher checks a held lock only when it shows blocked (the first cut)","      GoatDirectionGuardStaleHeld(direction); // B58 chart-reads\n","      if(state==2) GoatDirectionGuardStaleHeld(direction); // B58 chart-reads\n","GOAT_DirectionGuard.mqh"],
  ["a lock this chart holds is checked","   if(owner<=0.0 || owner==g_direction_guard_token) return;\n","   if(owner<=0.0) return;\n","GOAT_DirectionGuard.mqh"],
- ["a lock whose owner chart closed with nothing pending is printed","   if(!GuardOwnerAlive(owner) && !GuardOwnerPending(owner,direction)) return;\n","   ;\n","GOAT_DirectionGuard.mqh"],
- ["a lock held only by a pending request of a closed owner is not printed","   if(!GuardOwnerAlive(owner) && !GuardOwnerPending(owner,direction)) return;\n","   if(!GuardOwnerAlive(owner)) return;\n","GOAT_DirectionGuard.mqh"],
+ ["a lock whose owner chart closed with nothing pending is printed","   if(!alive && !GuardOwnerPending(owner,direction)) return;\n","   ;\n","GOAT_DirectionGuard.mqh"],
+ ["a lock held only by a pending request of a closed owner is not printed","   if(!alive && !GuardOwnerPending(owner,direction)) return;\n","   if(!alive) return;\n","GOAT_DirectionGuard.mqh"],
+ // Codex goatai#2943 7471862256: the line says what was seen; an open owner and an owner on no open chart are told apart.
+ ["an owner token on no open chart is described as an open chart","   GoatDirectionGuardStaleOwner(direction,owner,alive); // the line says which (Codex goatai#2943 7471862256)\n","   GoatDirectionGuardStaleOwner(direction,owner,true);\n","GOAT_DirectionGuard.mqh"],
+ ["an open owner chart is described as on no open chart","   GoatDirectionGuardStaleOwner(direction,owner,alive); // the line says which (Codex goatai#2943 7471862256)\n","   GoatDirectionGuardStaleOwner(direction,owner,false);\n","GOAT_DirectionGuard.mqh"],
+ ["the stale-owner line advises a restart again (PR 1 head 1d39720)","         (owner_open ? \"; the owner chart is open, so the lock stays held\"\n","         (owner_open ? \"; blocked until that chart closes or the terminal restarts\"\n","GOAT_DirectionGuard.mqh"],
  ['the direction guard frees a lock whose owner chart is open but has no stamp','      if(chart==chart_id) return true; // B58 chart-reads: never reclaimed on a stamp (Claude-Mac goatai#2943 7470482212)\n','      if(chart==chart_id) return GlobalVariableCheck("GOAT.LIVE."+IntegerToString(chart));\n','GOAT_DirectionGuard.mqh'],
  ['a refused stamp write counts as stamped','   if(GlobalVariableSet(live_name,(double)TimeGMT())==0) return;\n','   GlobalVariableSet(live_name,(double)TimeGMT());\n'],
  ['OnDeinit keeps the stamp when the EA leaves','   GlobalVariableDel(GoatLiveStampName(ChartID()));\n',''],

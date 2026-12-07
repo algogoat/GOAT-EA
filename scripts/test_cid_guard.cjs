@@ -638,27 +638,33 @@ const addLogs=t=>t.logs.filter(l=>l.startsWith('GOAT CID guard v1: add_frozen=')
   // The owner check never asks a chart: no ChartGetString, no stamp.
   assert.ok(!/ChartGetString|GoatLiveStampFresh/.test(bodyOf(live,'bool GuardOwnerAlive(const double token)').replace(/\/\/[^\n]*/g,'')),'GuardOwnerAlive reads no chart and no stamp');
   // 14g. A held lock whose owner has stopped stamping is printed, once an hour per direction (Claude-Mac goatai#2943
-  // 7470966124: the readback and the freeze detector's daily flag it; a planned chart restart clears it). Up to
-  // GOAT_DG_STALE_OWNER_SEC (600 s) old: silent; one second more: one line; again within the hour: silent; the other
-  // direction: its own hour; an hour later: again; no stamp: "no stamp"; the owner's record unreadable: silent.
+  // 7470966124: the readback and the freeze detector's daily flag it). Up to GOAT_DG_STALE_OWNER_SEC (600 s) old: silent;
+  // one second more: one line; again within the hour: silent; the other direction: its own hour; an hour later: again;
+  // no stamp: "no stamp"; the owner's record unreadable: silent. The line says what was seen and gives no recovery advice
+  // (Codex goatai#2943 7471862256): an open owner chart, or an owner token on no open chart with its request pending.
   {const STALE=Number((dg.match(/^#define GOAT_DG_STALE_OWNER_SEC\s+(\d+)/m)||[])[1]);assert.equal(STALE,600);
    const code=part(live,'string GoatGuardOwnerKey(const double token,const string field)','GoatGuardOwnerKey',['token','field'])
     +fn('GoatLiveStampName',['live_chart'],G.liveName)
-    +part(live,'void GoatDirectionGuardStaleOwner(const int direction,const double owner)','GoatDirectionGuardStaleOwner',['direction','owner']);
+    +part(live,'void GoatDirectionGuardStaleOwner(const int direction,const double owner,const bool owner_open)','GoatDirectionGuardStaleOwner',['direction','owner','owner_open']);
    const mk=()=>{const g=new Map([['GOAT.DG2.O.1.H',0],['GOAT.DG2.O.1.L',A_ID]]);
     const c={OP_BUY:0,OP_SELL:1,_Symbol:'EURCAD',now:GMT0,lines:[],gv:g,TimeGMT:()=>c.now,Print:s=>c.lines.push(s),
      DoubleToString:v=>String(v),IntegerToString:v=>String(v),GOAT_DG_STALE_OWNER_SEC:STALE,g_direction_guard_stale_printed:[0,0],
      GlobalVariableGetRef:(k,set)=>{if(!g.has(k))return false;set(g.get(k));return true;}};
     vm.runInNewContext(code,c);return c;};
    const stampKey='GOAT.LIVE.'+A_ID;
-   {const c=mk();c.gv.set(stampKey,GMT0-STALE);c.GoatDirectionGuardStaleOwner(0,1);assert.equal(c.lines.length,0,STALE+' s: silent');
-    c.gv.set(stampKey,GMT0-STALE-1);c.GoatDirectionGuardStaleOwner(0,1);assert.equal(c.lines.length,1,(STALE+1)+' s: one line');
-    assert.equal(c.lines[0],'GOAT DG stale owner: EURCAD Buy lock held by token 1 on chart '+A_ID+', last stamp '+(STALE+1)+' s ago; blocked until that chart closes or the terminal restarts');
-    c.now+=3599;c.GoatDirectionGuardStaleOwner(0,1);assert.equal(c.lines.length,1,'again within the hour: silent');
-    c.GoatDirectionGuardStaleOwner(1,1);assert.equal(c.lines.length,2,'the other direction has its own hour');assert.match(c.lines[1],/ EURCAD Sell lock /);
-    c.now+=1;c.GoatDirectionGuardStaleOwner(0,1);assert.equal(c.lines.length,3,'an hour later: again');}
-   {const c=mk();c.GoatDirectionGuardStaleOwner(0,1);assert.equal(c.lines.length,1,'no stamp: one line');assert.match(c.lines[0],/ on chart \d+, no stamp; /);}
-   {const c=mk();c.gv.delete('GOAT.DG2.O.1.L');c.GoatDirectionGuardStaleOwner(0,1);assert.equal(c.lines.length,0,'the owner\'s record unreadable: silent');}
+   const OPEN='; the owner chart is open, so the lock stays held',SHUT='; the owner token is on no open chart but its request is still pending, so the lock stays held';
+   {const c=mk();c.gv.set(stampKey,GMT0-STALE);c.GoatDirectionGuardStaleOwner(0,1,true);assert.equal(c.lines.length,0,STALE+' s: silent');
+    c.gv.set(stampKey,GMT0-STALE-1);c.GoatDirectionGuardStaleOwner(0,1,true);assert.equal(c.lines.length,1,(STALE+1)+' s: one line');
+    assert.equal(c.lines[0],'GOAT DG stale owner: EURCAD Buy lock held by token 1 on chart '+A_ID+', last stamp '+(STALE+1)+' s ago'+OPEN);
+    c.now+=3599;c.GoatDirectionGuardStaleOwner(0,1,true);assert.equal(c.lines.length,1,'again within the hour: silent');
+    c.GoatDirectionGuardStaleOwner(1,1,true);assert.equal(c.lines.length,2,'the other direction has its own hour');assert.match(c.lines[1],/ EURCAD Sell lock /);
+    c.now+=1;c.GoatDirectionGuardStaleOwner(0,1,true);assert.equal(c.lines.length,3,'an hour later: again');}
+   {const c=mk();c.GoatDirectionGuardStaleOwner(0,1,true);assert.equal(c.lines.length,1,'no stamp: one line');assert.match(c.lines[0],/ on chart \d+, no stamp; /);}
+   {const c=mk();c.gv.delete('GOAT.DG2.O.1.L');c.GoatDirectionGuardStaleOwner(0,1,true);assert.equal(c.lines.length,0,'the owner\'s record unreadable: silent');}
+   // The two observations, word for word; neither says how the lock ends (Codex goatai#2943 7471862256).
+   {const c=mk();c.GoatDirectionGuardStaleOwner(0,1,false);
+    assert.deepEqual(c.lines,['GOAT DG stale owner: EURCAD Buy lock held by token 1 on chart '+A_ID+', no stamp'+SHUT],'an owner token on no open chart: says so');}
+   for(const s of [OPEN,SHUT])assert.ok(!/until|restart|closes/.test(s),'no recovery advice: '+s);
    // The publisher checks every direction another chart holds, whatever state it shows (Codex goatai#2943 7471323147: the
    // first cut checked only the blocked-display branch, so a position, a trade or a durable request of the chart's own in
    // that direction hid the stuck lock). The production GoatDirectionGuardPublish, GoatDirectionGuardStaleHeld,
@@ -671,10 +677,10 @@ const addLogs=t=>t.logs.filter(l=>l.startsWith('GOAT CID guard v1: add_frozen=')
     +part(live,'bool GuardOwnerAlive(const double token)','GuardOwnerAlive',['token'])
     +part(live,'void GoatDirectionGuardStaleHeld(const int direction)','GoatDirectionGuardStaleHeld',['direction'])
     +part(pubText,'void GoatDirectionGuardPublish(const bool buy_traded,const bool sell_traded)','GoatDirectionGuardPublish',['buy_traded','sell_traded']);
-   const publish=({exposure=[false,false],durable=[false,false],held=[false,false],traded=[false,false],lock=1,stamp=GMT0-STALE-1,charts=[A_ID,B_ID],pendingA=0,tester=false}={})=>{
+   const publish=({exposure=[false,false],durable=[false,false],held=[false,false],traded=[false,false],lock=1,stamp=GMT0-STALE-1,charts=[A_ID,B_ID],pendingA=0,tester=false,displaceA=false}={})=>{
     const g=new Map([[KB,lock],['GOAT.DG2.K.S',0]]);
     for(const [id,token] of [[A_ID,1],[B_ID,2]]){g.set('GOAT.DG2.O.'+token+'.H',0);g.set('GOAT.DG2.O.'+token+'.L',id);g.set('GOAT.DG2.O.'+token+'.PS',0);g.set('GOAT.DG2.C.'+id,token);}
-    g.set('GOAT.DG2.O.1.PB',pendingA);g.set('GOAT.DG2.O.2.PB',0);if(stamp!==null)g.set('GOAT.LIVE.'+A_ID,stamp);
+    g.set('GOAT.DG2.O.1.PB',pendingA);g.set('GOAT.DG2.O.2.PB',0);if(stamp!==null)g.set('GOAT.LIVE.'+A_ID,stamp);if(displaceA)g.set('GOAT.DG2.C.'+A_ID,0);
     const c={OP_BUY:0,OP_SELL:1,_Symbol:'EURCAD',MAGIC1:7,MQL_TESTER:1,lines:[],states:{},TimeGMT:()=>GMT0,TimeCurrent:()=>GMT0,Print:s=>c.lines.push(s),
      DoubleToString:v=>String(v),IntegerToString:v=>String(v),GOAT_DG_STALE_OWNER_SEC:STALE,g_direction_guard_stale_printed:[0,0],
      MQLInfoInteger:()=>tester,DashboardExposurePolicyMode:1,GOAT_EXPOSURE_SYMBOL_DIRECTION:1,GoatDirectionGuardInit:()=>true,
@@ -685,7 +691,7 @@ const addLogs=t=>t.logs.filter(l=>l.startsWith('GOAT CID guard v1: add_frozen=')
      GoatGuardDurablePending:d=>durable[d],GuardActualExposure:d=>exposure[d],
      g_direction_guard_token:2,g_direction_guard_keys:[KB,'GOAT.DG2.K.S'],g_direction_guard_held:held};
     vm.runInNewContext(pubCode,c);c.GoatDirectionGuardPublish(traded[0],traded[1]);return c;};
-   const LINE='GOAT DG stale owner: EURCAD Buy lock held by token 1 on chart '+A_ID+', last stamp '+(STALE+1)+' s ago; blocked until that chart closes or the terminal restarts';
+   const LINE='GOAT DG stale owner: EURCAD Buy lock held by token 1 on chart '+A_ID+', last stamp '+(STALE+1)+' s ago'+OPEN;   // A's chart is open
    for(const [label,opts,state] of [['flat: shown blocked',{},2],['a position of its own: shown blocked by exposure',{exposure:[true,false]},2],
      ['a durable request of its own: shown uncertain',{durable:[true,false]},3],['a running sequence of its own: shown existing',{traded:[true,false]},4]]){
     const c=publish(opts);assert.equal(c.states.DGB,state,label+': the Buy state shown');assert.equal(c.states.DGS,0,label+': Sell is free');
@@ -694,7 +700,11 @@ const addLogs=t=>t.logs.filter(l=>l.startsWith('GOAT CID guard v1: add_frozen=')
      ['A\'s chart closed with nothing pending (the next claim takes the lock)',{charts:[B_ID]}],['the tester',{tester:true}]])
     assert.deepEqual(publish(opts).lines,[],label+': silent');
    {const c=publish({charts:[B_ID],pendingA:1,stamp:null});assert.equal(c.states.DGB,2,'A\'s chart closed, its request pending: Buy blocked');
-    assert.deepEqual(c.lines,['GOAT DG stale owner: EURCAD Buy lock held by token 1 on chart '+A_ID+', no stamp; blocked until that chart closes or the terminal restarts'],'A\'s chart closed, its request pending: one line');}}}
+    assert.deepEqual(c.lines,['GOAT DG stale owner: EURCAD Buy lock held by token 1 on chart '+A_ID+', no stamp'+SHUT],'A\'s chart closed, its request pending: one line that says so');}
+   // A's token released on its own open chart (its EA removed or reinitialised: C set to 0), its request pending: A's token
+   // is on no open chart, though the chart is.
+   {const c=publish({pendingA:1,stamp:GMT0-STALE-1,displaceA:true});assert.equal(c.states.DGB,2,'A displaced, its request pending: Buy blocked');
+    assert.deepEqual(c.lines,['GOAT DG stale owner: EURCAD Buy lock held by token 1 on chart '+A_ID+', last stamp '+(STALE+1)+' s ago'+SHUT],'A displaced, its request pending: on no open chart');}}}
  ok();}
 
 console.log(JSON.stringify({passed,test:'cid_guard',productionFunctions:Object.keys(G).map(k=>'GoatCidGuard.'+k).concat(['DashboardEntryAllowed','DashboardTradeAllowed','GoatChildMagicSalt','GoatParseChildGVName','GoatTruncateCidValue','GoatChildGVName','GoatTickBody add branch'])}));

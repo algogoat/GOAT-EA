@@ -120,11 +120,12 @@ bool GuardOwnerAlive(const double token)
 #ifdef GOAT_LIVE_STAMPS
 // A direction lock whose open owner has stopped stamping stays held (Claude-Mac goatai#2943 7470482212: never reclaimed on
 // a stamp), so it is made visible (7470966124): one Experts-log line an hour per direction once the owner's stamp is more
-// than GOAT_DG_STALE_OWNER_SEC old or absent. The install readback and the freeze detector's daily read it; a planned
-// chart restart clears the lock.
+// than GOAT_DG_STALE_OWNER_SEC old or absent. The install readback and the freeze detector's daily read it. The line says
+// what was seen and gives no recovery advice (Codex goatai#2943 7471862256): an owner chart that is open (an orphan on a
+// stopped chart), or an owner token on no open chart whose request is still pending (a request to reconcile).
 #define GOAT_DG_STALE_OWNER_SEC     600
 datetime g_direction_guard_stale_printed[2]={0,0};
-void GoatDirectionGuardStaleOwner(const int direction,const double owner)
+void GoatDirectionGuardStaleOwner(const int direction,const double owner,const bool owner_open)
   {
    double high=0.0,low=0.0;
    if(!GlobalVariableGet(GoatGuardOwnerKey(owner,"H"),high) || !GlobalVariableGet(GoatGuardOwnerKey(owner,"L"),low)) return;
@@ -138,7 +139,8 @@ void GoatDirectionGuardStaleOwner(const int direction,const double owner)
    g_direction_guard_stale_printed[direction]=now;
    Print("GOAT DG stale owner: "+_Symbol+(direction==OP_BUY ? " Buy" : " Sell")+" lock held by token "+DoubleToString(owner,0)+
          " on chart "+IntegerToString(chart_id)+(stamped ? ", last stamp "+IntegerToString(age)+" s ago" : ", no stamp")+
-         "; blocked until that chart closes or the terminal restarts");
+         (owner_open ? "; the owner chart is open, so the lock stays held"
+                     : "; the owner token is on no open chart but its request is still pending, so the lock stays held"));
   }
 // The check runs for every direction lock another chart holds, whatever state this chart shows (Codex goatai#2943
 // 7471323147): a position, a trade or a request of this chart's own in that direction never hides a stuck lock. A lock
@@ -148,8 +150,9 @@ void GoatDirectionGuardStaleHeld(const int direction)
   {
    double owner=GuardStoreRead(g_direction_guard_keys[direction]);
    if(owner<=0.0 || owner==g_direction_guard_token) return;
-   if(!GuardOwnerAlive(owner) && !GuardOwnerPending(owner,direction)) return;
-   GoatDirectionGuardStaleOwner(direction,owner);
+   bool alive=GuardOwnerAlive(owner);
+   if(!alive && !GuardOwnerPending(owner,direction)) return;
+   GoatDirectionGuardStaleOwner(direction,owner,alive); // the line says which (Codex goatai#2943 7471862256)
   }
 #endif
 // B58:end chart-reads

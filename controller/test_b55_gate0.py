@@ -117,7 +117,7 @@ print(json.dumps(dict(files=files, schema=schema, appended=list(APPENDED_INPUTS)
 
 # B58 (account-rows): runtime pins this tree's code adds after B55 (studio_tester_report.RUNTIME_INPUT_DEFAULTS), each at its
 # default. B54's code never pins them, so tree() takes them out, refusing any other value, before the comparison.
-LATER_RUNTIME_PINS = {'Sequence_Export_Account_Rows': 'true'}
+LATER_RUNTIME_PINS = {'Sequence_Export_Account_Rows': 'true', 'Chart_Headless': 'false'}   # B58 (account-rows, headless)
 
 
 def tree(raw, schema):

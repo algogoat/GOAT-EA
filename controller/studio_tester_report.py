@@ -251,7 +251,7 @@ def _same_input(name, frozen, reported, definition):
 # the EA default: the 2026-10-18 hold-up reports ran sequence export ON under an earlier catch-up's Sequence_Export_Id
 # (GOAT-EA#250). So the runners pin these (and every omitted contract input) to their defaults, and the report check
 # accepts an omitted input only at its default. The installed B43 report lists exactly the contract inputs plus the
-# first nine below; BlindExport is declared from the next V1.49 build on, Sequence_Export_Account_Rows from B58 (a pin a
+# first nine below; BlindExport is declared from the next V1.49 build on, Sequence_Export_Account_Rows and Chart_Headless from B58 (a pin a
 # build without it ignores, as B43 ignores BlindExport's). test_studio_tester_report proves this table equals every
 # declaration in the supported sources, so a changed default or a new input fails a test.
 RUNTIME_INPUT_DEFAULTS = {
@@ -269,20 +269,25 @@ RUNTIME_INPUT_DEFAULTS = {
     # that asks for it sets false (studio_holdup capture_account_rows); every other run pins true, so no run inherits a
     # false a hold-up left in the terminal's tester inputs.
     'Sequence_Export_Account_Rows': ('true', dict(type='bool')),
+    # B58 (Claude-Mac goatai#2943 7470056613): the headless live switch, a chart display input. Only a hold-up test that
+    # asks for it sets true (studio_holdup chart_headless); every other run pins false, so no run inherits a true a
+    # comparison left in the terminal's tester inputs.
+    'Chart_Headless': ('false', dict(type='bool')),
 }
 
 # The first EA build that declares an entry added to RUNTIME_INPUT_DEFAULTS after the pins shipped (GOAT-EA#250/#252,
 # 2026-10-18), by the number after the build ID's last hyphen (V1.49-BETA17-58: 58). A pinned build before it does not
 # declare the input, so a startup config without that pin inherits nothing there and unpinned_inputs does not require it;
 # a build that cannot be stated requires it (fail closed). studio_holdup's capture_account_rows gate reads the same test.
-RUNTIME_INPUT_FIRST_BUILD = {'Sequence_Export_Account_Rows': 58}
+RUNTIME_INPUT_FIRST_BUILD = {'Sequence_Export_Account_Rows': 58, 'Chart_Headless': 58}
 
 
 def declares_runtime_input(install, name):
     """(declared, build ID) of the installed EA for a RUNTIME_INPUT_FIRST_BUILD input: True for a pinned build from the
     input's first build on, False for a pinned build before it, None when the build cannot be stated (a binary not in
     PINNED_BUILDS, a pre-B38 EA, an activation status that disagrees, an unreadable receipt) or carries no number.
-    The one build test behind the pin rule (undeclared_runtime_inputs) and studio_holdup's capture_account_rows gate."""
+    The one build test behind the pin rule (undeclared_runtime_inputs) and studio_holdup's capture_account_rows and
+    chart_headless gates."""
     from studio_installed_build import build_id
     try:
         build = build_id(install, strict=False)

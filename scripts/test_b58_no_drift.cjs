@@ -21,8 +21,13 @@
 // T2 probe 12-07, the exact chain). A chart now shows that it is live through its own temporary GV GOAT.LIVE.<chart id>,
 // stamped with TimeGMT() at most once a second; a GV get or set does not wait (T2 probe passes 2 and 3). Its behaviour is
 // scripts/test_cid_guard.cjs section 14 (with scripts/test_cid_guard_mutations.cjs); its shape is section 7 below.
+// The third item is headless (Claude-Mac goatai#2943 7470056613, (B) the headless live switch): the sinput Chart_Headless
+// (default false, B57's behaviour), appended last, turns off everything a trading chart draws or asks (panel, news list,
+// lines, arrows, prompts, dashboard status events), so no main-thread-waiting chart call is reachable from a trading root
+// (scripts/test_no_chart_queue_reads.cjs with the headless guards). Trading is unchanged; its shape is section 8 below.
 // VISIBILITY, NOT NEUTRALITY: this guard proves that every B58 change is marked, listed and reviewable. With the switch at its
-// default every output byte is B57's (scripts/test_b58_account_rows.cjs runs the changed functions both ways against B57's);
+// default every output byte is B57's (scripts/test_b58_account_rows.cjs runs the changed functions both ways against B57's;
+// headless at its default false runs every B57 statement: each guard adds a false first term or an early return);
 // with it off only account.csv's rows, two completion.csv footers and two manifest sampling keys differ. The native parity
 // (deals.csv and marks.csv byte-identical, switch on vs off, on one T3 window) is owed on the first B58 EX5
 // (docs/b58/ACCOUNT_ROWS_PARITY.md).
@@ -33,9 +38,35 @@ const ROOT=path.join(__dirname,'..'),B57_SOURCE='63b7876c2f28c2ee0543aaa730b0088
 const B57_IDENTITY_COMMIT='748d2bd807392008a71204d7aea0d7fcb75ab213';
 // Each item PR adds the files it changes, so the review sees the list grow. account-rows: the sinput (package), the capture
 // (export), the managed-launch readback (setting compare), the child audit, and RunAndStoreSet naming it (entrypoint).
-// chart-reads: the entrypoint (the stamps, the CID walk) and the direction guard (the owner check).
+// chart-reads: the entrypoint (the stamps, the CID walk) and the direction guard (the owner check). headless: the entrypoint,
+// the managed-launch readback and the child audit (already listed).
 const CHANGED=['GOAT V1.49.mq5','GOATPortfolioChildAudit.mqh','GOATStudioSettingCompare.mqh','GOAT_SequenceExport.mqh','GOAT_SequencePackage.mqh','GOAT_DirectionGuard.mqh'];
 const ADDED=[];
+// headless: the B57 statements that now draw through GoatHLineCreate/GoatVLineCreate or run only with the switch off.
+const HEADLESS_REMOVED=[
+ "HLineCreate(0,Desc_lvl,0,Level_New,(dir==OP_BUY)?clrBlue:C'225,68,29',STYLE_DOT,1,true,false,false,0);",
+ "HLineCreate(0,Desc_lvl,0,Level_New,(dir==OP_BUY)?clrBlue:C'225,68,29',STYLE_DOT,1,true,false,false,0);",
+ "HLineCreate(0,Desc_lvl,0,Level_New,(dir==OP_BUY)?clrBlue:C'225,68,29',STYLE_DOT,1,true,false,false,0);",
+ "HLineCreate(0,Desc+\" CumulativePrice\",0,Level_Entry,clrAqua,STYLE_DASHDOT,1,false,false,false,0);",
+ "HLineCreate(0,Desc+\" LockLine\",0,Level_Lock,(dir==OP_BUY)?clrBlue:C'225,68,29',STYLE_SOLID,1,false,false,false,0);",
+ "HLineCreate(0,Desc+\" LockLine\",0,Level_Lock,(dir==OP_BUY)?clrBlue:C'225,68,29',STYLE_SOLID,1,false,false,false,0);",
+ "HLineCreate(0,Desc+\" LockLine\",0,Level_Lock,(dir==OP_BUY)?clrBlue:C'225,68,29',STYLE_SOLID,1,false,false,false,0);",
+ "HLineCreate(0,Desc+\" TPLine\",0,Level_TP,(dir==OP_BUY)?clrBlue:C'225,68,29',STYLE_DASH,1,false,false,false,0);",
+ "HLineCreate(0,Desc+\" TPLine\",0,Level_TP,(dir==OP_BUY)?clrBlue:C'225,68,29',STYLE_DASH,1,false,false,false,0);",
+ "HLineCreate(0,Desc+\" SLLine\",0,Level_SL,(dir==OP_BUY)?clrBlue:C'225,68,29',STYLE_DASHDOT,1,false,false,false,0);",
+ "HLineCreate(0,Desc+\" SLLine\",0,Level_SL,(dir==OP_BUY)?clrBlue:C'225,68,29',STYLE_DASHDOT,1,false,false,false,0);",
+ "else {if(ObjectFind(0,Desc+\" TPLine\")>=0) HLineDelete(0,Desc+\" TPLine\");}",
+ "else {if(ObjectFind(0,Desc+\" SLLine\")>=0) HLineDelete(0,Desc+\" SLLine\");}",
+ "HLineCreate(0,b50_desc,0,price,(s.dir==OP_BUY)?clrBlue:C'225,68,29',STYLE_DOT,1,true,false,false,0);",
+ "if(!FastSpeed_Flag && DrawVLines)// && MQLInfoInteger(MQL_VISUAL_MODE))",
+ "if(!FastSpeed_Flag && DrawVLines)// && MQLInfoInteger(MQL_VISUAL_MODE))",
+ "if(!FastSpeed_Flag && DrawVLines && InActive && !(stm_cur.hour==0&&stm_cur.min<=15) && !(stm_cur.hour==23&&stm_cur.min>=45)) // MQLInfoInteger(MQL_VISUAL_MODE)",
+ "if(ArrowDraw){",
+ "if(ArrowDraw){",
+ "if((!Traded||Mode_Operation==Operation_Standard) && Level_TSL!=0) HLineCreate(0,Desc+\" TSL_Level\",0,Level_TSL,(dir==OP_BUY)?clrBlue:C'225,68,29',STYLE_DASHDOT,1,false,false,false,0);",
+ "VLineCreate(0,Key+\"_STOPOUT_BIAS_\"+side+\"_\"+TimeToString(TimeCurrent(),TIME_DATE)+\" \"+TimeToString(TimeCurrent(),TIME_MINUTES),0,iTime(NULL,Period(),0),clrOrangeRed,STYLE_DASH,2,false,false,false,0);",
+ "if(!FastSpeed_Flag) VLineCreate(0,Key+\"_STOPOUT_\"+TimeToString(TimeCurrent(),TIME_DATE)+\" \"+TimeToString(TimeCurrent(),TIME_MINUTES),0,iTime(NULL,Period(),0),clrDarkOrange,STYLE_SOLID,3,false,false,false,0);",
+];
 // Every B57 line a changed hunk removes, verbatim (trimmed), per file.
 const REMOVED={
  // account-rows: the manifest's sampling block closed on this line; it now closes on the next (marked) line.
@@ -45,6 +76,8 @@ const REMOVED={
  // chart-reads: the CID walk's read of another chart (now its liveness stamp, on the marked line).
  'GOAT V1.49.mq5':[
   'if(ChartGetString(cidg_c,CHART_EXPERT_NAME)=="") continue;',
+  // headless: each B57 line now drawing through a wrapper or behind the switch (section 8 maps each to its marked line).
+  ...HEADLESS_REMOVED,
  ],
 };
 // No B58 assembly yet: the tree keeps B57's build ID and marker, each exactly once.
@@ -185,7 +218,7 @@ checks++;
   assert.deepEqual(hit.map(l=>code(l).trim()),['if(identity=="[TesterInputs]|Sequence_Export_Account_Rows") return value=="true" || value=="1";'],'accepted at true (or 1) only');
   const fixed=ls.findIndex(l=>l==='bool GoatStudioFixedInternal(const string identity,const string value)'),config=ls.findIndex(l=>l==='bool GoatStudioConfigOnly(const string identity,const string value)');
   assert.ok(ls.indexOf(hit[0])>fixed&&ls.indexOf(hit[0])<config,'in GoatStudioFixedInternal');
-  assert.deepEqual(addedLines['GOATStudioSettingCompare.mqh'],hit,'the one line is the only change');}
+  assert.deepEqual(addedLines['GOATStudioSettingCompare.mqh'].filter(l=>!/B58 headless/.test(l)),hit,'the one line is account-rows\' only change (headless: section 8)');}
  // 5f. The child audit: a child that carries the input while the SET does not must hold true, as for the other
  // Sequence_Export_* (B44's declared list, unchanged).
  {const ls=lines('GOATPortfolioChildAudit.mqh'),bs=blocks(ls,'account-rows');
@@ -193,9 +226,11 @@ checks++;
   const body=ls.slice(bs[0][0],bs[0][1]+1).map(l=>code(l).trim()).filter(Boolean);
   assert.ok(body.includes('{if(!GoatChildAuditAdd(names,values,"Sequence_Export_Account_Rows","true")) return false;b58_found=true;}'),'the default it must hold is true');
   assert.equal(ls[bs[0][0]-1].trim(),'// B55:end b55-audit','after B55\'s rule');
-  assert.equal(ls[bs[0][1]+1].trim(),'if(ArraySize(names)!=ArraySize(actual_names)) return false;','before the comparison');
+  assert.equal(ls[bs[0][1]+1].trim(),'// B58:begin headless','before the headless block, which ends before the comparison (section 8)');
   assert.ok(ls.includes('   string declared_names[7]={"Sequence_Export_Enabled","Sequence_Export_Id","Sequence_Export_Start","Sequence_Export_End","Sequence_Export_Model","GOAT_FitnessRunNonce","BlindExport"};'),'B44\'s declared list is unchanged');
-  assert.deepEqual(addedLines['GOATPortfolioChildAudit.mqh'],ls.slice(bs[0][0],bs[0][1]+1),'the block is the only change');}
+  const hb=blocks(ls,'headless');
+  assert.deepEqual(addedLines['GOATPortfolioChildAudit.mqh'].filter((l,k)=>!hb.some(([a,b])=>addedAt['GOATPortfolioChildAudit.mqh'][k]>=a&&addedAt['GOATPortfolioChildAudit.mqh'][k]<=b)),
+   ls.slice(bs[0][0],bs[0][1]+1),'the block is account-rows\' only change (headless: section 8)');}
  // 5g. RunAndStoreSet names the input at true for every export, after the capture's Sequence_Export_* lines, so an export
  // never runs at a false the terminal kept from a hold-up capture (MT5 runs an omitted input at its last value, GOAT-EA#250).
  {const ls=lines('GOAT V1.49.mq5');
@@ -208,7 +243,8 @@ checks++;
   const run=ls.findIndex(x=>/^int RunAndStoreSet\(/.test(x));
   assert.ok(run>0&&i>run&&i<ls.findIndex((x,j)=>j>run&&/^\s*if\(!StartTester\(rowInd,mode,reportMode,startAttempts\)\)/.test(x)),'in RunAndStoreSet, before StartTester');
   const crA=ls.indexOf('// B58:begin chart-reads'),crB=ls.indexOf('// B58:end chart-reads');   // B58 chart-reads: section 7
-  assert.deepEqual(addedAt['GOAT V1.49.mq5'].filter(j=>!(j>=crA&&j<=crB)&&!/B58 chart-reads/.test(ls[j])).map(j=>ls[j]),[l],'the one line is account-rows\' only change to the entrypoint');}
+  const hlA=ls.indexOf('// B58:begin headless'),hlB=ls.indexOf('// B58:end headless');   // B58 headless: section 8
+  assert.deepEqual(addedAt['GOAT V1.49.mq5'].filter(j=>!(j>=crA&&j<=crB)&&!(j>=hlA&&j<=hlB)&&!/B58 (chart-reads|headless)/.test(ls[j])).map(j=>ls[j]),[l],'the one line is account-rows\' only change to the entrypoint');}
  checks++;}
 
 // 6. The input contract is B57's: no contract input added or changed, and the pins match the header and entrypoint. The
@@ -243,7 +279,8 @@ checks++;
   '   GoatLiveStampTouch(); // B58 chart-reads: this chart is stamped before it reads the others',
   '   GoatLiveStampTouch(); // B58 chart-reads: the liveness stamp (at most once a second)',
   '   GoatLiveStampClear(reason); // B58 chart-reads: the stamp goes when the EA leaves the chart'],'outside the block: the walk read, two stamps, the clear');
- assert.equal(addedAt['GOAT V1.49.mq5'].length,1+(b-a+1)+outside.length,'the entrypoint\'s changes are account-rows\' line, this block and these four lines');
+ const hlA=ls.indexOf('// B58:begin headless'),hlB=ls.indexOf('// B58:end headless');   // B58 headless: section 8
+ assert.equal(addedAt['GOAT V1.49.mq5'].filter(k=>!(k>=hlA&&k<=hlB)&&!/B58 headless/.test(ls[k])).length,1+(b-a+1)+outside.length,'the entrypoint\'s changes outside headless are account-rows\' line, this block and these four lines');
  const dg=lines('GOAT_DirectionGuard.mqh'),i=dg.indexOf('#ifdef GOAT_LIVE_STAMPS // B58 chart-reads (GOAT-EA#394): no ChartGetString; an open owner chart whose token matches is alive');
  assert.deepEqual(dg.slice(i,i+5),['#ifdef GOAT_LIVE_STAMPS // B58 chart-reads (GOAT-EA#394): no ChartGetString; an open owner chart whose token matches is alive',
   '      if(chart==chart_id) return true; // B58 chart-reads: never reclaimed on a stamp (Claude-Mac goatai#2943 7470482212)',
@@ -272,4 +309,92 @@ checks++;
   assert.ok(x.includes('#include "GOAT_DirectionGuard.mqh"')&&!x.includes('GOAT_LIVE_STAMPS'),f+' includes the direction guard without the stamps: it keeps B57\'s read');}
  checks++;}
 
-console.log('b58_no_drift: '+checks+' checks passed (B57 '+B57_SOURCE.slice(0,8)+', changed: '+CHANGED.join(', ')+(ADDED.length?'; added: '+ADDED.join(', '):'')+'; account-rows: sinput default true, skip keeps ordinal and rows, footers and sampling keys only when off; chart-reads: the CID walk reads the liveness stamp, the owner check of the direction guard reads no chart; identity V1.49-BETA17-57 B57)');
+// 8. headless. Every changed line is marked (section 4); here, what changed. The entrypoint gains one block right after
+// BlindExport's (the sinput, appended last; the accessor; the prompt log; the two line wrappers). Outside it, each B57 line
+// in HEADLESS_REMOVED comes back from exactly one marked line by undoing the change (the wrapper renamed back, the
+// !GoatChartHeadless() first term or else-if dropped), and the rest are the twelve inserted lines, each at its place. Every
+// bare call of a line, arrow or text helper left outside the block runs only inside a statement whose first term is
+// !GoatChartHeadless(). The readback and the child audit accept the switch as section 8b says.
+{const lines=f=>bom(read(f).toString('utf8')).split('\r\n');
+ const code=l=>l.replace(/\/\/.*$/,'');
+ const ls=lines('GOAT V1.49.mq5'),a=ls.indexOf('// B58:begin headless'),b=ls.indexOf('// B58:end headless');
+ assert.ok(a>0&&b>a&&ls.indexOf('// B58:begin headless',a+1)<0,'one headless block in the entrypoint');
+ assert.equal(ls[a-1],'// drawdowns are differences, so the shift leaves them unchanged. Measurement only: no trading decision reads it.','right after BlindExport\'s comment block');
+ assert.equal(ls[b+1],'bool   g_GoatBlindExport=false;','before BlindExport\'s globals');
+ assert.deepEqual(ls.slice(a,b+1).filter(l=>!/^\s*\/\//.test(l)),[
+  'sinput bool Chart_Headless=false; // Headless live chart: no panel, lines, prompts or dashboard status (trading unchanged)',
+  'bool GoatChartHeadless(void)','  {','   return Chart_Headless && Mode_Operation!=Operation_Dash && Mode_Operation!=Operation_Batch;','  }',
+  'string g_GoatHeadlessPromptLast="";',
+  'void GoatHeadlessPrompt(const string heading,const string sub_heading,const string sub_heading2,const string text)','  {',
+  '   string prompt=heading+" | "+sub_heading+" | "+sub_heading2+(text=="" ? "" : " | "+text);',
+  '   if(prompt==g_GoatHeadlessPromptLast) return;','   g_GoatHeadlessPromptLast=prompt;','   Print("GOAT prompt (headless): "+prompt);','  }',
+  'bool GoatHLineCreate(const long chart_ID,const string name,const int sub_window,double price,const color clr,',
+  '                     const ENUM_LINE_STYLE style,const int width,const bool back,const bool selection,const bool hidden,',
+  '                     const long z_order)','  {','   if(GoatChartHeadless()) return false;',
+  '   return HLineCreate(chart_ID,name,sub_window,price,clr,style,width,back,selection,hidden,z_order);','  }',
+  'bool GoatVLineCreate(const long chart_ID,const string name,const int sub_window,datetime time,const color clr,',
+  '                     const ENUM_LINE_STYLE style,const int width,const bool back,const bool selection,const bool hidden,',
+  '                     const long z_order)','  {','   if(GoatChartHeadless()) return false;',
+  '   return VLineCreate(chart_ID,name,sub_window,time,clr,style,width,back,selection,hidden,z_order);','  }'],'the block: the sinput, the accessor, the prompt log, the two wrappers');
+ // The input is the last one the EA declares: none after it in the entrypoint, none in a file it includes after it.
+ const inputs=ls.map((l,i)=>[i,code(l)]).filter(([,c])=>/^\s*(sinput|input)\b/.test(c));
+ assert.equal(inputs.at(-1)[0],a+ls.slice(a).findIndex(l=>/^sinput bool Chart_Headless=false;/.test(l)),'Chart_Headless is the entrypoint\'s last input');
+ for(const l of ls.slice(b))for(const m of code(l).matchAll(/^\s*#include\s+"([^"]+)"/g))
+  assert.ok(!lines(m[1]).some(x=>/^\s*(sinput|input)\b/.test(code(x))),m[1]+' (included after the switch) declares no input');
+ assert.equal(ls.filter(l=>/^\s*(sinput|input)\b/.test(code(l))&&/\bChart_Headless\b/.test(l)).length,1,'declared once');
+ assert.deepEqual(ls.map(code).filter(c=>/\bChart_Headless\b/.test(c)).map(c=>c.trim()),['sinput bool Chart_Headless=false;',
+  'return Chart_Headless && Mode_Operation!=Operation_Dash && Mode_Operation!=Operation_Batch;','mode="Chart_Headless=false\\n"+mode;'],
+  'read only by the accessor; RunAndStoreSet names it at false');
+ // Outside the block: each replaced B57 line, and the twelve inserted lines.
+ const outside=ls.map((l,i)=>[i,l]).filter(([i,l])=>(i<a||i>b)&&/B58 headless/.test(l));
+ const undo=l=>l.replace(/ \/\/ B58 headless$/,'').replace(/\bGoat([HV]LineCreate)\(/,'$1(').replace('!GoatChartHeadless() && ','').replace('else if(!GoatChartHeadless()) {','else {').trim();
+ const replaced=outside.filter(([,l])=>undo(l)!==l.trim()&&!/^\s*(if\(GoatChartHeadless\(\)\)|if\(!GoatChartHeadless\(\)\) \{|\} \/\/|mode="Chart_Headless)/.test(l));
+ assert.deepEqual(replaced.map(([,l])=>undo(l)).sort(),[...HEADLESS_REMOVED].sort(),'each replaced B57 line comes back from one marked line');
+ assert.ok(replaced.every(([,l])=>/ \/\/ B58 headless$/.test(l)),'each replaced line ends with its marker');
+ const inserted=outside.filter(x=>!replaced.includes(x));
+ const after=(k,n=1)=>ls[k-n].trim();
+ const KW=/^(else|return|if|for|while|switch|case|delete|new|do)$/;
+ const fn=k=>{for(let j=k-1;j>=0;j--){const c=code(ls[j]);const m=c.match(/^\s*([A-Za-z_][\w:<>]*)[\s*&]+([\w:~]+)\s*\(/);if(m&&!KW.test(m[1])&&!/;\s*$/.test(c)&&!/=/.test(c.split('(')[0]))return m[2];}return null;};
+ assert.deepEqual(inserted.map(([k,l])=>[fn(k),l.trim(),after(k)]),[
+  ['End_Sequence','if(!GoatChartHeadless()) { // B58 headless: a headless chart drew no sequence lines, so it cleans none up','//FirstTradeEquity=0.0;'],
+  ['End_Sequence','} // B58 headless','if(ObjectFind(0,Desc+" SLLine")>=0)     HLineDelete(0,Desc+" SLLine");'],
+  ['ShowPrompt','if(GoatChartHeadless()) GoatHeadlessPrompt(heading,sub_heading,sub_heading2,text); // B58 headless: the prompt goes to the Experts log, once per change','if(FastSpeed_Flag) return;'],
+  ['ShowPrompt','if(GoatChartHeadless()) return; // B58 headless: no prompt objects and no chart reads on a headless chart','if(GoatChartHeadless()) GoatHeadlessPrompt(heading,sub_heading,sub_heading2,text); // B58 headless: the prompt goes to the Experts log, once per change'],
+  ['HidePrompt','if(GoatChartHeadless()) return; // B58 headless: it showed no prompt','{'],
+  ['DashboardBusSendStatus','if(GoatChartHeadless()) return; // B58 headless: no status event to the dashboard chart; heartbeat, P&L, trades and command acks still travel by GlobalVariables','if(MQLInfoInteger(MQL_OPTIMIZATION) || MQLInfoInteger(MQL_FORWARD))   return;'],
+  ['GoatPanelCreate','if(GoatChartHeadless()) return false; // B58 headless: no panel; the chart runs as panel_unavailable (B44 item 9), without the retries, prints or phase','{'],
+  ['OnInit','if(GoatChartHeadless()) Print("GOAT headless: on (Chart_Headless): no panel, lines, prompts or dashboard status on this chart; trading unchanged"); // B58 headless','Print("GOAT_BUILD_ID="+GOAT_BUILD_ID+" PATH="+MQLInfoString(MQL_PROGRAM_PATH));'],
+  ['RunAndStoreSet','mode="Chart_Headless=false\\n"+mode; // B58 headless: named, so an export run never inherits a comparison\'s true from the terminal\'s tester inputs (GOAT-EA#250)','string exports[];'],
+  ['OnChartEvent','if(GoatChartHeadless()) return; // B58 headless: no panel and no chart objects, so no panel or object events (dashboard commands above still run)','}'],
+  ['SetEdit','if(GoatChartHeadless()) return false; // B58 headless: no panel','{'],
+  ['NewsDisplayFunction','if(GoatChartHeadless()) return; // B58 headless: no panel list','{']],'the twelve inserted lines, each in its function after its B57 neighbour');
+ {const k=inserted.find(([,l])=>/headless: no panel and no chart objects/.test(l))[0];
+  assert.deepEqual(ls.slice(k-5,k).map(x=>x.trim()),['if(id==GOAT_EVENT_DASHBOARD_COMMAND)','{','DashboardBusProcessCommands();','return;','}'],'OnChartEvent: after the dashboard command');}
+ {const k=inserted.find(([,l])=>/a headless chart drew no sequence lines/.test(l))[0];
+  assert.equal(ls[k+1].trim(),'ObjectsDeleteAll(0,Desc);','End_Sequence: the wrap opens on the clean-up');
+  assert.equal(ls[k+6].trim(),'} // B58 headless','and closes after its four line deletes');}
+ // Every bare line, arrow or text helper call outside the block is inside a statement whose first term is !GoatChartHeadless().
+ const guards=ls.map((l,i)=>[i,code(l)]).filter(([,c])=>/^\s*if\(!GoatChartHeadless\(\) && /.test(c)).map(([i])=>{
+  let depth=0,open=false;for(let j=i;j<ls.length;j++){for(const ch of code(ls[j])){if(ch==='{'){depth++;open=true;}else if(ch==='}')depth--;}if(open&&depth===0)return [i,j];}
+  throw new Error('unclosed guard at '+(i+1));});
+ assert.equal(guards.length,5,'five guarded statements: three line blocks in GoatTickBody, two entry arrows');
+ const bare=ls.map((l,i)=>[i,code(l)]).filter(([i,c])=>(i<a||i>b)&&/(^|[^\w])(HLineCreate|VLineCreate|ArrowCreate|TextCreate)\(/.test(c));
+ assert.ok(bare.length>0&&bare.every(([i])=>guards.some(([g,e])=>i>g&&i<e)),'every bare helper call outside the block is guarded: '+bare.filter(([i])=>!guards.some(([g,e])=>i>g&&i<e)).map(([i])=>i+1).join(','));
+ // 8b. The readback and the child audit.
+ {const cs=lines('GOATStudioSettingCompare.mqh');
+  assert.deepEqual(addedLines['GOATStudioSettingCompare.mqh'].filter(l=>/B58 headless/.test(l)).map(l=>code(l).trim()),
+   ['if(identity=="[TesterInputs]|Chart_Headless") return value=="false" || value=="0";'],'a research run accepts the switch only at its default');
+  const fixed=cs.findIndex(l=>l==='bool GoatStudioFixedInternal(const string identity,const string value)'),config=cs.findIndex(l=>l==='bool GoatStudioConfigOnly(const string identity,const string value)');
+  const at=cs.findIndex(l=>/Chart_Headless/.test(l));assert.ok(at>fixed&&at<config,'in GoatStudioFixedInternal');}
+ {const cs=lines('GOATPortfolioChildAudit.mqh'),x=cs.indexOf('   // B58:begin headless'),y=cs.indexOf('   // B58:end headless');
+  assert.ok(x>0&&y>x,'one headless block in the child audit');
+  assert.equal(cs[x-1],'   // B58:end account-rows','after account-rows');
+  assert.equal(cs[y+1],'   if(ArraySize(names)!=ArraySize(actual_names)) return false;','before the comparison');
+  assert.deepEqual(cs.slice(x,y+1).filter(l=>!/^\s*\/\//.test(l)).map(l=>l.trim()),['for(int j=0;j<ArraySize(actual_names);j++) if(actual_names[j]=="Chart_Headless")','{',
+   'string headless=actual_values[j];','if(headless!="true" && headless!="false" && headless!="1" && headless!="0") return false;','bool named=false;',
+   'for(int i=0;i<ArraySize(names);i++) if(names[i]=="Chart_Headless") {named=true;values[i]=headless;}',
+   'if(!named && !GoatChildAuditAdd(names,values,"Chart_Headless",headless)) return false;','break;','}'],
+   'a child carrying the switch is taken at the value it holds (true/false/1/0); any other text is refused');}
+ checks++;}
+
+console.log('b58_no_drift: '+checks+' checks passed (B57 '+B57_SOURCE.slice(0,8)+', changed: '+CHANGED.join(', ')+(ADDED.length?'; added: '+ADDED.join(', '):'')+'; account-rows: sinput default true, skip keeps ordinal and rows, footers and sampling keys only when off; chart-reads: the CID walk reads the liveness stamp, the owner check of the direction guard reads no chart; headless: sinput default false appended last, '+HEADLESS_REMOVED.length+' B57 lines behind wrappers or the switch, twelve inserted lines; identity V1.49-BETA17-57 B57)');

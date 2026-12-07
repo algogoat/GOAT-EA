@@ -57,6 +57,12 @@ result from MT5's own single-test report (studio_tester_report), never from EA o
   manifest and completion.csv with one count, beside an account.csv that is its header alone
   (studio_evidence.account_rows), and a default capture's must not, with account.csv holding rows; anything else fails
   the test closed. The result names ``account_rows: omitted`` and the count; a default capture's result is unchanged.
+* **A headless test** (B58; Claude-Mac goatai#2943 7470056613). A plain test may add ``chart_headless: true`` (a JSON
+  boolean; false or absent is the default): its startup config then also sets ``Chart_Headless=true``, the headless live
+  switch, so a comparison runs the EA as the live charts do. Not beside ``capture`` or ``expect_init_refusal``. Refused
+  at prepare, and again before its launch, unless the installed EA is a pinned build that declares the input (B58 on).
+  The report must show ``Chart_Headless=true``; the result names ``chart_headless: true`` and its summary says so. A
+  headless test is its own test beside a plain one of the same SET and window.
 
 ``native_launch_qualified: false`` until the owner-lane T3 proof.
 """
@@ -90,7 +96,7 @@ RESULT_SCHEMA = 'goat-holdup-result-v1'
 PLAN_KEYS = frozenset(('schema_version', 'job_timeout_seconds', 'tests'))
 TEST_KEYS = frozenset(('set_path', 'set_sha256', 'window', 'tester'))
 TEST_OPTIONAL = frozenset(('symbol', 'period', 'strategy_ref', 'expect_init_refusal', 'capture',
-                           'capture_account_rows'))   # B57 (C4); GOAT-EA#340; B58
+                           'capture_account_rows', 'chart_headless'))   # B57 (C4); GOAT-EA#340; B58; B58 headless
 EXPECT_KEY = 'expect_init_refusal'                 # B57 (C4): the plan's boolean, and the member's expected rule
 EXPECT_CODE = 'HOLDUP_EXPECT_INIT_REFUSAL'
 CAPTURE_KEY = 'capture'                            # GOAT-EA#340: the plan's boolean, and the member's capture record
@@ -99,6 +105,9 @@ CAPTURE_MODEL = 4                                  # the EA's sequence capture r
 ACCOUNT_ROWS_KEY = 'capture_account_rows'          # B58: the plan's boolean; false omits the capture's account rows
 ACCOUNT_ROWS_INPUT = 'Sequence_Export_Account_Rows'
 ACCOUNT_ROWS_FIRST_BUILD = tester_report.RUNTIME_INPUT_FIRST_BUILD[ACCOUNT_ROWS_INPUT]   # B58: the first build that declares it
+HEADLESS_KEY = 'chart_headless'                    # B58 headless: the plan's boolean; true runs the test with the switch on
+HEADLESS_INPUT = 'Chart_Headless'
+HEADLESS_CODE = 'HOLDUP_CHART_HEADLESS'
 FITTED = ('SAMPLE', 'FWD')                         # the weeks an export was fitted on: never captured by a hold-up
 MAX_SNAPSHOT = 1024 * 1024                         # the export's source-inputs.set, as studio_catchup reads it
 SEQUENCE_COLUMNS = ('sequence_id', 'sequence_direction')
@@ -322,6 +331,17 @@ class HoldupRunner(SeedRunner):
                              'the installed EA is %s%s' % (label, ACCOUNT_ROWS_INPUT, ACCOUNT_ROWS_FIRST_BUILD,
                                                           build or 'not a pinned GOAT build, so its inputs are not known', after))
 
+    def _refuse_without_headless_input(self, label, after=''):
+        """B58 headless: only an EA that declares Chart_Headless runs a test with the switch on. An older one runs the startup
+        config without it and its report could not show the switch, so a test asking for it is refused at prepare, and again
+        before its launch, unless the installed EA is a pinned build from B58 on (the pin rule's own build test,
+        studio_tester_report.declares_runtime_input; an unpinned binary's inputs are not known: refused too)."""
+        declared, build = tester_report.declares_runtime_input(self.c.install, HEADLESS_INPUT)
+        if declared is not True:
+            raise ValueError(HEADLESS_CODE + ': %s: chart_headless true needs an EA that declares %s (build B%d or later); '
+                             'the installed EA is %s%s' % (label, HEADLESS_INPUT, tester_report.RUNTIME_INPUT_FIRST_BUILD[HEADLESS_INPUT],
+                                                          build or 'not a pinned GOAT build, so its inputs are not known', after))
+
     def _capture(self, label, alias, nonce, index, source, raw, exposure, start, end, tester, account_rows=True):
         """GOAT-EA#340: one capture test's record and source-inputs snapshot, or a refusal before any write.
 
@@ -388,7 +408,7 @@ class HoldupRunner(SeedRunner):
             label = 'Test %d' % (index + 1)
             if not isinstance(test, dict) or not TEST_KEYS <= set(test) or set(test) - TEST_KEYS - TEST_OPTIONAL:
                 raise ValueError(label + ' requires set_path, set_sha256, window and tester (optional: symbol, period, strategy_ref, '
-                                 'expect_init_refusal, capture, capture_account_rows)')
+                                 'expect_init_refusal, capture, capture_account_rows, chart_headless)')
             # B57 (C4): a JSON boolean only (a string, number or null is malformed); false is an ordinary test.
             expect = test.get(EXPECT_KEY, False)
             if type(expect) is not bool:
@@ -408,6 +428,15 @@ class HoldupRunner(SeedRunner):
                 raise ValueError(CAPTURE_CODE + ': ' + label + ': capture_account_rows applies only to a capture test (capture: true)')
             if not account_rows:
                 self._refuse_without_account_rows_input(label)
+            # B58 headless: the live switch, a JSON boolean too and only on a plain test; true sets Chart_Headless=true.
+            headless = test.get(HEADLESS_KEY, False)
+            if type(headless) is not bool:
+                raise ValueError(HEADLESS_CODE + ': ' + label + ': chart_headless must be true or false, not ' + repr(headless)[:60])
+            if headless and (capture or expect):
+                raise ValueError(HEADLESS_CODE + ': ' + label + ': chart_headless applies only to a plain test (not beside capture '
+                                 'or expect_init_refusal)')
+            if headless:
+                self._refuse_without_headless_input(label)
             strategy_ref = validate_ref(test.get('strategy_ref'), label)
             if not isinstance(test['set_path'], str) or not Path(test['set_path']).is_absolute():
                 raise ValueError(label + ': set_path must be an absolute .set path')
@@ -480,7 +509,8 @@ class HoldupRunner(SeedRunner):
             # identity is unchanged. B58: so is a capture without account rows beside a default capture, whose identity is
             # unchanged.
             identity = sha([variant_id(values), symbol, period, tester['FromDate'], tester['ToDate'], split and split.isoformat(), facts]
-                           + (['capture'] if capture else []) + ([] if account_rows else ['account_rows_off']))
+                           + (['capture'] if capture else []) + ([] if account_rows else ['account_rows_off'])
+                           + (['chart_headless'] if headless else []))   # B58 headless: its own test; a plain test's identity is unchanged
             if identity in identities:
                 raise ValueError(label + ' repeats another test (same values, symbol, period, window and tester)')
             identities.add(identity)
@@ -491,6 +521,8 @@ class HoldupRunner(SeedRunner):
                 capture_record, snapshot = self._capture(label, alias, nonce, index, source, raw, exposure, start, end, tester,
                                                          account_rows)
                 run_values = dict(frozen_values, **capture_record['inputs'])
+            if headless:   # B58 headless: set in this test's startup config only; the .set and its sha stay the frozen bytes
+                run_values = dict(run_values, **{HEADLESS_INPUT: 'true'})
             # [Charts]: every member runs MT5 on GOAT Research, never the monitor profile (studio_research_profile).
             # [TesterInputs]: the frozen values (with a capture test's export inputs), then every input this build declares
             # that the SET omits, pinned to its compiled default. MT5 runs an omitted input at the value the terminal last
@@ -524,6 +556,8 @@ class HoldupRunner(SeedRunner):
                 member['strategy_ref'] = strategy_ref
             if expected is not None:
                 member[EXPECT_KEY] = expected   # B57 (C4): the rule, its EA lines and its alert; only these members carry the key
+            if headless:
+                member[HEADLESS_KEY] = True     # B58 headless: only these members carry the key
             payloads.extend([(set_path, frozen), (config_path, config)])
             if capture_record is not None:
                 # GOAT-EA#340: only capture members carry the key; the snapshot is kept create-only beside the frozen SET.
@@ -556,6 +590,8 @@ class HoldupRunner(SeedRunner):
                                         source_inputs_origin=capture['source_inputs_origin'])
             if capture.get('account_rows'):   # B58: only a capture without account rows says so
                 preview[CAPTURE_KEY]['account_rows'] = capture['account_rows']
+        if member.get(HEADLESS_KEY):    # B58 headless
+            preview[HEADLESS_KEY] = True
         return preview
 
     def prepare(self, batch_id, plan):
@@ -784,12 +820,15 @@ class HoldupRunner(SeedRunner):
         """A pre-B38 EA never starts a hold-up member (goatai#2350 6089668580): its evidence could not be attributed to a
         build (studio_installed_build.refuse_pre_b38). Otherwise the seed checks, then a capture test's snapshot
         (GOAT-EA#340). B58: a capture without account rows starts only while the installed EA still declares the input
-        (an EA updated or rolled back since prepare), refused before anything is staged."""
+        (an EA updated or rolled back since prepare), refused before anything is staged. B58 headless: the same for a test
+        with the switch on."""
         from studio_installed_build import refuse_pre_b38
         refuse_pre_b38(self.c.install)
         started = super()._before_start(spec)
         if (spec.get(CAPTURE_KEY) or {}).get('account_rows') == ACCOUNT_ROWS_OMITTED:
             self._refuse_without_account_rows_input(spec['alias'], '; nothing was started')
+        if spec.get(HEADLESS_KEY):
+            self._refuse_without_headless_input(spec['alias'], '; nothing was started')
         if spec.get(CAPTURE_KEY):
             self._stage_capture(spec)
         return started
@@ -827,8 +866,12 @@ class HoldupRunner(SeedRunner):
         capture = spec.get(CAPTURE_KEY)
         try:
             # GOAT-EA#340: a capture test ran its frozen values plus the capture inputs its config set, so MT5's report must
-            # show exactly those (EA_Desc=<alias>@{mode=EXPORT} and Sequence_Export_*); a plain test is unchanged.
-            checks = tester_report.check(report, values=dict(spec['values'], **capture['inputs']) if capture else spec['values'],
+            # show exactly those (EA_Desc=<alias>@{mode=EXPORT} and Sequence_Export_*); a plain test is unchanged. B58 headless:
+            # a headless test's report must show Chart_Headless=true (never beside a capture).
+            ran = dict(spec['values'], **capture['inputs']) if capture else spec['values']
+            if spec.get(HEADLESS_KEY):
+                ran = dict(ran, **{HEADLESS_INPUT: 'true'})
+            checks = tester_report.check(report, values=ran,
                                          schema=self.c.schema,
                                          expert=Path(self.c.install['ea_relative_path'].replace('\\', '/')).stem,
                                          symbol=tester['Symbol'], period=tester['Period'], from_date=tester['FromDate'],
@@ -882,6 +925,10 @@ class HoldupRunner(SeedRunner):
                 '' if full else '; MT5 history quality was %s, below 100%% real ticks' % report['history_quality_text'],
                 '; account rows not written, as the test asked (%d omitted)' % captured['account_rows_omitted'] if omitted else '')
             extra[CAPTURE_KEY] = captured
+        if spec.get(HEADLESS_KEY):   # B58 headless: said only when the test asked for it
+            summary[HEADLESS_KEY] = True
+            summary['plain'] += ' Ran with the headless live switch on (Chart_Headless=true), as the test asked.'
+            extra[HEADLESS_KEY] = True
         return dict(schema=RESULT_SCHEMA, schema_version=1, status='verified_holdup_test', holdup_id=manifest['batch_id'],
                     alias=spec['alias'], member_id=spec['member_id'], path=str(copy), sha256=report['sha256'],
                     mt5_report_path=str(path), deals_path=str(deals_path), deals_sha256=digest(deals_path),

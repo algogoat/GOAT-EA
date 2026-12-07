@@ -10,7 +10,8 @@
 //   "// B58:begin <item>" ... "// B58:end <item>" block, so nothing changes unmarked; pure deletions are refused, and every
 //   B57 line removed inside a changed hunk is listed verbatim in REMOVED;
 // - the compile closure gains no file (ADDED is empty);
-// - the build ID and marker stay B57's (no B58 assembly yet): the item names no identity line;
+// - the B58 assembly (Claude-Mac goatai#2943 7482523868, B57's pattern) replaces B57's two identity defines with B58's:
+//   the build ID line is the one unmarked change (it names no marker), each B58 line appears once, B57's are in REMOVED;
 // - the controller's v149 input contract is B57's: the new sinput is declared beside the other Sequence_Export_* inputs in
 //   GOAT_SequencePackage.mqh, outside the contract header, so inputs.json and the header pin are B57's; the item moves the
 //   entrypoint's hash (RunAndStoreSet names the input), so main_sha256 is re-pinned;
@@ -105,11 +106,14 @@ const REMOVED={
  // chart-reads: the CID walk's read of another chart (now its liveness stamp, on the marked line).
  'GOAT V1.49.mq5':[
   'if(ChartGetString(cidg_c,CHART_EXPERT_NAME)=="") continue;',
+  // the B58 assembly: B57's two identity defines (B58's replace them; IDENTITY_LINES below).
+  '#define   GOAT_BUILD_ID "V1.49-BETA17-57"','#define   GOAT_BUILD_MARKER "B57"',
   // headless: each B57 line now drawing through a wrapper or behind the switch (section 8 maps each to its marked line).
   ...HEADLESS_REMOVED,
  ],
 };
-// No B58 assembly yet: the tree keeps B57's build ID and marker, each exactly once.
+// The B58 assembly: B58's build ID and marker replace B57's; the build ID line is the one unmarked change, each B58 line once.
+const IDENTITY_LINES=['#define   GOAT_BUILD_ID "V1.49-BETA17-58"','#define   GOAT_BUILD_MARKER "B58"'];
 const B57_IDENTITY_LINES=['#define   GOAT_BUILD_ID "V1.49-BETA17-57"','#define   GOAT_BUILD_MARKER "B57"'];
 const read=f=>fs.readFileSync(path.join(ROOT,f));
 const sha=buf=>crypto.createHash('sha256').update(buf).digest('hex');
@@ -183,14 +187,15 @@ for(const f of CHANGED){
  addedLines[f]=[];addedAt[f]=[];
  for(const {added,removed} of hunks){
   assert.ok(added.length>0,f+': a pure deletion of '+removed+' B57 line(s) is unmarked');
-  for(const n of added){const text=lines[n-1];addedLines[f].push(text);addedAt[f].push(n-1);assert.ok(/B58/.test(text)||inBlock[n-1],f+':'+n+' changed since B57 without a B58 marker: '+text.trim());}
+  for(const n of added){const text=lines[n-1];addedLines[f].push(text);addedAt[f].push(n-1);assert.ok(/B58/.test(text)||inBlock[n-1]||(f==='GOAT V1.49.mq5'&&IDENTITY_LINES.includes(text)),f+':'+n+' changed since B57 without a B58 marker: '+text.trim());}
  }
  assert.deepEqual([...removedLines].sort(),[...(REMOVED[f]||[])].sort(),f+': the B57 lines removed are exactly REMOVED');
 }
 for(const f of Object.keys(REMOVED)) assert.ok(CHANGED.includes(f),'REMOVED names only CHANGED files: '+f);
 {const main=bom(read('GOAT V1.49.mq5').toString('utf8')).split('\r\n');
- for(const l of B57_IDENTITY_LINES) assert.equal(main.filter(x=>x===l).length,1,'B57\'s identity line stays, once (no B58 assembly yet): '+l);
- assert.ok(!main.some(l=>/GOAT_BUILD_(ID|MARKER)/.test(l)&&/B58|BETA17-58/.test(l)),'no B58 identity line before a B58 assembly');}
+ for(const l of IDENTITY_LINES) assert.equal(main.filter(x=>x===l).length,1,'B58\'s identity line, once: '+l);
+ for(const l of B57_IDENTITY_LINES) assert.equal(main.filter(x=>x===l).length,0,'B57\'s identity line is gone: '+l);
+ assert.equal(main.filter(l=>/^#define\s+GOAT_BUILD_(ID|MARKER)\b/.test(l)).length,2,'one build ID and one marker define');}
 checks++;
 
 // 5. account-rows.
@@ -274,7 +279,7 @@ checks++;
   const crA=ls.indexOf('// B58:begin chart-reads'),crB=ls.indexOf('// B58:end chart-reads');   // B58 chart-reads: section 7
   const hlA=ls.indexOf('// B58:begin headless'),hlB=ls.indexOf('// B58:end headless');   // B58 headless: section 8
   const wmA=ls.indexOf('// B58:begin warm'),wmB=ls.indexOf('// B58:end warm');   // B58 warm: section 9
-  assert.deepEqual(addedAt['GOAT V1.49.mq5'].filter(j=>!(j>=crA&&j<=crB)&&!(j>=hlA&&j<=hlB)&&!(j>=wmA&&j<=wmB)&&!/B58 (chart-reads|headless|warm)/.test(ls[j])).map(j=>ls[j]),[l],'the one line is account-rows\' only change to the entrypoint');}
+  assert.deepEqual(addedAt['GOAT V1.49.mq5'].filter(j=>!(j>=crA&&j<=crB)&&!(j>=hlA&&j<=hlB)&&!(j>=wmA&&j<=wmB)&&!/B58 (chart-reads|headless|warm)/.test(ls[j])&&!IDENTITY_LINES.includes(ls[j])).map(j=>ls[j]),[l],'the one line is account-rows\' only change to the entrypoint');}
  checks++;}
 
 // 6. The input contract is B57's: no contract input added or changed, and the pins match the header and entrypoint. The
@@ -311,7 +316,7 @@ checks++;
   '   GoatLiveStampClear(reason); // B58 chart-reads: the stamp goes when the EA leaves the chart'],'outside the block: the walk read, two stamps, the clear');
  const hlA=ls.indexOf('// B58:begin headless'),hlB=ls.indexOf('// B58:end headless');   // B58 headless: section 8
  const wmA=ls.indexOf('// B58:begin warm'),wmB=ls.indexOf('// B58:end warm');   // B58 warm: section 9
- assert.equal(addedAt['GOAT V1.49.mq5'].filter(k=>!(k>=hlA&&k<=hlB)&&!(k>=wmA&&k<=wmB)&&!/B58 (headless|warm)/.test(ls[k])).length,1+(b-a+1)+outside.length,'the entrypoint\'s changes outside headless and warm are account-rows\' line, this block and these four lines');
+ assert.equal(addedAt['GOAT V1.49.mq5'].filter(k=>!(k>=hlA&&k<=hlB)&&!(k>=wmA&&k<=wmB)&&!/B58 (headless|warm)/.test(ls[k])&&!IDENTITY_LINES.includes(ls[k])).length,1+(b-a+1)+outside.length,'the entrypoint\'s changes outside headless and warm are account-rows\' line, this block and these four lines');
  const dg=lines('GOAT_DirectionGuard.mqh'),i=dg.indexOf('#ifdef GOAT_LIVE_STAMPS // B58 chart-reads (GOAT-EA#394): no ChartGetString; an open owner chart whose token matches is alive');
  assert.deepEqual(dg.slice(i,i+5),['#ifdef GOAT_LIVE_STAMPS // B58 chart-reads (GOAT-EA#394): no ChartGetString; an open owner chart whose token matches is alive',
   '      if(chart==chart_id) return true; // B58 chart-reads: never reclaimed on a stamp (Claude-Mac goatai#2943 7470482212)',

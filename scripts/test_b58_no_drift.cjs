@@ -72,14 +72,25 @@ const HEADLESS_REMOVED=[
  'if(!g_GoatStateFailed) Alert("GOAT state file not written ("+GoatStatePath()+", error "+IntegerToString(g_GoatStateWriteError)+"). Adds are frozen until a write succeeds; closes, stops and MLPS continue.");',
  'if(!GoatSetupRead(GoatStatePath(),body)) {Print("GOAT state: ",GoatStatePath()," unreadable; ignored (B49a behaviour)"); return false;}',
  'Print("GOAT state: ",GoatStatePath()," is another version, login, magic or symbol\'s; ignored (B49a behaviour)");',
- // and the single-trade engine's account-state line leaves out the login and balance on a headless chart.
+ // No account property in a log line on a headless chart (Codex 7475127227): the single-trade engine's account-state line
+ // keeps its state, its connection and its reason but leaves out the trade mode, login, balance and trade permission, and the
+ // price-value fallback warning leaves out the deposit currency (HEADLESS_SEGMENTS).
+ 'Print("Single-trade engine: account state ",IntegerToString(b51_state)," (1 demo, 0 unknown, -1 not demo): mode=",IntegerToString(AccountInfoInteger(ACCOUNT_TRADE_MODE)),',
  '" login=",IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN))," balance=",DoubleToString(AccountInfoDouble(ACCOUNT_BALANCE),2)," allowed=",IntegerToString(AccountInfoInteger(ACCOUNT_TRADE_ALLOWED)),',
+ '" account=",AccountInfoString(ACCOUNT_CURRENCY),',
 ];
 // The state file's log name on a headless chart: no account number (the path holds the login).
 const HEADLESS_STATE_NAME='(GoatChartHeadless() ? "magic "+IntegerToString(MAGIC1)+" "+_Symbol : GoatStatePath())';
-// The single-trade engine's account-state fields on a headless chart: none (B57's two Print arguments with the switch off).
-const HEADLESS_ACCOUNT_FIELDS='(GoatChartHeadless() ? "" : " login="+IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN))+" balance="+DoubleToString(AccountInfoDouble(ACCOUNT_BALANCE),2))';
-const B57_ACCOUNT_FIELDS='" login=",IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN))," balance=",DoubleToString(AccountInfoDouble(ACCOUNT_BALANCE),2)';
+// Each account property's log segment on a headless chart: [B58's form, B57's Print arguments]. Headless prints none of it;
+// with the switch off, Print joins B58's one argument into exactly B57's text.
+const HEADLESS_SEGMENTS=[
+ ['" (1 demo, 0 unknown, -1 not demo)",(GoatChartHeadless() ? "" : ": mode="+IntegerToString(AccountInfoInteger(ACCOUNT_TRADE_MODE)))',
+  '" (1 demo, 0 unknown, -1 not demo): mode=",IntegerToString(AccountInfoInteger(ACCOUNT_TRADE_MODE))'],
+ ['(GoatChartHeadless() ? "" : " login="+IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN))+" balance="+DoubleToString(AccountInfoDouble(ACCOUNT_BALANCE),2)+" allowed="+IntegerToString(AccountInfoInteger(ACCOUNT_TRADE_ALLOWED)))',
+  '" login=",IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN))," balance=",DoubleToString(AccountInfoDouble(ACCOUNT_BALANCE),2)," allowed=",IntegerToString(AccountInfoInteger(ACCOUNT_TRADE_ALLOWED))'],
+ ['(GoatChartHeadless() ? "" : " account="+AccountInfoString(ACCOUNT_CURRENCY))',
+  '" account=",AccountInfoString(ACCOUNT_CURRENCY)'],
+];
 // Every B57 line a changed hunk removes, verbatim (trimmed), per file.
 const REMOVED={
  // account-rows: the manifest's sampling block closed on this line; it now closes on the next (marked) line.
@@ -363,7 +374,7 @@ checks++;
   'read only by the accessor; named in the OnInit line\'s text; RunAndStoreSet names it at false');
  // Outside the block: each replaced B57 line, and the twelve inserted lines.
  const outside=ls.map((l,i)=>[i,l]).filter(([i,l])=>(i<a||i>b)&&/B58 headless/.test(l));
- const undo=l=>l.replace(/ \/\/ B58 headless$/,'').replace(/\bGoat([HV]LineCreate)\(/,'$1(').replace('!GoatChartHeadless() && ','').replace('else if(!GoatChartHeadless()) {','else {').replace(HEADLESS_STATE_NAME,'GoatStatePath()').replace(HEADLESS_ACCOUNT_FIELDS,B57_ACCOUNT_FIELDS).trim();
+ const undo=l=>HEADLESS_SEGMENTS.reduce((s,[h,b])=>s.replace(h,b),l).replace(/ \/\/ B58 headless$/,'').replace(/\bGoat([HV]LineCreate)\(/,'$1(').replace('!GoatChartHeadless() && ','').replace('else if(!GoatChartHeadless()) {','else {').replace(HEADLESS_STATE_NAME,'GoatStatePath()').trim();
  const replaced=outside.filter(([,l])=>undo(l)!==l.trim()&&!/^\s*(if\(GoatChartHeadless\(\)\)|if\(!GoatChartHeadless\(\)\) \{|\} \/\/|mode="Chart_Headless)/.test(l));
  assert.deepEqual(replaced.map(([,l])=>undo(l)).sort(),[...HEADLESS_REMOVED].sort(),'each replaced B57 line comes back from one marked line');
  assert.ok(replaced.every(([,l])=>/ \/\/ B58 headless$/.test(l)),'each replaced line ends with its marker');

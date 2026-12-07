@@ -1151,7 +1151,7 @@ class SEQUENCE
       {
          lastFallbackWarn = fallbackKey;
          Print("PriceValuePerPointPerLot WARNING: using final fallback 1.0 for sym=",_Symbol,
-               " account=",AccountInfoString(ACCOUNT_CURRENCY),
+               (GoatChartHeadless() ? "" : " account="+AccountInfoString(ACCOUNT_CURRENCY)), // B58 headless
                " tickValue=",DoubleToString(tv,6),
                " tickSize=",DoubleToString(ts,6));
       }
@@ -10115,8 +10115,8 @@ bool GoatSingleAccountWatch()
    string b51_why="";
    int    b51_state=GoatSingleAccountState(b51_why);
    if(b51_state!=b51_last)
-      Print("Single-trade engine: account state ",IntegerToString(b51_state)," (1 demo, 0 unknown, -1 not demo): mode=",IntegerToString(AccountInfoInteger(ACCOUNT_TRADE_MODE)),
-            (GoatChartHeadless() ? "" : " login="+IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN))+" balance="+DoubleToString(AccountInfoDouble(ACCOUNT_BALANCE),2))," allowed=",IntegerToString(AccountInfoInteger(ACCOUNT_TRADE_ALLOWED)), // B58 headless
+      Print("Single-trade engine: account state ",IntegerToString(b51_state)," (1 demo, 0 unknown, -1 not demo)",(GoatChartHeadless() ? "" : ": mode="+IntegerToString(AccountInfoInteger(ACCOUNT_TRADE_MODE))), // B58 headless
+            (GoatChartHeadless() ? "" : " login="+IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN))+" balance="+DoubleToString(AccountInfoDouble(ACCOUNT_BALANCE),2)+" allowed="+IntegerToString(AccountInfoInteger(ACCOUNT_TRADE_ALLOWED))), // B58 headless
             " connected=",IntegerToString(TerminalInfoInteger(TERMINAL_CONNECTED))," ",b51_why);
    b51_last=b51_state;
    if(b51_state==GOAT_ACCOUNT_NOT_DEMO) {GoatSingleAccountRemove(b51_why); return true;}

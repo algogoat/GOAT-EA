@@ -145,8 +145,16 @@ assert.ok(files.includes('GOATEADeviceActivation.mqh')&&files.length>10,'the com
 
 // 4. No log call names the account; the state file's log lines take the headless name.
 const HEADLESS_STATE_NAME='(GoatChartHeadless() ? "magic "+IntegerToString(MAGIC1)+" "+_Symbol : GoatStatePath())';
-const HEADLESS_ACCOUNT_FIELDS='(GoatChartHeadless() ? "" : " login="+IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN))+" balance="+DoubleToString(AccountInfoDouble(ACCOUNT_BALANCE),2))';
-const FORBIDDEN=/\b(ACCOUNT_LOGIN|ACCOUNT_NAME|ACCOUNT_BALANCE|ACCOUNT_EQUITY|AccNum|login|g_GOATDeviceActivationAccountId|user_code|verification_url|GoatStatePath|GoatCidGuardClaimPath|GoatChildMagicSalt|GoatStateText|GoatStatusText)\b/;
+// Each account property's log segment, as B58 writes it: nothing on a headless chart (Codex 7475127227: no trade mode or
+// trade permission either), B57's text with the switch off. The same list as scripts/test_b58_no_drift.cjs HEADLESS_SEGMENTS.
+const HEADLESS_SEGMENTS=[
+ '" (1 demo, 0 unknown, -1 not demo)",(GoatChartHeadless() ? "" : ": mode="+IntegerToString(AccountInfoInteger(ACCOUNT_TRADE_MODE)))',
+ '(GoatChartHeadless() ? "" : " login="+IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN))+" balance="+DoubleToString(AccountInfoDouble(ACCOUNT_BALANCE),2)+" allowed="+IntegerToString(AccountInfoInteger(ACCOUNT_TRADE_ALLOWED)))',
+ '(GoatChartHeadless() ? "" : " account="+AccountInfoString(ACCOUNT_CURRENCY))',
+];
+const blankSegments=a=>HEADLESS_SEGMENTS.reduce((s,h)=>s.split(h).join(h.startsWith('"')?'" (1 demo, 0 unknown, -1 not demo)",""':'""'),a);
+// Any account property at all (AccountInfo*, ACCOUNT_*), and the named account values.
+const FORBIDDEN=/\b(ACCOUNT_[A-Z_]+|AccountInfo(?:Integer|Double|String)|ACCOUNT_LOGIN|ACCOUNT_NAME|ACCOUNT_BALANCE|ACCOUNT_EQUITY|AccNum|login|g_GOATDeviceActivationAccountId|user_code|verification_url|GoatStatePath|GoatCidGuardClaimPath|GoatChildMagicSalt|GoatStateText|GoatStatusText)\b/;
 // One log call names the login and is out of a headless chart's reach: the read-only Studio monitor's idle-worker diagnostic
 // (GoatTimerBody, inside if(g_GoatStudioReadOnlyMonitor)). OnInit refuses Studio_ReadOnlyMonitor unless the chart runs as
 // Optimization Studio (Operation_Batch), and GoatChartHeadless() is false there (scripts/test_b58_no_drift.cjs section 8).
@@ -165,9 +173,9 @@ let MONITOR_BLOCK=null;
  for(const f of files){const t=strip(read(f));
   for(const m of codeOnly(t).matchAll(/(^|[^\w.])(Print|PrintFormat|Alert)\s*\(/g)){
    const open=m.index+m[0].length-1;calls++;
-   const a=args(t,open),bare=a.split(HEADLESS_STATE_NAME).join('"state"').split(HEADLESS_ACCOUNT_FIELDS).join('""'),code=bare.replace(/"(?:[^"\\\n]|\\.)*"/g,'""');
+   const a=args(t,open),bare=blankSegments(a.split(HEADLESS_STATE_NAME).join('"state"')),code=bare.replace(/"(?:[^"\\\n]|\\.)*"/g,'""');
    if(a.includes(HEADLESS_STATE_NAME))state.push(f+':'+lineOf(t,open));
-   if(a.includes(HEADLESS_ACCOUNT_FIELDS))fields.push(f+':'+lineOf(t,open));
+   const segs=HEADLESS_SEGMENTS.filter(h=>a.includes(h)).length;if(segs)fields.push(f+':'+lineOf(t,open)+' x'+segs);
    if(!FORBIDDEN.test(code)&&!/ea-connect/.test(bare))continue;
    const where=f+':'+lineOf(t,open)+' ('+((code.match(FORBIDDEN)||['ea-connect'])[0])+')';
    if(f==='GOAT V1.49.mq5'&&a.trim().startsWith(MONITOR_ONLY)&&open>MONITOR_BLOCK[0]&&open<MONITOR_BLOCK[1])exempt.push(where);else hits.push(where);}}
@@ -176,15 +184,34 @@ let MONITOR_BLOCK=null;
  assert.ok(calls>=200,'the closure\'s log calls are read ('+calls+')');
  assert.equal(state.length,4,'the state file\'s four log lines (flush ok, flush failed, unreadable, another version\'s) take the headless name: '+state.join(', '));
  assert.ok(state.every(s=>s.startsWith('GOAT V1.49.mq5:')),'all in the entrypoint');
- assert.equal(fields.length,1,'the single-trade engine\'s account-state line leaves out login and balance on a headless chart: '+fields.join(', '));
- assert.ok(unit(main,'bool GoatSingleAccountWatch()').includes(HEADLESS_ACCOUNT_FIELDS),'it is GoatSingleAccountWatch\'s');
+ assert.deepEqual(fields.map(s=>s.replace(/:\d+ /,' ')),['GOAT V1.49.mq5 x1','GOAT V1.49.mq5 x2'],
+  'two log calls carry account segments: the price-value fallback warning (currency) and the account-state line (mode, login, balance, permission): '+fields.join(', '));
+ assert.ok(HEADLESS_SEGMENTS.slice(0,2).every(h=>unit(main,'bool GoatSingleAccountWatch()').includes(h)),'the account-state line is GoatSingleAccountWatch\'s');
+ assert.ok(main.includes('Print("PriceValuePerPointPerLot WARNING: using final fallback 1.0 for sym=",_Symbol,\n               '+HEADLESS_SEGMENTS[2]+','),'the currency segment is the fallback warning\'s');
  ok();}
-{const c={GoatChartHeadless:()=>true,IntegerToString:v=>String(Math.trunc(Number(v))),DoubleToString:(v,d)=>Number(v).toFixed(d),
-  AccountInfoInteger:()=>LOGIN,AccountInfoDouble:()=>100250.5,ACCOUNT_LOGIN:0,ACCOUNT_BALANCE:1};
+// The two full log records, run with synthetic account properties: headless, exactly the generic status; switch off, exactly
+// what B57's own Print arguments give (the B57 form of each segment is put back and run in the same context).
+{const B57=[['" (1 demo, 0 unknown, -1 not demo)",(GoatChartHeadless() ? "" : ": mode="+IntegerToString(AccountInfoInteger(ACCOUNT_TRADE_MODE)))',
+             '" (1 demo, 0 unknown, -1 not demo): mode=",IntegerToString(AccountInfoInteger(ACCOUNT_TRADE_MODE))'],
+            [HEADLESS_SEGMENTS[1],'" login=",IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN))," balance=",DoubleToString(AccountInfoDouble(ACCOUNT_BALANCE),2)," allowed=",IntegerToString(AccountInfoInteger(ACCOUNT_TRADE_ALLOWED))'],
+            [HEADLESS_SEGMENTS[2],'" account=",AccountInfoString(ACCOUNT_CURRENCY)']];
+ const K={ACCOUNT_LOGIN:0,ACCOUNT_TRADE_MODE:32,ACCOUNT_TRADE_ALLOWED:33,ACCOUNT_BALANCE:37,ACCOUNT_CURRENCY:36,TERMINAL_CONNECTED:6};
+ const PROPS={0:LOGIN,32:0,33:1};
+ const c={...K,GoatChartHeadless:()=>true,IntegerToString:v=>String(Math.trunc(Number(v))),DoubleToString:(v,d)=>Number(v).toFixed(d),
+  AccountInfoInteger:k=>PROPS[k],AccountInfoDouble:k=>(k===37?100250.5:0),AccountInfoString:k=>(k===36?'USD':''),TerminalInfoInteger:k=>(k===6?1:0),
+  b51_state:1,b51_why:'',_Symbol:'EURGBP',tv:1,ts:0.00001};
  vm.createContext(c);
- assert.equal(vm.runInContext(HEADLESS_ACCOUNT_FIELDS,c),'','headless: no login, no balance');
+ const t=strip(main),rec=head=>{const k=t.indexOf(head);assert.ok(k>=0&&t.indexOf(head,k+1)<0,'one '+head);return args(t,k+'Print'.length);};
+ const run=a=>vm.runInContext('['+a+"].join('')",c),b57=a=>run(B57.reduce((s,[h,b])=>s.split(h).join(b),a));
+ const state=rec('Print("Single-trade engine: account state "'),fallback=rec('Print("PriceValuePerPointPerLot WARNING');
+ assert.equal(run(state),'Single-trade engine: account state 1 (1 demo, 0 unknown, -1 not demo) connected=1 ','headless: the state, its meaning, the connection and the reason; no account property');
+ assert.equal(run(fallback),'PriceValuePerPointPerLot WARNING: using final fallback 1.0 for sym=EURGBP tickValue=1.000000 tickSize=0.000010','headless: the fallback warning without the deposit currency');
+ for(const s of [run(state),run(fallback)])assert.ok(!new RegExp('mode=|allowed=|login|balance|account=|USD|'+LOGIN+'|100250').test(s),'no account property in a headless record: '+s);
  c.GoatChartHeadless=()=>false;
- assert.equal(vm.runInContext(HEADLESS_ACCOUNT_FIELDS,c),' login='+LOGIN+' balance=100250.50','switch off: B57\'s text (Print joins its arguments with nothing between)');
+ assert.equal(run(state),'Single-trade engine: account state 1 (1 demo, 0 unknown, -1 not demo): mode=0 login='+LOGIN+' balance=100250.50 allowed=1 connected=1 ','switch off: B57\'s record');
+ assert.equal(run(state),b57(state),'switch off: byte for byte what B57\'s Print arguments give');
+ assert.equal(run(fallback),'PriceValuePerPointPerLot WARNING: using final fallback 1.0 for sym=EURGBP account=USD tickValue=1.000000 tickSize=0.000010','switch off: B57\'s warning');
+ assert.equal(run(fallback),b57(fallback),'switch off: byte for byte what B57\'s Print arguments give');
  ok();}
 {const c={GoatChartHeadless:()=>true,IntegerToString:v=>String(Math.trunc(Number(v))),AccountInfoInteger:()=>LOGIN,ACCOUNT_LOGIN:0,MAGIC1:4242,_Symbol:'EURUSD'};
  vm.createContext(c);
@@ -197,4 +224,4 @@ let MONITOR_BLOCK=null;
 
 console.log('headless_status_only: '+passed+' checks passed (activation card: the status line only; other prompts: the heading; '+
  'one non-literal heading, diverted; no reachable log call names an account; four state log lines name magic and symbol and '+
- 'the account-state line drops login and balance when headless)');
+ 'the account-state line and the price-value fallback warning carry no account property when headless, run as full records)');

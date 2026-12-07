@@ -1,0 +1,90 @@
+{
+  "schema": "goat-forward-candidate-identity-v1",
+  "version": "1.49",
+  "build_id": "V1.49-BETA17-58",
+  "build_marker": "B58",
+  "source_base": "63b7876c2f28c2ee0543aaa730b0088c94ed802f",
+  "consolidates": [
+    "B58.r",
+    "B58.c",
+    "B58.h",
+    "B58.w"
+  ],
+  "consolidated_heads": {
+    "B58.r": {
+      "change": "account-rows (loser-backcast prereg section 8 item 6): the sinput Sequence_Export_Account_Rows (default true = B57's capture); false leaves account.csv's rows out of a sequence capture, writes the header only and records the omitted count; the controller pin is required only where the EA declares it (#389, no EA source). No trading path",
+      "pr": "algogoat/GOAT-EA#387 (claude-pc/b57-account-skip), follow-up #389 (no EA source)",
+      "coordination": "algogoat/goatai#2943 7397144052; second reader GOAT-EA#387 7401910136"
+    },
+    "B58.c": {
+      "change": "chart-reads (B58 item 1, PR 1): the CID walk and the direction guard read a liveness stamp (a temporary global variable), not ChartGetString on another chart; the direction guard never reclaims an owner on a stamp, and GlobalVariableTemp is checked before Set",
+      "pr": "algogoat/GOAT-EA#395 (claude-pc/b58-liveness)",
+      "coordination": "algogoat/goatai#2943 7469552948 (B58), 7470482212 (no reclaim on a stamp); Codex clear 7473324653"
+    },
+    "B58.h": {
+      "change": "headless (B58 item 1, PR 2): the append-only sinput Chart_Headless (default false = B57's behaviour). On a live chart that is not Dash or Batch, no main-thread-waiting chart call is reachable from OnTick, OnTimer, OnTradeTransaction or OnChartEvent; status goes to the log only, without login or balance",
+      "pr": "algogoat/GOAT-EA#396 (claude-pc/b58-headless)",
+      "coordination": "algogoat/goatai#2943 7470056613 (ruling B), 7473989594; Codex clear 7476340361 at 4530bd6"
+    },
+    "B58.w": {
+      "change": "warm (B58 item 2, PR 3): with Chart_Headless on, OnInit warms every root indicator handle (100 ms poll, 30 s cap); a handle still cold leaves its slot (INVALID_HANDLE) until BarsCalculated covers every bar its roots read, rechecked in the timer; no root copies a cold handle",
+      "pr": "algogoat/GOAT-EA#397 (claude-pc/b58-warm)",
+      "coordination": "algogoat/goatai#2943 7475662419, 7477928356; Codex clear 7482290172"
+    }
+  },
+  "change": "B57 (V1.49-BETA17-57) plus account-rows (GOAT-EA#387), chart-reads (#395), headless (#396) and warm (#397), with its own identity (GOAT-EA#398; B58 plan goatai#2943 7469552948, merges approved 7482523868). It differs from B57 in six files, every changed line marked B58 or inside a B58 block, the two identity lines apart (scripts/test_b58_no_drift.cjs); the input header is B57's. With Chart_Headless off (its default) and Sequence_Export_Account_Rows at its default, every trading path is B57's. Not yet run: the 16x2 deal comparison against B57 with the switch on comes first, then Claude-Mac's install ruling for 09/10.",
+  "supersedes_candidate": null,
+  "sources": {
+    "Dashboard.mqh": "361d3b2e1703fabb7b0706f16ed8b5433b3a7ae4241d55fb63b17caffa16ea63",
+    "GOAT V1.49.mq5": "bea9240feb9765ca9cbd0276c79be20168db2d1bb13d5eddda1eba1a6645aeea",
+    "GOAT_DashboardAILaunchPolicy.mqh": "835a1e98906353fed9b6f3f668b6a4e2f5c1f1381fbd2de33dc6b70579f920c8",
+    "GOAT_DashboardOverview.mqh": "f7011e51e21ffe25a026d24cab548713c7bb9095d46d6e210efe62c56e3284ad",
+    "GOAT_DirectionGuard.mqh": "bbbcb1edba862a156c93320be62324f0c0062a0af1d6b1d49f54044ef8450540",
+    "GOAT_DirectionGuardCore.mqh": "dc46e1c6f1deef1414af73126fbd58098ae32ac54cbf163565a9d2ee4d602f78",
+    "GOAT_Inputs_Definitions.mqh": "e3490885868ea81ba679a59daf0097f3e878a62282bb243f62967a6c04a08fca",
+    "GOAT_NYClock.mqh": "3b125df92a25a8b557d9ae38f62eea2d335fbb0ec7a19f6ec7a8c6873c77c0ca",
+    "GOAT_SequenceExport.mqh": "5eece39bcab7ab268ad6e3c8034a357f204ce27219b657ba5c2cfcb647204cb6",
+    "GOAT_SequenceHostIO.mqh": "fbde0abaa7d1f9bca3318f2707b2d278581c2887dea419fe5495146004c1d9d9",
+    "GOAT_SequencePackage.mqh": "d77fe49febf724f7e35e314c0a7dfd180ba10b5a2091ce54a3d931f80286122f",
+    "GOATAIWireV2.mqh": "14a1f0f2ae0baf65494fea67df0d8efc26ce547cd346fbbc47d3264d00006c90",
+    "GOATBatchCancelOrigin.mqh": "03a24684cf7c0e4e6dac7ef2ccce661a228a2bae10ff2f56ad72d722fd74f0f1",
+    "GOATDeploymentDiagnostics.mqh": "e6ccb9439213cc8eff31b5a0a4783bfe6c408571cf74298ef87d28c34b071c2f",
+    "GOATEADeviceActivation.mqh": "71f3956405b599911ff70dd37c981a820b859b5b312a5ea363c94d617d43a17b",
+    "GOATEvidenceEnd.mqh": "c4765e143bf005cd326b8e388639fb90f34ac9fc99a89c77334b3b561e15ec7f",
+    "GOATLicenseInitRetry.mqh": "e8ebe975238350d7838791eccb0e1cd844a13dd0f73c9d5765e13425fc192379",
+    "GOATOptimizationInputs.mqh": "a908ff7152217f4936d7e38ad69b97735999e8766448c6296caae74ae9057b53",
+    "GOATPortfolioChildAudit.mqh": "d643f5991b0187453e0f10ea0ddfed67ba2905a820935d697cae25ebf7fc8038",
+    "GOATPortfolioSetupControl.mqh": "d1cd09294c88b29a37acdd75223a73ba7cf88a1b36593d3f68b64e5fa1aace86",
+    "GOATSetupControl.mqh": "b4ac1c18c6f4a19b67acd513994cfc76baaa39d0f6f60bfbaf48a074988b6d70",
+    "GOATStudioBridge.mqh": "3d3b314d74d9f9e6031be0be2f2964dbda5234ebda3222b05bd6a0f8a3d196c6",
+    "GOATStudioCompletion.mqh": "94395d1c2729378df724aaa03a652e2cbafc3888d1b5353fa32b5df314fd5f47",
+    "GOATStudioControlFeedback.mqh": "50d8cad0d64b7730ed90b7e4b692cf74530dcb8952ff5aa3914dbb16be1934ca",
+    "GOATStudioDispatch.mqh": "a8292c3f1fb8c48288880a2389f74d4eb5134cbae6237efda8d22b7168838250",
+    "GOATStudioDraftDisplayPolicy.mqh": "5626e0d51afffc9e74116de3daf8805c3d9f057eaaefa1565f26473e9106c226",
+    "GOATStudioExportDates.mqh": "ed5fe016c3beaf75632a11a1f2142b69239a2e5055d638cb4922c5d055195358",
+    "GOATStudioNative.mqh": "1fa4458dc58f13bc9113232d35c596f95f2da360b59a50ba194b5fe6eed04c56",
+    "GOATStudioQueueList.mqh": "924592b9ad494f23b3cd0a6c8c8c33c580a874308ffc781ee4772351d3a2d4e0",
+    "GOATStudioRecovery.mqh": "8280f8d3194075183b087061d6d4d0193b4d9c3db5db7b2d99fca845032c3993",
+    "GOATStudioRecoveryFiles.mqh": "ed3192689d9e7f02ca05c8034caf82778989ab5a8481372ca8e46c64610220c8",
+    "GOATStudioSettingCompare.mqh": "99126703a7dfc403c91badeadc4028174efe714cfb581642f00a7d952081a4ab",
+    "GOATStudioSettingTypes.mqh": "2b560a5b7c8a773797cfc0cebf13856229bf6b62e7a59735954f632b2811bebc",
+    "GOATStudioSettingValues.mqh": "8483511a7e9a7498d268c95923342f620a8a6de6eaffa7afcd8d228c8daadabf",
+    "GOATStudioUI.mqh": "88313c21db89bb0293619191eb988503c3aa1b06dcf2cd26bfb822f666d8666a",
+    "GOATStudioWorkers.mqh": "5ef12818f142840e9f6964caa0a231fff6d1a2742ceca1ed0c6449d5a42640e2",
+    "GOATTesterStopConfirm.mqh": "796cd047c12d633bef8616ae63b356f265a87efebc50f6651d3a2a2f7afd3732",
+    "MTTester.mqh": "a86dbdee543c944357ca45f28c69f4f01e247138d14a879eec5ad04f74c3b179",
+    "NewsBiasFilter.mqh": "d0aa07a7e8dbe1c64a90d8e3b43293428a0eff398e47987c28ce270eb4b50285",
+    "Optimizer.mqh": "0f21071b8418b0ef32663c5d7a3ee4b9807989000e1d435104065c6f6bd729c0",
+    "Tester.mqh": "e8f8203c4e8a7c665b1ff4b79a12209ce358d79bb716cb69bbbc8b9b1bd01842",
+    "XmlProcessor.mqh": "e14aa19184844308df6c959f138e143605da2ae38dc07a50ad639afc554e2fbb"
+  },
+  "binary": {
+    "name": "GOAT V1.49.ex5",
+    "sha256": "b3a654c1f2e3df6262b73fed729e17de3444487c49c328abbe1572d42807e9fb",
+    "bytes": 2736128
+  },
+  "compile": "compile-receipt.json",
+  "native_qualified": false,
+  "customer_delivery": false,
+  "dependencies": "External MT5 include/resource qualification and native execution remain unproven; compile is not admission. No externals manifest is recorded for this candidate, so no trading-equivalence certificate can name it yet."
+}

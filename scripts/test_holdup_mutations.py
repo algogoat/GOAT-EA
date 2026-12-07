@@ -94,7 +94,7 @@ MUTATIONS = [
     ('a capture id re-run after its native capture', HOLDUP,
      "        if capture and (self._pending(capture) / 'run.csv').exists():", "        if False:"),
     ("a capture test's report read against the frozen values only", HOLDUP,
-     "values=dict(spec['values'], **capture['inputs']) if capture else spec['values']", "values=spec['values']"),
+     "ran = dict(spec['values'], **capture['inputs']) if capture else spec['values']", "ran = spec['values']"),   # B58 headless: the values the report is read against are named first
     ('a unit of another attempt accepted', HOLDUP,
      "        if not sequence or sequence['run_id'] != capture['capture_id']:", "        if not sequence:"),
     ('a capture of another window accepted', HOLDUP,

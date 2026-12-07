@@ -1,12 +1,22 @@
-// B58 source check v1: no call that waits on a chart's queue is reachable from the trading path (goatai#2943, Claude-Mac
-// Amendment 2 item 1; design: claude-pc-ops research/freeze-cause-1205/source-analysis.md section 3).
+// B58 source check v2: no call that waits on the terminal's main thread is reachable from the trading path (goatai#2943,
+// Claude-Mac 7469552948 item 1; scope ruled 7469700707 (b) and 7470056613; design: claude-pc-ops
+// research/freeze-cause-1205/source-analysis.md section 3).
 //
-// ALLOWLIST-SHAPED. From the trading entry points (OnTick, OnTimer, OnChartEvent, OnTradeTransaction) only these may be
-// reached: builtins classified "free" (measured not to wait, T3 probe), "trade" (MQL5 Trade Functions, allowed by the
-// ruling) or "pure" (language/math/string/array/conversion/time builtins). Anything else reached FAILS:
-// - "forbidden": waits on a chart's queue (MQL5 reference "synchronous", or the probe saw it wait);
-// - "throttled": a queued chart write (ObjectSet*, ChartRedraw, ...): trading charts run headless, so none may be reached;
-// - "unclassified": a builtin or DLL import with no row in the table, or a member call the parser cannot resolve.
+// From the trading entry points (OnTick, OnTimer, OnChartEvent, OnTradeTransaction) every builtin reached is classed by
+// the table (scripts/no_chart_queue_reads.json):
+// - GATE: a reachable site FAILS.
+//   - "forbidden": waits on the terminal's main thread. Claude-Mac's item 1 list (ChartGetString, ChartGetInteger,
+//     ObjectsTotal, ObjectGet*, ObjectName, ChartSymbol, ChartPeriod, ChartIndicatorsTotal) and every call a probe saw
+//     in the main-thread wait (MT5 6380, T2 passes 2 and 3: ObjectFind, ObjectsDeleteAll, EventChartCustom; the 12-05
+//     probe: ChartWindowFind, ChartXYToTimePrice).
+//   - "unresolved": a member call the parser cannot resolve (it could be anything).
+// - REPORT ONLY: listed with its chains, never FAILS.
+//   - "throttled": a queued chart write that polls with a timed sleep while the main thread is held (pass 3: ObjectSet*,
+//     ChartRedraw, ObjectCreate, ObjectDelete; ruling 7470056613, pass 4 with B59).
+//   - "bounded": a series read (item 2): free on a built series, a stall that returns on an unbuilt one (pass 2).
+//   - "unclassified": a builtin or DLL import with no row, or a row outside items 1 and 2 not measured on 6380.
+// - ALLOWED (silent): "free" (measured not to wait), "trade" (MQL5 Trade Functions), "pure" (language, math, string,
+//   array, conversion and time builtins).
 // A call is not followed only when a guard-allowlist entry cuts it: each entry names its guard by file:line and exact text,
 // and the check fails when that text is no longer at that line (drift) or no longer controls the cut call.
 //
@@ -26,7 +36,7 @@
 //
 // Usage: node scripts/test_no_chart_queue_reads.cjs [--root DIR] [--main FILE] [--data FILE] [--include DIR]
 //        [--report FILE.json] [--verbose]
-// Exit code: 0 = PASS, 1 = FAIL (violations, guard drift or an unresolved call), 2 = the check itself broke.
+// Exit code: 0 = PASS, 1 = FAIL (a gate site, guard drift or an unresolved call), 2 = the check itself broke.
 'use strict';
 const fs=require('node:fs'),path=require('node:path');
 
@@ -1081,6 +1091,10 @@ function applyGuards(T,M,guards,rawLines,classesExcluded,problems){
 }
 
 // ------------------------------------------------------------------------------------------------------------ walk
+// v2 classes (rulings 7469700707 (b) and 7470056613): the gate FAILS, report-only classes are listed, allowed ones are silent.
+const GATE=['forbidden','unresolved'],REPORT=['throttled','bounded','unclassified'];
+const CLASS_ORDER={forbidden:0,unresolved:1,throttled:2,bounded:3,unclassified:4};
+const ALLOWED=new Set(['free','trade','pure']);
 function main(){
  const OPT=parseArgs(process.argv);
  const DATA=JSON.parse(fs.readFileSync(OPT.data,'utf8'));
@@ -1093,6 +1107,8 @@ function main(){
  buildSites(T,M);
  const table=DATA.classification||{};
  const builtinNames=new Set(Object.keys(table));
+ // v2: a row with a class the check does not know breaks the check (a typo must never read as allowed or as report only)
+ for(const [name,row] of Object.entries(table))if(!CLASS_ORDER.hasOwnProperty(row.class)&&!ALLOWED.has(row.class))throw new Error('table row '+name+': unknown class '+row.class);
  const problems=[];
  const guardList=(DATA.guards&&DATA.guards[OPT.main])||[];
  const excluded=new Set();
@@ -1146,7 +1162,7 @@ function main(){
      else{api=tg.unresolved;cls='unresolved';src=tg.why;}
      if(tg.builtin){reachedBuiltins.set(api,(reachedBuiltins.get(api)||0)+1);}
      if(tg.dll){reachedDll.set(api+' ('+cls+')',(reachedDll.get(api+' ('+cls+')')||0)+1);}
-     if(cls==='free'||cls==='trade'||cls==='pure')continue;
+     if(ALLOWED.has(cls))continue;
      const vk=api+'|'+loc(tk)+'|'+viaText(s.via);
      let v=violations.get(vk);
      if(!v){v={api,class:cls,source:src,inferred:!!(table[api]&&table[api].inferred),file:tk.file,line:tk.line,via:s.via?s.via.map(x=>({name:x.name,file:x.file,line:x.line})):[],function:label(f,node.ctx),fnId:f.id,roots:{},cost:{},dll:!!tg.dll};violations.set(vk,v);}
@@ -1156,10 +1172,9 @@ function main(){
   }
  }
  // ---------------------------------------------------------------- report
- const order={forbidden:0,throttled:1,unclassified:2,unresolved:3};
- const V=[...violations.values()].sort((a,b)=>(order[a.class]-order[b.class])||a.api.localeCompare(b.api)||a.file.localeCompare(b.file)||a.line-b.line);
+ const V=[...violations.values()].sort((a,b)=>(CLASS_ORDER[a.class]-CLASS_ORDER[b.class])||a.api.localeCompare(b.api)||a.file.localeCompare(b.file)||a.line-b.line);
  const lines=[];const say=s=>lines.push(s);
- say('B58 source check v1: no chart-queue wait reachable from '+roots.join(', ')+' ('+OPT.main+')');
+ say('B58 source check v2: no main-thread wait reachable from '+roots.join(', ')+' ('+OPT.main+')');
  say('closure: '+PP.files.length+' files ('+PP.files.filter(f=>f.startsWith('Include/')).length+' external), '+M.funcs.length+' function bodies, '+M.classes.size+' classes/structs, '+T.length+' tokens after expansion');
  say('guards: '+guardList.length+' allowlist entries ('+cuts.length+' call-site cuts, '+excluded.size+' excluded classes: '+[...excluded].join(', ')+')');
  for(const r of missingRoots)say('note: root '+r+' is not defined in '+mainFile);
@@ -1168,14 +1183,14 @@ function main(){
  const byClass={};for(const v of V){v.approxOnly=Math.min(...Object.values(v.cost))>0;(byClass[v.class]=byClass[v.class]||[]).push(v);}
  const chainText=(ch)=>ch.map((x,i)=>(i?(x.approx?' ~> ':' -> '):'')+x.fn+(x.at?' @'+x.at:'')).join('');
  say('');say('Legend: "->" a resolved call; "~>" an over-approximate edge (unknown receiver, override in a descendant, delete through a base pointer); "~" before a site: reached only through such edges.');
- for(const cls of ['forbidden','throttled','unclassified','unresolved']){
+ for(const cls of [...GATE,...REPORT]){
   const list=byClass[cls]||[];if(!list.length)continue;
-  say('');say(cls.toUpperCase()+' calls reachable from the roots: '+list.length+' site(s) ('+list.filter(v=>!v.approxOnly).length+' on a fully resolved chain)');
+  say('');say(cls.toUpperCase()+(GATE.includes(cls)?' (gate)':' (report only)')+' calls reachable from the roots: '+list.length+' site(s) ('+list.filter(v=>!v.approxOnly).length+' on a fully resolved chain)');
   const byApi=new Map();for(const v of list){if(!byApi.has(v.api))byApi.set(v.api,[]);byApi.get(v.api).push(v);}
   for(const [api,vs] of byApi){
    const rootCount={};for(const v of vs)for(const r of Object.keys(v.roots))rootCount[r]=(rootCount[r]||0)+1;
    say('  '+api+': '+vs.length+' site(s) ['+Object.entries(rootCount).map(([r,c])=>r+' '+c).join(', ')+']'+(vs[0].source?'  -- '+vs[0].source:''));
-   const detail=OPT.verbose||cls==='forbidden'||cls==='throttled'||cls==='unresolved';
+   const detail=OPT.verbose||GATE.includes(cls);
    const shown=detail?vs:vs.slice(0,3);
    for(const v of shown){
     say('    '+(v.approxOnly?'~ ':'')+v.file+':'+v.line+viaText(v.via)+'  in '+v.function+'  roots: '+Object.keys(v.roots).join(',')+(v.inferred?'  [class inferred]':''));
@@ -1185,9 +1200,11 @@ function main(){
    if(shown.length<vs.length)say('    ... '+(vs.length-shown.length)+' more (--verbose)');
   }
  }
- const fail=V.length>0||problems.length>0||missingRoots.length===roots.length;
+ const gate=V.filter(v=>GATE.includes(v.class));
+ const fail=gate.length>0||problems.length>0||missingRoots.length===roots.length;
  say('');
- say((fail?'FAIL':'PASS')+': '+V.length+' violation site(s) ('+['forbidden','throttled','unclassified','unresolved'].map(c=>c+' '+((byClass[c]||[]).length)).join(', ')+'), '+problems.length+' guard problem(s)');
+ say((fail?'FAIL':'PASS')+': '+gate.length+' gate site(s) ('+GATE.map(c=>c+' '+((byClass[c]||[]).length)).join(', ')+'); report only: '+
+  REPORT.map(c=>c+' '+((byClass[c]||[]).length)).join(', ')+'; '+problems.length+' guard problem(s)');
  console.log(lines.join('\n'));
  if(OPT.report){
   const calledAnywhere=new Map();
@@ -1195,6 +1212,7 @@ function main(){
   const dllCalled=new Map();
   for(const f of M.funcs)for(const s of f.sites)if((s.kind==='free'||s.kind==='global'||s.kind==='qual')&&PP.imports.has(s.name)&&!M.freeFuncs.has(s.name))dllCalled.set(PP.imports.get(s.name).lib+'::'+s.name,(dllCalled.get(PP.imports.get(s.name).lib+'::'+s.name)||0)+1);
   fs.writeFileSync(OPT.report,JSON.stringify({result:fail?'FAIL':'PASS',main:OPT.main,roots,files:PP.files,problems,notes:PP.notes,
+   gateSites:gate.length,sitesByClass:Object.fromEntries([...GATE,...REPORT].map(c=>[c,(byClass[c]||[]).length])),
    guards:cuts.map(c=>({id:c.entry.id,used:c.used})),excludedClasses:[...excluded],
    violations:V.map(v=>({...v,callers:[...(callers.get(v.fnId)||[])]})),reachedBuiltins:Object.fromEntries([...reachedBuiltins].sort()),
    reachedDll:Object.fromEntries([...reachedDll].sort()),builtinsCalledInClosure:Object.fromEntries([...calledAnywhere].sort()),dllCalledInClosure:Object.fromEntries([...dllCalled].sort())},null,1));

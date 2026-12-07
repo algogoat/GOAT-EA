@@ -1,10 +1,11 @@
-// Proofs for scripts/test_no_chart_queue_reads.cjs (B58 source check v1). Run from the GOAT-EA worktree:
+// Proofs for scripts/test_no_chart_queue_reads.cjs (B58 source check v2). Run from the GOAT-EA worktree:
 //   node scripts/test_no_chart_queue_reads_mutations.cjs [--root DIR] [--include DIR] [--keep]
 //
-// 1. The clean fixture (scripts/fixtures/no_chart_queue_reads/clean): PASS as written. Each injected call FAILS: a
-//    forbidden call in OnTick, in a helper reached only from OnTimer, inside a #define used on the path and inside an
-//    .mqh class method; a throttled chart write; an unclassified builtin. Forbidden names in comments, in string
-//    literals and in a function no root reaches still PASS. Local receivers resolve by lexical scope: a name reused in
+// 1. The clean fixture (scripts/fixtures/no_chart_queue_reads/clean): PASS as written. Each injected gate call FAILS:
+//    a forbidden call in OnTick, in a helper reached only from OnTimer, inside a #define used on the path and inside an
+//    .mqh class method. A throttled chart write, a bounded series read and an unclassified builtin still PASS and are
+//    reported (v2: report only, Claude-Mac goatai#2943 7469700707); a free GlobalVariable read is not reported.
+//    Forbidden names in comments, in string literals and in a function no root reaches still PASS. Local receivers resolve by lexical scope: a name reused in
 //    another block, a shadowing inner block, a call after an inner block ends, a for-loop declaration, an if or while
 //    condition declaration (it ends with its statement, else branch included). A receiver returned by an overloaded
 //    factory (free or member) takes the type of the overloads that fit the call; none fits = every type counts. A data
@@ -25,7 +26,8 @@
 //    dominates the rest of the function (temp data file): first or later top-level statement PASS; nested in a block, an
 //    else-if, or a loop body = guard problem and FAIL. A top-level ternary or comma in an early-return or branch guard
 //    condition = guard problem and FAIL; a ternary inside parentheses PASSES.
-// 2. The EA as committed (B57 line): FAIL, naming every site the freeze-cause analysis listed (the REQUIRED table).
+// 2. The EA as committed (B57 line): FAIL, naming every site the freeze-cause analysis listed (the REQUIRED table),
+//    each in a gate class.
 // 3. A temp copy of the EA's compile closure, own files and external includes (scripts/fixtures/no_chart_queue_reads/
 //    .tmp-*, removed afterwards; --keep keeps it). The unmutated copy reports the same sites as the worktree. Each
 //    mutation adds exactly the injected site: GoatTickBody, a helper reached only from OnTimer, a #define used on the
@@ -43,6 +45,7 @@ const CHECK=path.join(HERE,'test_no_chart_queue_reads.cjs');
 const DATA_FILE=path.join(HERE,'no_chart_queue_reads.json');
 const FIX=path.join(HERE,'fixtures','no_chart_queue_reads');
 const MAIN='GOAT V1.49.mq5';
+const GATE=['forbidden','unresolved']; // v2: the classes that fail the check (test_no_chart_queue_reads.cjs)
 
 // The sites the B57 analysis (claude-pc-ops research/freeze-cause-1205/source-analysis.md) says the check must name.
 // Matched by API and enclosing function; chainHas = some root chain passes through that function. Drop a row when the
@@ -204,10 +207,14 @@ function cleanSection(){
    exp:{result:'FAIL',added:[{api:'ObjectGetInteger',cls:'forbidden',file:'Clean.mq5',fn:'OnTradeTransaction',roots:['OnTradeTransaction'],via:'CLEAN_PEEK'}]}},
   {name:'clean + forbidden call inside an .mqh class method: FAIL',subs:{method:'EventChartCustom(0,1,0,0.0,"");'},
    exp:{result:'FAIL',added:[{api:'EventChartCustom',cls:'forbidden',file:'CleanLib.mqh',fn:'CCleanBook::Step',roots:['OnTick']}]}},
-  {name:'clean + throttled chart write in OnTick: FAIL',subs:{tick:'ObjectSetInteger(0,"CLEAN",OBJPROP_COLOR,0);'},
-   exp:{result:'FAIL',added:[{api:'ObjectSetInteger',cls:'throttled',file:'Clean.mq5',fn:'OnTick',roots:['OnTick']}]}},
-  {name:'clean + builtin with no table row (Sleep) in the OnTimer helper: FAIL',subs:{timer:'Sleep(1);'},
-   exp:{result:'FAIL',added:[{api:'Sleep',cls:'unclassified',file:'Clean.mq5',fn:'CleanTimerOnly',roots:['OnTimer']}]}},
+  {name:'clean + throttled chart write in OnTick: PASS, reported',subs:{tick:'ObjectSetInteger(0,"CLEAN",OBJPROP_COLOR,0);'},
+   exp:{result:'PASS',added:[{api:'ObjectSetInteger',cls:'throttled',file:'Clean.mq5',fn:'OnTick',roots:['OnTick']}]}},
+  {name:'clean + bounded series read (iTime) in OnTick: PASS, reported',subs:{tick:'iTime(_Symbol,PERIOD_H4,0);'},
+   exp:{result:'PASS',added:[{api:'iTime',cls:'bounded',file:'Clean.mq5',fn:'OnTick',roots:['OnTick']}]}},
+  {name:'clean + builtin with no table row (Sleep) in the OnTimer helper: PASS, reported',subs:{timer:'Sleep(1);'},
+   exp:{result:'PASS',added:[{api:'Sleep',cls:'unclassified',file:'Clean.mq5',fn:'CleanTimerOnly',roots:['OnTimer']}]}},
+  {name:'clean + free GlobalVariable read in OnTick: PASS, not reported',subs:{tick:'GlobalVariableGet("CLEAN.GV");'},
+   exp:{result:'PASS',same:true}},
   {name:'clean + forbidden names in comments (line, block, inside a #define body): PASS',
    subs:{tick:'// ObjectFind(0,"CLEAN"); ChartGetInteger(0,CHART_WIDTH_IN_PIXELS,0);',method:'/* EventChartCustom(0,1,0,0.0,""); */',
     define:'#define CLEAN_QUIET(c) (c) /* ObjectFind(c,"CLEAN") */',transaction:'CLEAN_QUIET(0);'},
@@ -599,12 +606,13 @@ function eaSection(OPT,includeRoot){
  const base=runCheck(OPT.root,MAIN,includeRoot);
  if(base.code===2||!base.report){record('B57 worktree run',false,['check broke (exit '+base.code+'): '+base.stderr.trim().split(/\r?\n/).slice(0,4).join(' | ')]);return;}
  {
-  const R=base.report,lines=['check: exit '+base.code+', '+base.last];let ok=R.result==='FAIL'&&base.code===1&&R.problems.length===0;
-  if(!ok)lines.push('MISMATCH: expected FAIL with exit 1 and no guard problems');
+  const R=base.report,lines=['check: exit '+base.code+', '+base.last];let ok=R.result==='FAIL'&&base.code===1&&R.problems.length===0&&R.gateSites>0;
+  if(!ok)lines.push('MISMATCH: expected FAIL with exit 1, gate sites and no guard problems');
   for(const q of REQUIRED){
    const hits=R.violations.filter(v=>v.api===q.api&&fnIs(v,q.fn)&&(!q.file||v.file===q.file)&&
     (!q.chainHas||Object.values(v.roots).some(ch=>ch.some(x=>x.fn.startsWith(q.chainHas)))));
    if(!hits.length){ok=false;lines.push('MISSING: '+q.what);continue;}
+   if(!hits.every(v=>GATE.includes(v.class))){ok=false;lines.push('NOT GATED: '+q.what+' is '+[...new Set(hits.map(v=>v.class))].join(',')+' (v2 gates only '+GATE.join(', ')+')');}
    const resolved=hits.filter(v=>!v.approxOnly);
    lines.push('named: '+q.what+' -> '+hits.map(v=>(v.approxOnly?'~':'')+v.file+':'+v.line).join(', ')+'  [roots '+[...new Set(hits.flatMap(v=>Object.keys(v.roots)))].join(',')+']'+(resolved.length?'':'  (only through over-approximate edges)'));
    lines.push('       chain '+chainOf(resolved[0]||hits[0]));

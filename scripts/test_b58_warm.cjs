@@ -1,4 +1,5 @@
-// B58 warm (GOAT-EA#396 PR 3; Claude-Mac goatai#2943 7475662419, 7477928356; Codex 7475685622, 7476340361, 7477916053). The
+// B58 warm (GOAT-EA#396 PR 3; Claude-Mac goatai#2943 7475662419, 7477928356; Codex 7475685622, 7476340361, 7477916053,
+// 7480711956). The
 // first CopyBuffer of a handle whose series is not built yet waits inside MT5, on the EA thread, until the indicator has data
 // (probe pass 4b: 49.8 s in OnTimer on a cold MN1 series). On a live headless chart OnInit now copies every handle the roots
 // read (GoatWarmHandles), so the wait lands in OnInit (probe pass 4c: every OnInit copy returned data, the next copy took
@@ -12,7 +13,7 @@
 // 1. site coverage: every root CopyBuffer site of the compile closure (the class table's rows 3, 9, 31, 33 and 34) reads a
 //    handle the warm-up copies; each slot's buffers are exactly the buffers the roots read from it, its depth exactly the
 //    deepest bar they read (Shift_Sig = 1), its timeframe the one OnInit makes it on, and its slot the global the roots read;
-//    GoatBrkATR's time-derived index is below Bars;
+//    GoatBrkATR's time-derived index comes from GoatBrkBarAt, below Bars (section 9 runs the step after it);
 // 2. the warm-up copies a handle exactly when OnInit made it (ATR: every combination of the nine inputs; the source key too);
 // 3. a handle that is ready at once is copied once and checked once; one that reads late is copied every 100 ms until it
 //    reads; one that never reads is copied until the 30 s bound, logged by name, cold until it is ready; IsStopped;
@@ -26,7 +27,10 @@
 //    probe pass 6 measured), the new generation's handle stays live; in PR 3's old order the strict model loses it;
 // 8. caches bound to the indicator (item 3): the source key covers every creation argument; a changed indicator frees its
 //    slot's cache (Codex's changed-source fixture: NEUTRAL, ATR unavailable), an unchanged one keeps it (B49b's reuse); a
-//    switch-off init in between drops the record; EMA_Count changes.
+//    switch-off init in between drops the record; EMA_Count changes; a PERIOD_CURRENT timeframe keys as the chart's period,
+//    so a chart period change frees those slots and keeps the fixed-timeframe ones (Codex 7480711956 item 1);
+// 9. GoatBrkATR copies only an index the series holds: the last valid closed bar is copied; with no earlier closed bar it
+//    returns 0.0 without a copy (Codex 7480711956 item 2).
 'use strict';
 const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),assert=require('node:assert/strict');
 const ROOT=process.env.GOAT_EA_ROOT||path.join(__dirname,'..');
@@ -53,11 +57,11 @@ const SIG={add:'void GoatWarmAdd(int &handles[],int &slots[],string &names[],con
  copy:'bool GoatWarmCopy(const int handle,const int buffer)',slot:'void GoatWarmSlotSet(const int slot,const int handle)',
  tf:'ENUM_TIMEFRAMES GoatWarmTf(const int slot)',buffer:'int GoatWarmBuffer(const int slot,const int k)',depth:'int GoatWarmDepth(const int slot)',
  ready:'int GoatWarmReady(const int handle,const int slot)',remove:'void GoatWarmColdRemove(const int i)',clear:'void GoatWarmColdClear()',
- source:'string GoatWarmSource(const int slot)',free:'void GoatWarmCacheFree(const int slot)',bind:'void GoatWarmBind()',
+ tfkey:'string GoatWarmTfKey(const ENUM_TIMEFRAMES tf)',source:'string GoatWarmSource(const int slot)',free:'void GoatWarmCacheFree(const int slot)',bind:'void GoatWarmBind()',
  run:'int GoatWarmHandles()',recover:'void GoatWarmRecover()'};
 const define=block.map(code).filter(l=>/^#define\b/.test(l)).map(l=>l.trim().split(/\s+/));
 assert.deepEqual(define,[['#define','GOAT_WARM_POLL_MS','30000']],'one define: the 30 s bound');
-assert.deepEqual(block.filter(l=>/^[A-Za-z_]+ Goat\w+\(.*\)$/.test(l)),Object.values(SIG),'fourteen functions, in order');
+assert.deepEqual(block.filter(l=>/^[A-Za-z_]+ Goat\w+\(.*\)$/.test(l)),Object.values(SIG),'fifteen functions, in order');
 const GLOBALS=['g_GoatWarmColdHandle','g_GoatWarmColdSlot','g_GoatWarmColdName','g_GoatWarmSource'];
 assert.deepEqual(block.map(code).filter(l=>/^(int|string)\s+g_/.test(l)).map(l=>l.trim().replace(/\s+/g,' ')),
  ['int g_GoatWarmColdHandle[];','int g_GoatWarmColdSlot[];','string g_GoatWarmColdName[];','string g_GoatWarmSource[];'],'four globals: the cold list and the source record');
@@ -73,7 +77,7 @@ const SLOTVARS=['ATR_MA_handle','RSI_handle','ADX_handle','BB_handle','MACD_hand
 const OFF={Grid_Size:20,LP_Size_:20,SL_Pips_:0,TP_Pips_:0,TSL_Size_:0,Grid_Min_:0,Grid_Max_:0,Engine_Mode:'Engine_Grid',BRK_Start_Seq:false,
  RSI_Mode:'RSI_Disabled',EMA_Mode:'Trade_Disabled',ADX_Mode:'Trade_Disabled',BB_Mode:'BB_Disabled',MACD_Mode:'Trade_Disabled',RSI2_Mode:'RSI_Disabled'};
 const ALL={...OFF,Grid_Size:-1,RSI_Mode:'RSI_Cross',EMA_Mode:'Trade_Trend',ADX_Mode:'Trade_Trend',BB_Mode:'BB_Band',MACD_Mode:'Trade_Trend',RSI2_Mode:'RSI_Cross'};
-const INPUTS={_Symbol:'EURUSD',ATR_TF:'TF_ATR',RSI_TF:'TF_RSI',ADX_TF:'TF_ADX',BB_TF:'TF_BB',MACD_TF:'TF_MACD',RSI2_TF:'TF_RSI2',EMA_TF:'TF_EMA',
+const INPUTS={_Symbol:'EURUSD',_Period:'PERIOD_M1',ATR_TF:'TF_ATR',RSI_TF:'TF_RSI',ADX_TF:'TF_ADX',BB_TF:'TF_BB',MACD_TF:'TF_MACD',RSI2_TF:'TF_RSI2',EMA_TF:'TF_EMA',
  ATR_Period:100,ATR_Method:'SMA',RSI_Period:4,RSI_Price:'Price_Typical',ADX_Period:14,BB_Period:120,BB_Deviation:1.5,BB_Price:'PRICE_CLOSE',
  MACD_Path:'::Indicators\\MACD - GOAT 2.ex5',MACD_Fast:12,MACD_Slow:26,MACD_Signal:9,MACD_Price:'Price_Typical',MACD_Deviations:2,MACD_Mode_Trend:'MACD_CO',
  RSI2_Period:13,RSI2_Price:'Price_Close',EMA_Period:7,EMA_Exponent:1.5,EMA_Method:'MODE_EMA',EMA_Price:'Price_Typical'};
@@ -84,6 +88,7 @@ function terminal(inputs,behave={},stopAfterSleeps=null){
  const c={...H,EMA_handles:[...H.EMA_handles],EMA_Count:H.EMA_handles.length,...INPUTS,...Object.fromEntries(CACHES.map(n=>[n,[]])),
   EMAs:H.EMA_handles.map(()=>({Buf:[]})),...inputs,Engine_Single:'Engine_Single',RSI_Disabled:'RSI_Disabled',Trade_Disabled:'Trade_Disabled',BB_Disabled:'BB_Disabled',
   MAIN_LINE:0,PLUSDI_LINE:1,MINUSDI_LINE:2,BASE_LINE:0,UPPER_BAND:1,LOWER_BAND:2,INVALID_HANDLE:-1,GOAT_WARM_POLL_MS:Number(define[0][2]),
+  PERIOD_CURRENT:'PERIOD_CURRENT',Period:()=>c._Period,
   GetTickCount:()=>clock.t,Sleep:ms=>{sleeps.push(clock.t);clock.t+=ms;},IsStopped:()=>stopAfterSleeps!==null&&sleeps.length>=stopAfterSleeps,
   Print:(...a)=>logs.push(a.map(String).join('')),IntegerToString:x=>String(Math.trunc(x)),ArraySize:a=>a.length,ArrayResize:(a,n)=>{a.length=n;return n;},
   BarsCalculated:h=>{bars.push(h);if(calc[h]!==undefined)return calc[h];const x=behave[h]||{};return h!==-1&&clock.t>=(x.readyAt??0)?(x.calc??BARS):-1;},
@@ -167,7 +172,8 @@ const slotOf=h=>{const x=adds.find(a=>a.h===h);return vm.runInNewContext(x.slot,
   assert.equal(t.c.GoatWarmDepth(Number(slot)),n.depth,'slot '+slot+': its depth is the deepest bar the roots read');}
  assert.deepEqual(Object.keys(need).map(Number).sort((x,y)=>x-y),[0,1,2,3,4,5,10],'every slot');
  // GoatBrkATR: k comes from GoatBrkBarAt(ATR_TF,...), which returns an index below Bars(_Symbol,tf); ready means every bar of
- // ATR_TF is calculated, so k is. (k+1 = Bars only when the oldest bar was still forming at t: no bar there, the copy fails.)
+ // ATR_TF is calculated, so k is. (k+1 = Bars when the oldest bar was still forming at t: GoatBrkATR then returns 0.0 with
+ // no copy, section 9.)
  const brk=unitIn(ls,0,ls.length-1,'double GoatBrkATR(const datetime t)').split('\n').map(code).map(l=>l.trim()).filter(Boolean);
  assert.equal(brk[0],'int k=GoatBrkBarAt(ATR_TF,t-1);');
  const at=unitIn(ls,0,ls.length-1,'int GoatBrkBarAt(const ENUM_TIMEFRAMES tf,const datetime t)').split('\n').map(code).map(l=>l.trim()).filter(Boolean);
@@ -508,5 +514,40 @@ const reinit=(t,inputs,behave={})=>{Object.assign(t.c,inputs);for(const [h,x] of
  const rec=Array.from(vm.runInContext('g_GoatWarmSource',t.c));
  assert.deepEqual(rec.map((s,k)=>(k>5&&k<10)?null:s!==''&&s!==undefined),[true,true,true,true,true,true,null,null,null,null,true,true,true],'every made slot recorded');
  ok();}
+// (h) Codex 7480711956 item 1: a PERIOD_CURRENT timeframe (TF2TF(TF_Cur)) is the chart's own period. RSI and ATR on
+// PERIOD_CURRENT are warmed on an M1 chart and their caches filled; only the chart period changes (H1) and both new handles
+// are cold. Both caches are freed and the RSI root is NEUTRAL, where the M1 values read as ready. ADX on a fixed timeframe is
+// the same indicator after the change: its cache is kept (B49b's reuse). The same chart period again keeps every cache.
+{const cur={...ALL,RSI_TF:'PERIOD_CURRENT',ATR_TF:'PERIOD_CURRENT',_Period:'PERIOD_M1'};
+ const t=withRoot(terminal(cur));t.c.GoatWarmHandles();fill(t.c);
+ const k1=[0,1,2].map(s=>t.c.GoatWarmSource(s));
+ assert.deepEqual(k1.map(k=>k.split('|')[2]),['PERIOD_M1','PERIOD_M1','TF_ADX'],'PERIOD_CURRENT keys as the chart\'s period, a fixed timeframe as itself');
+ const open=reinit(t,{_Period:'PERIOD_H1'},{10:{readyAt:Infinity},11:{readyAt:Infinity}});
+ assert.deepEqual([open,t.cold()[2]],[2,['ATR','RSI']],'both new handles cold');
+ assert.deepEqual([0,1,2].map(s=>t.c.GoatWarmSource(s)===k1[s]),[false,false,true],'the chart period changes the PERIOD_CURRENT keys only');
+ assert.deepEqual([t.c.RSI_Buf.length,t.c.ATR_Buf.length,t.c.ADX_Main_Buf.length],[0,0,2],'RSI and ATR caches freed; ADX (fixed timeframe) kept');
+ assert.equal(vm.runInContext('GoatSignalBufferReady(RSI_handle,0,1,2,2,RSI_Buf)',t.c),false,'the RSI root: not ready (NEUTRAL), where the M1 values read as ready');
+ const t2=withRoot(terminal(cur));t2.c.GoatWarmHandles();fill(t2.c);
+ reinit(t2,{},{10:{readyAt:Infinity},11:{readyAt:Infinity}});
+ assert.deepEqual([t2.c.RSI_Buf.length,t2.c.ATR_Buf.length],[2,2],'same chart period, cold: the same indicator, caches kept');
+ ok();}
 
-console.log('b58_warm: '+passed+' checks passed (5 root CopyBuffer sites; each slot\'s buffers, depth and timeframe are the roots\'; ATR gating and source over 512 input combinations; at once / late / never / stopped; readiness: BarsCalculated first, every bar calculated, depth, every buffer in full; release before acquire under dedupe; caches freed exactly when the indicator changed; OnInit clears first and warms live headless only, the timer recovers)');
+// 9. GoatBrkATR's index (Codex 7480711956 item 2). The production GoatBrkBarAt and GoatBrkATR over a fake ATR_TF series of
+// two H1 bars: a trigger inside the newest bar (still forming) copies the last valid closed bar, index 1 = Bars-1; a trigger
+// inside the oldest bar has no earlier closed bar: 0.0 (unavailable, as the failed copy gave) and no copy at index 2.
+{const P=3600,OPEN0=1000000*P,n=2,opens=[OPEN0,OPEN0-P],copies=[];
+ const c={_Symbol:'EURUSD',ATR_TF:'PERIOD_H1',ATR_MA_handle:10,EMPTY_VALUE:Number.MAX_VALUE,
+  iBarShift:(s,tf,t,exact)=>{for(let k=0;k<n;k++)if(opens[k]<=t)return k;return -1;},
+  Bars:(s,tf)=>n,iTime:(s,tf,k)=>k>=0&&k<n?opens[k]:0,PeriodSeconds:tf=>P,
+  CopyBuffer:(h,b,start,count,arr)=>{copies.push([h,b,start,count]);if(start<0||start+count>n)return -1;arr.length=count;arr.fill(0.0042);return count;}};
+ vm.createContext(c);
+ for(const sig of ['int GoatBrkBarAt(const ENUM_TIMEFRAMES tf,const datetime t)','double GoatBrkATR(const datetime t)'])
+  vm.runInContext('function '+sig.match(/(Goat\w+)\(/)[1]+'('+params(sig).join(',')+'){'+js(unitIn(ls,0,ls.length-1,sig))+'}',c);
+ assert.equal(c.GoatBrkATR(OPEN0+P/2),0.0042,'trigger inside the newest, still-forming bar: the last valid closed bar\'s ATR');
+ assert.deepEqual(copies,[[10,0,1,1]],'copied at index 1 = Bars-1');
+ copies.length=0;
+ assert.equal(c.GoatBrkATR(OPEN0-P/2),0,'trigger inside the oldest bar: no earlier closed bar, 0.0');
+ assert.deepEqual(copies,[],'no copy at index 2, one past the oldest bar');
+ ok();}
+
+console.log('b58_warm: '+passed+' checks passed (5 root CopyBuffer sites; each slot\'s buffers, depth and timeframe are the roots\'; ATR gating and source over 512 input combinations; at once / late / never / stopped; readiness: BarsCalculated first, every bar calculated, depth, every buffer in full; release before acquire under dedupe; caches freed exactly when the indicator changed, PERIOD_CURRENT keyed as the chart\'s period; GoatBrkATR copies only an index the series holds; OnInit clears first and warms live headless only, the timer recovers)');

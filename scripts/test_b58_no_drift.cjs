@@ -432,10 +432,10 @@ checks++;
  checks++;}
 
 // 9. warm. Every changed line is marked (section 4); here, what changed. The entrypoint gains one block right after B49b's
-// signal-ready block (one define, the cold list's three globals and the per-slot cache record, fourteen functions), two
+// signal-ready block (one define, the cold list's three globals and the per-slot cache record, fifteen functions), two
 // marked lines in OnInit (the cold list's release right after B49b's LAG-A reset, before any handle is made; the warm-up
-// call right after B49b's signal-handle checks) and one in GoatTimerBody right after B49b's timing line; no other file
-// changes for it. Its behaviour (the handles, the gating, the poll and its bound, the readiness check, the logs, the cold
+// call right after B49b's signal-handle checks), one in GoatTimerBody right after B49b's timing line and one in B54's
+// GoatBrkATR right after its still-forming step (Codex goatai#2943 7480711956 item 2); no other file changes for it. Its behaviour (the handles, the gating, the poll and its bound, the readiness check, the logs, the cold
 // slots and their recovery, the release order, the cache binding, the calls' gates) is scripts/test_b58_warm.cjs.
 {const lines=f=>bom(read(f).toString('utf8')).split('\r\n');
  const ls=lines('GOAT V1.49.mq5'),a=ls.indexOf('// B58:begin warm'),b=ls.indexOf('// B58:end warm');
@@ -447,8 +447,8 @@ checks++;
  assert.deepEqual(body.filter(l=>/^[A-Za-z_]+ Goat\w+\(.*\)$/.test(l)),['void GoatWarmAdd(int &handles[],int &slots[],string &names[],const int handle,const int slot,const string name)',
   'bool GoatWarmCopy(const int handle,const int buffer)','void GoatWarmSlotSet(const int slot,const int handle)','ENUM_TIMEFRAMES GoatWarmTf(const int slot)',
   'int GoatWarmBuffer(const int slot,const int k)','int GoatWarmDepth(const int slot)','int GoatWarmReady(const int handle,const int slot)',
-  'void GoatWarmColdRemove(const int i)','void GoatWarmColdClear()','string GoatWarmSource(const int slot)','void GoatWarmCacheFree(const int slot)',
-  'void GoatWarmBind()','int GoatWarmHandles()','void GoatWarmRecover()'],'fourteen functions');
+  'void GoatWarmColdRemove(const int i)','void GoatWarmColdClear()','string GoatWarmTfKey(const ENUM_TIMEFRAMES tf)','string GoatWarmSource(const int slot)',
+  'void GoatWarmCacheFree(const int slot)','void GoatWarmBind()','int GoatWarmHandles()','void GoatWarmRecover()'],'fifteen functions');
  assert.deepEqual(body.filter(l=>/^(int|string)\s+g_/.test(l)).map(l=>l.replace(/\s*\/\/.*$/,'').replace(/\s+/g,' ')),
   ['int g_GoatWarmColdHandle[];','int g_GoatWarmColdSlot[];','string g_GoatWarmColdName[];','string g_GoatWarmSource[];'],'four globals: the cold list and the per-slot cache record');
  const outside=addedAt['GOAT V1.49.mq5'].filter(k=>(k<a||k>b)&&/B58 warm/.test(ls[k]));
@@ -457,11 +457,13 @@ checks++;
   ['// B49b:end signal-handles',
   '   if(GoatChartHeadless() && !MQLInfoInteger(MQL_TESTER)) GoatWarmHandles(); else ArrayResize(g_GoatWarmSource,0); // B58 warm: on a live headless chart the first copy of every handle the roots read is paid here, not in OnTick/OnTimer (GOAT-EA#396 PR 3); elsewhere no cache is bound, so the next live headless init frees every one (GoatWarmBind)'],
   ['   GoatTimingFlush(); // B49b (LAG-T): one timing line a minute',
-  '   GoatWarmRecover(); // B58 warm: once a second, a cold handle goes back into its slot when GoatWarmReady shows every bar its roots read calculated (an empty list: nothing)']],
-  'outside the block: OnInit\'s release right after the B49b LAG-A reset, its warm-up line right after the B49b signal-handle checks, the timer body\'s line right after the B49b timing line');
+  '   GoatWarmRecover(); // B58 warm: once a second, a cold handle goes back into its slot when GoatWarmReady shows every bar its roots read calculated (an empty list: nothing)'],
+  ['   if(iTime(_Symbol,ATR_TF,k)+PeriodSeconds(ATR_TF)>t) k++;   // that bar was still forming at t',
+  '   if(k>=Bars(_Symbol,ATR_TF)) return 0.0; // B58 warm: no earlier closed ATR_TF bar in the series, so no copy past its oldest bar (Codex goatai#2943 7480711956 item 2)']],
+  'outside the block: OnInit\'s release right after the B49b LAG-A reset, its warm-up line right after the B49b signal-handle checks, the timer body\'s line right after the B49b timing line, GoatBrkATR\'s range guard right after its still-forming step');
  const blockAt=[];for(let k=a;k<=b;k++)blockAt.push(k);
  assert.deepEqual(addedAt['GOAT V1.49.mq5'].filter(k=>(k>=a&&k<=b)||/B58 warm/.test(ls[k])),[...outside,...blockAt].sort((x,y)=>x-y),'every block line is added: the block and the call are warm\'s change');
  for(const f of CHANGED.filter(f=>f!=='GOAT V1.49.mq5')) assert.ok(!addedLines[f].some(l=>/B58( |:begin |:end )warm/.test(l)),f+': no warm change');
  checks++;}
 
-console.log('b58_no_drift: '+checks+' checks passed (B57 '+B57_SOURCE.slice(0,8)+', changed: '+CHANGED.join(', ')+(ADDED.length?'; added: '+ADDED.join(', '):'')+'; account-rows: sinput default true, skip keeps ordinal and rows, footers and sampling keys only when off; chart-reads: the CID walk reads the liveness stamp, the owner check of the direction guard reads no chart; headless: sinput default false appended last, '+HEADLESS_REMOVED.length+' B57 lines behind wrappers or the switch, twelve inserted lines; warm: one block, two OnInit lines (releases the cold list first; warms live headless only, else drops the cache record) and one timer line (recovers cold handles); identity V1.49-BETA17-57 B57)');
+console.log('b58_no_drift: '+checks+' checks passed (B57 '+B57_SOURCE.slice(0,8)+', changed: '+CHANGED.join(', ')+(ADDED.length?'; added: '+ADDED.join(', '):'')+'; account-rows: sinput default true, skip keeps ordinal and rows, footers and sampling keys only when off; chart-reads: the CID walk reads the liveness stamp, the owner check of the direction guard reads no chart; headless: sinput default false appended last, '+HEADLESS_REMOVED.length+' B57 lines behind wrappers or the switch, twelve inserted lines; warm: one block, two OnInit lines (releases the cold list first; warms live headless only, else drops the cache record) one timer line (recovers cold handles) and one GoatBrkATR guard (no copy past the oldest bar); identity V1.49-BETA17-57 B57)');

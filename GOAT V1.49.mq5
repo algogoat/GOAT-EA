@@ -8681,8 +8681,9 @@ bool GoatEmaBuffersReady(const int shift)
 // ready after its first copy is copied again every 100 ms, for up to GOAT_WARM_POLL_MS in all.
 // Ready (GoatWarmReady; Codex goatai#2943 7477916053 item 2, Claude-Mac 7477928356), in this order: BarsCalculated is
 // above 0 (nothing else is asked of a handle without data); every bar of its series is calculated (BarsCalculated >= Bars),
-// so every index a root can ask is calculated, GoatBrkATR's time-derived one included (GoatBrkBarAt returns an index below
-// Bars); the series holds the deepest bar the other roots read (GoatWarmDepth); and every buffer the roots read from the
+// so every index a root can ask is calculated, GoatBrkATR's time-derived one included (it copies only an index below Bars:
+// GoatBrkBarAt's, or the bar after it when that one was still forming, if the series holds it; Codex 7480711956 item 2);
+// the series holds the deepest bar the other roots read (GoatWarmDepth); and every buffer the roots read from the
 // handle copies in full, from the current bar to that deepest one.
 // A handle not ready by the bound is cold (Codex goatai#2943 7476340361: no root may copy it to find out it is still not
 // ready). It is logged by name, kept on the cold list, and its global (the slot the roots read) is set to INVALID_HANDLE,
@@ -8694,7 +8695,8 @@ bool GoatEmaBuffersReady(const int shift)
 // call reached 100 ms in six 700 ms holds). Ready, the handle goes back into its slot, with one log line, and the roots copy
 // it as before.
 // A live re-init keeps EA globals, the roots' caches too (Codex 7477916053 item 3): GoatWarmBind frees a slot's cache when
-// the indicator behind it changed (symbol, timeframe, inputs, made or not), so a failed copy never reuses another
+// the indicator behind it changed (symbol, timeframe, inputs, made or not; a PERIOD_CURRENT timeframe is the chart's own
+// period, GoatWarmTfKey, Codex 7480711956 item 1), so a failed copy never reuses another
 // indicator's values; an unchanged indicator keeps them (B49b's reuse). The cold list is released at the top of OnInit,
 // before any handle is made (item 1: MT5 hands back the same handle for an identical indicator; probe pass 6 found it counts
 // references (after one release the other request's handle kept calculating), so either order keeps this init's handles;
@@ -8732,7 +8734,7 @@ void GoatWarmSlotSet(const int slot,const int handle)
 // What the roots read from each slot (Shift_Sig is 1 on every signal path): its timeframe; its buffers (ADX: main, +DI,
 // -DI; BB: base, upper, lower; MACD: buffer 1; the others: 0); and how many bars, from the current one, reach the deepest
 // they read: RSI, RSI2 and BB shift 1 count 2 (3); ADX, MACD and each EMA shift 1 count 1 (2); ATR bars 0 and 1 in GetSize
-// and GoatSingleOpen (2), and GoatBrkATR's time-derived index, which BarsCalculated >= Bars covers.
+// and GoatSingleOpen (2), and GoatBrkATR's time-derived index, below Bars, which BarsCalculated >= Bars covers.
 ENUM_TIMEFRAMES GoatWarmTf(const int slot)
   {
    if(slot==0) return ATR_TF;
@@ -8781,17 +8783,24 @@ void GoatWarmColdClear()
    for(int i=0;i<ArraySize(g_GoatWarmColdHandle);i++) IndicatorRelease(g_GoatWarmColdHandle[i]);
    ArrayResize(g_GoatWarmColdHandle,0); ArrayResize(g_GoatWarmColdSlot,0); ArrayResize(g_GoatWarmColdName,0);
   }
+// The timeframe a slot's indicator runs on, for its key: PERIOD_CURRENT (TF_Cur) is the chart's own period, so on the same
+// symbol a chart period change is a new indicator and frees the cache; a fixed timeframe keys as itself, so its reuse is
+// kept when only the chart period changes (Codex goatai#2943 7480711956 item 1).
+string GoatWarmTfKey(const ENUM_TIMEFRAMES tf)
+  {
+   return (string)(tf==PERIOD_CURRENT ? Period() : tf);
+  }
 // The indicator behind each slot in this init, from the arguments OnInit makes it with; "" when OnInit does not make it.
 string GoatWarmSource(const int slot)
   {
    string s=_Symbol+"|";
-   if(slot==0) return (((Grid_Size<0||LP_Size_<0||SL_Pips_<0||TP_Pips_<0||TSL_Size_<0||Grid_Min_<0||Grid_Max_<0) || Engine_Mode==Engine_Single || BRK_Start_Seq) ? s+"ATR|"+(string)ATR_TF+"|"+(string)ATR_Period+"|"+(string)ATR_Method : "");
-   if(slot==1) return (RSI_Mode !=RSI_Disabled   ? s+"RSI|"+(string)RSI_TF+"|"+(string)RSI_Period+"|"+(string)RSI_Price : "");
-   if(slot==2) return (ADX_Mode !=Trade_Disabled ? s+"ADX|"+(string)ADX_TF+"|"+(string)ADX_Period : "");
-   if(slot==3) return (BB_Mode  !=BB_Disabled    ? s+"BB|"+(string)BB_TF+"|"+(string)BB_Period+"|"+(string)BB_Deviation+"|"+(string)BB_Price : "");
-   if(slot==4) return (MACD_Mode!=Trade_Disabled ? s+"MACD|"+(string)MACD_TF+"|"+MACD_Path+"|"+(string)MACD_Fast+"|"+(string)MACD_Slow+"|"+(string)MACD_Signal+"|"+(string)MACD_Price+"|"+(string)MACD_Deviations+"|"+(string)MACD_Mode_Trend : "");
-   if(slot==5) return (RSI2_Mode!=RSI_Disabled   ? s+"RSI2|"+(string)RSI2_TF+"|"+(string)RSI2_Period+"|"+(string)RSI2_Price : "");
-   return (EMA_Mode!=Trade_Disabled ? s+"EMA|"+(string)EMA_TF+"|"+(string)EMA_Period+"|"+(string)EMA_Exponent+"|"+(string)(slot-10)+"|"+(string)EMA_Method+"|"+(string)EMA_Price : "");
+   if(slot==0) return (((Grid_Size<0||LP_Size_<0||SL_Pips_<0||TP_Pips_<0||TSL_Size_<0||Grid_Min_<0||Grid_Max_<0) || Engine_Mode==Engine_Single || BRK_Start_Seq) ? s+"ATR|"+GoatWarmTfKey(ATR_TF)+"|"+(string)ATR_Period+"|"+(string)ATR_Method : "");
+   if(slot==1) return (RSI_Mode !=RSI_Disabled   ? s+"RSI|"+GoatWarmTfKey(RSI_TF)+"|"+(string)RSI_Period+"|"+(string)RSI_Price : "");
+   if(slot==2) return (ADX_Mode !=Trade_Disabled ? s+"ADX|"+GoatWarmTfKey(ADX_TF)+"|"+(string)ADX_Period : "");
+   if(slot==3) return (BB_Mode  !=BB_Disabled    ? s+"BB|"+GoatWarmTfKey(BB_TF)+"|"+(string)BB_Period+"|"+(string)BB_Deviation+"|"+(string)BB_Price : "");
+   if(slot==4) return (MACD_Mode!=Trade_Disabled ? s+"MACD|"+GoatWarmTfKey(MACD_TF)+"|"+MACD_Path+"|"+(string)MACD_Fast+"|"+(string)MACD_Slow+"|"+(string)MACD_Signal+"|"+(string)MACD_Price+"|"+(string)MACD_Deviations+"|"+(string)MACD_Mode_Trend : "");
+   if(slot==5) return (RSI2_Mode!=RSI_Disabled   ? s+"RSI2|"+GoatWarmTfKey(RSI2_TF)+"|"+(string)RSI2_Period+"|"+(string)RSI2_Price : "");
+   return (EMA_Mode!=Trade_Disabled ? s+"EMA|"+GoatWarmTfKey(EMA_TF)+"|"+(string)EMA_Period+"|"+(string)EMA_Exponent+"|"+(string)(slot-10)+"|"+(string)EMA_Method+"|"+(string)EMA_Price : "");
   }
 // The cache each slot's roots copy into and reuse after a failed copy.
 void GoatWarmCacheFree(const int slot)
@@ -8907,6 +8916,7 @@ double GoatBrkATR(const datetime t)
    int k=GoatBrkBarAt(ATR_TF,t-1);
    if(k<0) return 0.0;
    if(iTime(_Symbol,ATR_TF,k)+PeriodSeconds(ATR_TF)>t) k++;   // that bar was still forming at t
+   if(k>=Bars(_Symbol,ATR_TF)) return 0.0; // B58 warm: no earlier closed ATR_TF bar in the series, so no copy past its oldest bar (Codex goatai#2943 7480711956 item 2)
    double b[];
    if(CopyBuffer(ATR_MA_handle,0,k,1,b)!=1) return 0.0;
    return (b[0]>0.0 && b[0]!=EMPTY_VALUE) ? b[0] : 0.0;

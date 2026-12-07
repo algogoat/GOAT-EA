@@ -145,6 +145,19 @@ for(const value of ['false','0','','True','true||false||0||true||N'])
  compare(w,a+'\nSequence_Export_Account_Rows='+value+'\n',false,'Sequence_Export_Account_Rows');
 assert.equal(c.GoatStudioFixedInternal('[TesterInputs]|Sequence_Export_Account_Rows','true'),true);count++;
 assert.equal(c.GoatStudioFixedInternal('[Tester]|Sequence_Export_Account_Rows','true'),false);count++;
+// B58 headless (Claude-Mac goatai#2943 7470056613): Chart_Headless, the live chart's display switch appended last, is never
+// in a wanted INI. MT5 reports it at its default (false) and that is accepted; true (a comparison's setting the managed
+// launch never asked for), or an axis tuple, is refused. Only the [TesterInputs] identity is fixed.
+assert.ok(!/Chart_Headless/.test(w+a));
+compare(w,a+'\nChart_Headless=false\n',true);
+compare(w,a+'\nChart_Headless=0\n',true);
+compare(w,a+'\nLedger_Mode=0'+b50Defaults+b49bDefaults+b51Defaults+b54Defaults+'BRK_Start_Seq=false\nSequence_Export_Account_Rows=true\nChart_Headless=false\n',true);
+for(const value of ['true','1','','False','false||true||1||false||N'])
+ compare(w,a+'\nChart_Headless='+value+'\n',false,'Chart_Headless');
+assert.equal(c.GoatStudioFixedInternal('[TesterInputs]|Chart_Headless','false'),true);count++;
+assert.equal(c.GoatStudioFixedInternal('[TesterInputs]|Chart_Headless','0'),true);count++;
+assert.equal(c.GoatStudioFixedInternal('[TesterInputs]|Chart_Headless','true'),false);count++;
+assert.equal(c.GoatStudioFixedInternal('[Tester]|Chart_Headless','false'),false);count++;
 compare(w,a.replace(/Risk=500\.0\r?\n/,''),false,'Risk');
 compare(w,a+'\nRisk=500\n',false,'Risk');
 compare(w,a.replace('Risk=500.0','Risk=5e2'),true);

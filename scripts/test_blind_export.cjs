@@ -262,6 +262,9 @@ try{
  // B58 (account-rows, scripts/test_b58_no_drift.cjs): the line naming Sequence_Export_Account_Rows=true is taken out too.
  assert.equal(store.split('Sequence_Export_Account_Rows').length,2,'RunAndStoreSet names Sequence_Export_Account_Rows once (B58)');
  store=store.replace(/\n[^\n]*mode="Sequence_Export_Account_Rows=true\\n"\+mode;[^\n]*/,'');
+ // B58 headless (scripts/test_b58_no_drift.cjs section 8): the line naming Chart_Headless=false is taken out too.
+ assert.equal(store.split('Chart_Headless').length,2,'RunAndStoreSet names Chart_Headless once (B58 headless)');
+ store=store.replace(/\n[^\n]*mode="Chart_Headless=false\\n"\+mode;[^\n]*/,'');
  const a=store.indexOf('   // B44 item 5: with BlindExport'),b=store.indexOf('   if(profit>0)');
  store=(store.slice(0,a)+store.slice(b)).replace('(BlindExport ? rank_sr  : FetchMetric(exports[0],"SR"))','FetchMetric(exports[0],"SR")')
   .replace('(BlindExport ? rank_arf : FetchMetric(exports[0],"ARF"))','FetchMetric(exports[0],"ARF")')

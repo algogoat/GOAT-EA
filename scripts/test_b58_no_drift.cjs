@@ -343,8 +343,10 @@ checks++;
   assert.ok(!lines(m[1]).some(x=>/^\s*(sinput|input)\b/.test(code(x))),m[1]+' (included after the switch) declares no input');
  assert.equal(ls.filter(l=>/^\s*(sinput|input)\b/.test(code(l))&&/\bChart_Headless\b/.test(l)).length,1,'declared once');
  assert.deepEqual(ls.map(code).filter(c=>/\bChart_Headless\b/.test(c)).map(c=>c.trim()),['sinput bool Chart_Headless=false;',
-  'return Chart_Headless && Mode_Operation!=Operation_Dash && Mode_Operation!=Operation_Batch;','mode="Chart_Headless=false\\n"+mode;'],
-  'read only by the accessor; RunAndStoreSet names it at false');
+  'return Chart_Headless && Mode_Operation!=Operation_Dash && Mode_Operation!=Operation_Batch;',
+  'if(GoatChartHeadless()) Print("GOAT headless: on (Chart_Headless): no panel, lines, prompts or dashboard status on this chart; trading unchanged");',
+  'mode="Chart_Headless=false\\n"+mode;'],
+  'read only by the accessor; named in the OnInit line\'s text; RunAndStoreSet names it at false');
  // Outside the block: each replaced B57 line, and the twelve inserted lines.
  const outside=ls.map((l,i)=>[i,l]).filter(([i,l])=>(i<a||i>b)&&/B58 headless/.test(l));
  const undo=l=>l.replace(/ \/\/ B58 headless$/,'').replace(/\bGoat([HV]LineCreate)\(/,'$1(').replace('!GoatChartHeadless() && ','').replace('else if(!GoatChartHeadless()) {','else {').trim();

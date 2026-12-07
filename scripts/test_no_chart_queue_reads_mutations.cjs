@@ -433,6 +433,33 @@ function cleanSection(){
   {name:'namespace: NMut::CMutNsQ q; q.Step(); binds to CMutNsQ::Step, not every Step by name: PASS',
    subs:{define:NS_NEG,tick:'NMut::CMutNsQ q; q.Step();'},
    exp:{result:'PASS',same:true}},
+  // 15: an object whose type is a template parameter ("T x;" in a template function, "T item;" in a template class) may be
+  //     an object of any class: its constructor, destructor and assignment reach every class's (Codex P2s on #391, seventh
+  //     read); a parenthesized compound operand ("(a+1)==0") is judged by what it yields, never by its last token.
+  {name:'template local: MutAssignL<T>(a) { T x; x=a; } called with a CMutOp: FAIL in CMutOp::operator= (Codex\'s case)',
+   subs:{define:TPLL_ASSIGN,tick:'MutAssignL(g_opa);'},
+   exp:{result:'FAIL',added:[{api:'ObjectFind',cls:'forbidden',file:'Clean.mq5',fn:'CMutOp::operator=',roots:['OnTick']}]}},
+  {name:'template local: MutLocalT<T>(a) { T x; } with ObjectFind in CMutTc\'s constructor: FAIL in CMutTc::CMutTc',
+   subs:{define:TPLL_CTOR,tick:'MutLocalT(g_tc);'},
+   exp:{result:'FAIL',added:[{api:'ObjectFind',cls:'forbidden',file:'Clean.mq5',fn:'CMutTc::CMutTc',roots:['OnTick']}]}},
+  {name:'template member: CMutHolderT<CMutTm> h; with a T item and ObjectFind in CMutTm\'s constructor: FAIL (Codex\'s case)',
+   subs:{define:TPLM_CTOR,tick:'CMutHolderT<CMutTm> h;'},
+   exp:{result:'FAIL',added:[{api:'ObjectFind',cls:'forbidden',file:'Clean.mq5',fn:'CMutTm::CMutTm',roots:['OnTick']}]}},
+  {name:'template member: CMutHolderD<CMutTd> h; with a T item and ObjectFind in CMutTd\'s destructor: FAIL',
+   subs:{define:TPLM_DTOR,tick:'CMutHolderD<CMutTd> h;'},
+   exp:{result:'FAIL',added:[{api:'ObjectFind',cls:'forbidden',file:'Clean.mq5',fn:'CMutTd::~CMutTd',roots:['OnTick']}]}},
+  {name:'template member: CMutWrapI<CMutOp> a, b; a=b; (implicit assignment of a T item): FAIL in CMutOp::operator=',
+   subs:{define:TPLM_ASSIGN,tick:'CMutWrapI<CMutOp> a, b; a=b;'},
+   exp:{result:'FAIL',added:[{api:'ObjectFind',cls:'forbidden',file:'Clean.mq5',fn:'CMutOp::operator=',roots:['OnTick']}]}},
+  {name:'template pointers: a T* member and a T* local construct nothing: PASS',
+   subs:{define:TPL_PTR_NEG,tick:'CMutPtrHolder<int> h; MutPtrLocal(g_tc);'},
+   exp:{result:'PASS',same:true}},
+  {name:'compound operand: if((g_pl+1)==0) with CMutPlus::operator+ returning a CMutRes: FAIL in CMutRes::operator== (Codex\'s case)',
+   subs:{define:CMP_OBJ,tick:'if((g_pl+1)==0) { }'},
+   exp:{result:'FAIL',added:[{api:'ObjectFind',cls:'forbidden',file:'Clean.mq5',fn:'CMutRes::operator==',roots:['OnTick']}]}},
+  {name:'compound operand with a scalar, a cast or a literal on the left: (n+1)==0, ((double)n+1)==0, (1+n)==0: PASS',
+   subs:{define:CMP_OBJ,tick:'int n=1; if((n+1)==0) { } if(((double)n+1)==0) { } if((1+n)==0) { }'},
+   exp:{result:'PASS',same:true}},
  ];
  let base=new Set();
  cases.forEach((c,i)=>{
@@ -538,6 +565,15 @@ const NS_CTOR='namespace NMut { class CMutNs { public: CMutNs() { ObjectFind(0,"
 const NS_NEW='namespace NMut { class CMutNs5 { public: CMutNs5() { ObjectFind(0,"MUT"); } }; }';
 const NS_PARAM='namespace NMut { class CMutNs6 { public: void Run() { ObjectFind(0,"MUT"); } }; } NMut::CMutNs6 g_ns6; void MutUse6(NMut::CMutNs6 &x) { x.Run(); }';
 const NS_NEG=SCOPE_CLASSES+' namespace NMut { class CMutNsQ { public: void Step() { } }; }';
+const TPLL_ASSIGN=OP_ASSIGN+' template<typename T> void MutAssignL(T &a) { T x; x=a; }';
+const TPLL_CTOR='class CMutTc { public: CMutTc() { ObjectFind(0,"MUT"); } }; CMutTc g_tc; template<typename T> void MutLocalT(T &a) { T x; }';
+const TPLM_CTOR='class CMutTm { public: CMutTm() { ObjectFind(0,"MUT"); } }; template<typename T> class CMutHolderT { public: T item; };';
+const TPLM_DTOR='class CMutTd { public: ~CMutTd() { ObjectFind(0,"MUT"); } }; template<typename T> class CMutHolderD { public: T item; };';
+const TPLM_ASSIGN=OP_ASSIGN+' template<typename T> class CMutWrapI { public: T item; };';
+const TPL_PTR_NEG='class CMutTc { public: CMutTc() { ObjectFind(0,"MUT"); } }; CMutTc g_tc;'+
+ ' template<typename T> class CMutPtrHolder { public: T *item; }; template<typename T> void MutPtrLocal(T &a) { T *p=GetPointer(a); }';
+const CMP_OBJ='class CMutRes { public: bool operator==(int n) { ObjectFind(0,"MUT"); return false; } };'+
+ ' class CMutPlus { public: CMutRes operator+(int n) { CMutRes r; return r; } }; CMutPlus g_pl;';
 const TPL_OP=OP_ASSIGN+' template<typename T> void MutAssign(T &a, T &b) { a=b; }';
 const TPL_MEMBER='class CMutRun { public: void Run() { ObjectFind(0,"MUT"); } }; template<typename T> void MutRunT(T &a) { a.Run(); }';
 const ARR_CTOR='class CMutEl { public: CMutEl() { ObjectFind(0,"MUT"); } }; CMutEl g_els[];';

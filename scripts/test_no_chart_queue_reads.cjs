@@ -486,7 +486,10 @@ function buildSites(T,M){
    const t=T[k];
    if(t.t!=='id')continue;
    const scalar=SCALARS.has(t.v);
-   if(!scalar&&!classes.has(t.v))continue;
+   // "T x;" in a template: T may be instantiated with any class, so x is a possible object (Codex P2 on GOAT-EA#391: an
+   // unrecorded T local hid its constructor, destructor and operators)
+   const tpl=!scalar&&!classes.has(t.v)&&M.tplParams.has(t.v);
+   if(!scalar&&!classes.has(t.v)&&!tpl)continue;
    const prev=T[k-1];
    // "NMut::CBox b;" is a declaration too (Ops probe on GOAT-EA#391: a namespace-qualified local had no constructor
    // site); a static member use "CBox::Count(...)" never matches the declarator shape checked below
@@ -495,7 +498,7 @@ function buildSites(T,M){
    let q=k+1,ptr=false,star=false;
    // "CBox<int> box": skip the template argument list; a class name is never a value, so "<" after it opens one
    // (Codex P2 on GOAT-EA#391: the declaration was skipped with its constructor and destructor)
-   if(!scalar&&T[q]&&T[q].v==='<'){const z=skipTemplateArgs(T,q);if(z<0)continue;q=z;}
+   if(!scalar&&!tpl&&T[q]&&T[q].v==='<'){const z=skipTemplateArgs(T,q);if(z<0)continue;q=z;}
    while(T[q]&&(T[q].v==='*'||T[q].v==='&')){ptr=true;if(T[q].v==='*')star=true;q++;}
    if(!(T[q]&&T[q].t==='id'&&!KEYWORDS.has(T[q].v)))continue;
    const nx=T[q+1]&&T[q+1].v;
@@ -506,15 +509,17 @@ function buildSites(T,M){
     for(;r<e;r++){const v=T[r].v;if(v==='('||v==='['||v==='{'){r=match[r];continue;}if(v===';'||v===')')break;if(v===','&&T[r+1]&&T[r+1].t==='id'&&!KEYWORDS.has(T[r+1].v)){const z=r+1;addLocal(T[z].v,{type:t.v,ptr:false,star:false,arr:!!(T[z+1]&&T[z+1].v==='['),at:z,end:scopeEnd(z)});declNames.add(z);}}
     continue;
    }
-   if(nx==='['&&!star)M.arrayElem.add(t.v);
+   if(nx==='['&&!star&&!tpl)M.arrayElem.add(t.v);
    // an object (not a pointer or reference) is constructed and destroyed here, "CBox box(1);" and "CBox<int> box(1);"
    // included: this scanner owns "Type name(args)", and the call scanner skips the name (Ops self-probe on GOAT-EA#391:
-   // after "CBox<int>" the name read as a call to an unknown function "box", and no constructor was recorded)
-   if(!ptr&&nx!==')'){sites.push({kind:'object',cls:t.v,k,via:t.via});if(nx==='(')declAt.add(q);}
+   // after "CBox<int>" the name read as a call to an unknown function "box", and no constructor was recorded). A T object
+   // is a 'tplobj' site: any class's constructors and destructor.
+   const okind=tpl?'tplobj':'object';
+   if(!ptr&&nx!==')'){sites.push({kind:okind,cls:t.v,k,via:t.via});if(nx==='(')declAt.add(q);}
    // further declarators: ", [*] name" and ", name(args)"; every object among them is constructed too (Codex P2 on
    // GOAT-EA#391: "CBox *p, box;" recorded no lifecycle for box)
    let r=q+1;
-   for(;r<e;r++){const v=T[r].v;if(v==='('||v==='['||v==='{'){r=match[r];continue;}if(v===';'||v===')')break;if(v===','){let z=r+1,zp=false,zs=false;while(T[z]&&(T[z].v==='*'||T[z].v==='&')){zp=true;if(T[z].v==='*')zs=true;z++;}if(T[z]&&T[z].t==='id'){const za=!!(T[z+1]&&T[z+1].v==='[');addLocal(T[z].v,{type:t.v,ptr:zp,star:zs,arr:za,at:z,end:scopeEnd(z)});declNames.add(z);if(za&&!zs)M.arrayElem.add(t.v);if(!zp){sites.push({kind:'object',cls:t.v,k:z,via:t.via});if(T[z+1]&&T[z+1].v==='(')declAt.add(z);}}}}
+   for(;r<e;r++){const v=T[r].v;if(v==='('||v==='['||v==='{'){r=match[r];continue;}if(v===';'||v===')')break;if(v===','){let z=r+1,zp=false,zs=false;while(T[z]&&(T[z].v==='*'||T[z].v==='&')){zp=true;if(T[z].v==='*')zs=true;z++;}if(T[z]&&T[z].t==='id'){const za=!!(T[z+1]&&T[z+1].v==='[');addLocal(T[z].v,{type:t.v,ptr:zp,star:zs,arr:za,at:z,end:scopeEnd(z)});declNames.add(z);if(za&&!zs&&!tpl)M.arrayElem.add(t.v);if(!zp){sites.push({kind:okind,cls:t.v,k:z,via:t.via});if(T[z+1]&&T[z+1].v==='(')declAt.add(z);}}}}
   }
   // An overloaded operator applied here is a call to "operator<sym>" of its (left, or for a prefix operator its only)
   // operand's class (Codex P2 on GOAT-EA#391: "a=b" with a CBox::operator= that reads the chart gave no site). Only the
@@ -645,6 +650,40 @@ function makeResolver(T,M,imports,excludedClasses,builtinNames){
   for(const c of use){const p=types.get(c.ret.type);types.set(c.ret.type,{type:c.ret.type,ptr:!!(c.ret.ptr||(p&&p.ptr))});}
   return types.size===1?[...types.values()][0]:AMBIG;
  };
+ // The last token of the primary expression that starts at q ("a", "a.b[i].c()", "(x)"), or -1
+ function primaryEnd(q){
+  let z=q;const t0=T[z];if(!t0)return -1;
+  if(t0.v==='(')z=match[z];else if(!((t0.t==='id'&&!KEYWORDS.has(t0.v))||t0.v==='this'))return -1;
+  for(;;){const n=T[z+1];if(!n)break;if(n.v==='('||n.v==='['){z=match[z+1];continue;}if((n.v==='.'||n.v==='->')&&T[z+2]&&T[z+2].t==='id'){z+=2;continue;}break;}
+  return z;
+ }
+ // The operator tokens at the top level of s..e (bracket groups skipped; member access and scope are part of a primary)
+ function topOps(s,e){const out=[];for(let k=s;k<=e;k++){const v=T[k].v;if(T[k].t==='op'&&(v==='('||v==='['||v==='{')){k=match[k];continue;}if(T[k].t==='op'&&v!=='.'&&v!=='->'&&v!=='::')out.push(k);}return out;}
+ const PREFIX=new Set(['-','+','!','~','++','--','*','&']);
+ const ASSIGN=new Set(['=','+=','-=','*=','/=','%=','&=','|=','^=','<<=','>>=']);
+ // A compound expression s..e (one with a top-level operator) is plainly not an object when the value it yields cannot be
+ // one: MQL5 overloads operators as members only, so a binary or postfix operator's result is an object only if its left
+ // operand may be one, and a prefix operator's only if its operand may be; whatever the precedence, that goes back to the
+ // leftmost primary. "a, b" yields b; "c ? a : b" yields a or b; "a = b" yields what a's assignment returns.
+ function exprNotObject(s,e,f,ctx){
+  if(s>e)return false;
+  const ops=topOps(s,e);
+  if(!ops.length){const pe=primaryEnd(s);if(pe!==e)return false;const r=recvType(e,f,ctx);if(r)return !!r.nonclass;return notAnObject(e,f,ctx);}
+  const comma=ops.filter(k=>T[k].v===',');
+  if(comma.length)return exprNotObject(comma[comma.length-1]+1,e,f,ctx);
+  const q=ops.find(k=>T[k].v==='?');
+  if(q!==undefined){let d=0,r=-1;for(const k of ops){if(k<=q)continue;if(T[k].v==='?')d++;else if(T[k].v===':'){if(d===0){r=k;break;}d--;}}
+   if(r<0)return false;return exprNotObject(q+1,r-1,f,ctx)&&exprNotObject(r+1,e,f,ctx);}
+  const a=ops.find(k=>ASSIGN.has(T[k].v));
+  if(a!==undefined)return exprNotObject(s,a-1,f,ctx);
+  let z=s;while(z<=e&&T[z].t==='op'&&PREFIX.has(T[z].v))z++;
+  if(T[z]&&(T[z].t==='num'||T[z].t==='str'||T[z].t==='chr'))return true;   // "255-a": a literal on the left
+  // a scalar cast "(int)x" yields a scalar
+  if(T[z]&&T[z].v==='('&&T[z+1]&&(SCALARS.has(T[z+1].v)||TYPEWORDS.has(T[z+1].v))&&T[z+2]&&T[z+2].v===')')return true;
+  const pe=primaryEnd(z);if(pe<0||pe>e)return false;
+  const r=recvType(pe,f,ctx);if(r)return !!r.nonclass;
+  return notAnObject(pe,f,ctx);
+ }
  // Receiver type of the expression that ends at token e: {cls, exact} | {nonclass:true} | null (unknown)
  function recvType(e,f,ctx){
   const t=T[e];if(!t)return null;
@@ -672,6 +711,9 @@ function makeResolver(T,M,imports,excludedClasses,builtinNames){
    }
    // a cast "(Type*)x" inside parentheses, or "(expr)"
    if(T[s+1]&&T[s+1].t==='id'&&classes.has(T[s+1].v)&&T[s+2]&&(T[s+2].v==='*'||T[s+2].v===')'))return {cls:T[s+1].v,exact:false};
+   // a compound "(a+1)", "(c?a:b)": it may be an overloaded operator's result, so its type is unknown, never its last
+   // token's (Codex P2 on GOAT-EA#391: "(a+1)==0" was typed from the literal 1 and CResult::operator== was missed)
+   if(topOps(s+1,e-1).length)return null;
    return recvType(e-1,f,ctx);
   }
   if(t.t!=='id')return null;
@@ -701,6 +743,7 @@ function makeResolver(T,M,imports,excludedClasses,builtinNames){
     if(freeFuncs.has(p.v)||classes.has(p.v)||(f.owner&&lookup(p.v,f.owner).length)||(ctx&&lookup(p.v,ctx).length))return false;
     return true;
    }
+   if(topOps(s+1,z-1).length)return exprNotObject(s+1,z-1,f,ctx);   // "(a+1)": judged by what it yields
    z--;   // "(x)": the expression inside
   }
   const t=T[z];if(!t)return false;
@@ -726,19 +769,37 @@ function makeResolver(T,M,imports,excludedClasses,builtinNames){
   const out=[];
   if(c.base&&classes.has(c.base))out.push(...assignOf(c.base,seen).map(t=>t.ctx===c.base?{...t,ctx:cls}:t));
   for(const m of c.members.values())if(!m.ptr&&classes.has(m.type)&&m.type!==cls)out.push(...assignOf(m.type,seen));
+  // a member of a template type ("T item;"): its assignment may be any class's (over-approximate)
+  if([...c.members.values()].some(m=>!m.ptr&&!classes.has(m.type)&&tplParams.has(m.type)))
+   out.push(...allDefining('operator=').map(t=>({...t,approx:'assignment of a template-typed member'})));
   return out;
  }
+ // Every class's constructors (ctor) or destructor (dtor), members and bases included: the lifecycle of an object whose
+ // type is a template parameter, which may be instantiated with any class (over-approximate)
+ const anyLifecycle=(which,why)=>{const out=[];for(const c of classes.values()){if(excludedClasses.has(c.name))continue;out.push(...lifecycle(c.name,which,true).map(t=>({...t,approx:why})));}return out;};
+ // The declared type of the plain name that ends at e (a local, parameter, member or global), or null: lets an operand
+ // that recvType leaves unknown be told apart as template-typed
+ const declOf=(e,f,ctx)=>{const t=T[e];if(!t||t.t!=='id')return null;if(T[e-1]&&(T[e-1].v==='.'||T[e-1].v==='->'||T[e-1].v==='::'))return null;
+  return localAt(f,t.v,e)||(f.owner&&findMember(f.owner,t.v))||(ctx&&findMember(ctx,t.v))||(globals.has(t.v)?globals.get(t.v):null);};
+ const isTpl=d=>!!(d&&!classes.has(d.type)&&tplParams.has(d.type));
  const allDefining=(name)=>{const out=[];for(const c of classes.values()){if(excludedClasses.has(c.name))continue;const d=lookup(name,c.name);if(d.length)out.push(...d.map(fn=>({fn,ctx:c.name})));}return out;};
  const lifecycleCache=new Map();
- function lifecycle(cls,which){
-  const key=cls+'|'+which;if(lifecycleCache.has(key))return lifecycleCache.get(key);
+ // noTpl: leave template-typed members out. The "any class" expansion below uses it: the union of every class's lifecycle
+ // already holds each class's own constructors and destructor, so expanding again adds nothing, and two classes holding
+ // T members would otherwise expand each other through the cycle guard and cache an incomplete result.
+ function lifecycle(cls,which,noTpl){
+  const key=cls+'|'+which+(noTpl?'|n':'');if(lifecycleCache.has(key))return lifecycleCache.get(key);
   lifecycleCache.set(key,[]);
   const out=[];let x=cls,guard=0;
   while(x&&guard++<64){
    const c=classes.get(x);if(!c)break;
    const nm=which==='ctor'?x:'~'+x;
    for(const fn of (c.methods.get(nm)||[]))out.push({fn,ctx:cls});
-   for(const m of c.members.values())if(!m.ptr&&classes.has(m.type)&&m.type!==x)out.push(...lifecycle(m.type,which));
+   for(const m of c.members.values())if(!m.ptr&&classes.has(m.type)&&m.type!==x)out.push(...lifecycle(m.type,which,noTpl));
+   // "template<typename T> class CHolder { T item; }": the member may be an object of any class (Codex P2 on GOAT-EA#391:
+   // CHolder<CBox> recorded no CBox constructor)
+   if(!noTpl&&[...c.members.values()].some(m=>!m.ptr&&!classes.has(m.type)&&tplParams.has(m.type)))
+    for(const o of classes.values()){if(excludedClasses.has(o.name))continue;out.push(...lifecycle(o.name,which,true).map(t=>({...t,approx:'template-typed member of '+x})));}
    x=c.base;
   }
   lifecycleCache.set(key,out);return out;
@@ -746,7 +807,7 @@ function makeResolver(T,M,imports,excludedClasses,builtinNames){
  // targets: {fn,ctx} | {builtin:name} | {dll:name,lib} | {unresolved:name,why}
  function resolve(site,f,ctx){
   const out=resolveRaw(site,f,ctx);
-  return (site.kind==='new'||site.kind==='object'||site.kind==='delete')?out:byArity(out,site.argc);
+  return (site.kind==='new'||site.kind==='object'||site.kind==='tplobj'||site.kind==='delete')?out:byArity(out,site.argc);
  }
  function resolveRaw(site,f,ctx){
   const own=ctx||f.owner;
@@ -801,6 +862,8 @@ function makeResolver(T,M,imports,excludedClasses,builtinNames){
     if(rt&&(rt.nonclass||rt.star))return [];
     const life=c=>[...lifecycle(c,'ctor'),...lifecycle(c,'dtor')];
     if(rt)return life(rt.cls);
+    // "T arr[]" in a template: its elements may be objects of any class
+    if(isTpl(declOf(site.argEnd,f,ctx)))return [...anyLifecycle('ctor',site.name+' on a template-typed array'),...anyLifecycle('dtor',site.name+' on a template-typed array')];
     const out=[];for(const c of arrayElem){if(!classes.has(c)||excludedClasses.has(c))continue;out.push(...life(c).map(t=>({...t,approx:site.name+' on an array of unknown type'})));}
     return out;
    }
@@ -835,6 +898,8 @@ function makeResolver(T,M,imports,excludedClasses,builtinNames){
     if(!rt.exact&&[rt.cls,...descendants(rt.cls)].some(c=>excludedClasses.has(c)&&lookup(site.name,c).length))return [];
     return [{unresolved:site.name,why:'no method '+site.name+' in '+rt.cls+' or its bases'}];
    }
+   case 'tplobj':   // "T x;": constructed and destroyed as any class
+    return [...anyLifecycle('ctor','template-typed object'),...anyLifecycle('dtor','template-typed object')];
    case 'new':case 'object':{
     if(!classes.has(site.cls))return [];
     return [...lifecycle(site.cls,'ctor'),...(site.kind==='object'?lifecycle(site.cls,'dtor'):[])];

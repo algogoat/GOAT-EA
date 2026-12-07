@@ -636,7 +636,33 @@ const addLogs=t=>t.logs.filter(l=>l.startsWith('GOAT CID guard v1: add_frozen=')
    gv.set('GOAT.DG2.O.1.PB',0);files.delete(A_ID+':0');gv.set('GOAT.DG2.C.'+A_ID,value);
    assert.equal(b.GoatDirectionGuardBegin(0,false),true,'A\'s generation '+label+', A\'s chart open: B claims');assert.equal(gv.get(KB),2);}
   // The owner check never asks a chart: no ChartGetString, no stamp.
-  assert.ok(!/ChartGetString|GoatLiveStampFresh/.test(bodyOf(live,'bool GuardOwnerAlive(const double token)').replace(/\/\/[^\n]*/g,'')),'GuardOwnerAlive reads no chart and no stamp');}
+  assert.ok(!/ChartGetString|GoatLiveStampFresh/.test(bodyOf(live,'bool GuardOwnerAlive(const double token)').replace(/\/\/[^\n]*/g,'')),'GuardOwnerAlive reads no chart and no stamp');
+  // 14g. A held lock whose owner has stopped stamping is printed, once an hour per direction (Claude-Mac goatai#2943
+  // 7470966124: the readback and the freeze detector's daily flag it; a planned chart restart clears it). Up to
+  // GOAT_DG_STALE_OWNER_SEC (600 s) old: silent; one second more: one line; again within the hour: silent; the other
+  // direction: its own hour; an hour later: again; no stamp: "no stamp"; the owner's record unreadable: silent.
+  {const STALE=Number((dg.match(/^#define GOAT_DG_STALE_OWNER_SEC\s+(\d+)/m)||[])[1]);assert.equal(STALE,600);
+   const code=part(live,'string GoatGuardOwnerKey(const double token,const string field)','GoatGuardOwnerKey',['token','field'])
+    +fn('GoatLiveStampName',['live_chart'],G.liveName)
+    +part(live,'void GoatDirectionGuardStaleOwner(const int direction,const double owner)','GoatDirectionGuardStaleOwner',['direction','owner']);
+   const mk=()=>{const g=new Map([['GOAT.DG2.O.1.H',0],['GOAT.DG2.O.1.L',A_ID]]);
+    const c={OP_BUY:0,OP_SELL:1,_Symbol:'EURCAD',now:GMT0,lines:[],gv:g,TimeGMT:()=>c.now,Print:s=>c.lines.push(s),
+     DoubleToString:v=>String(v),IntegerToString:v=>String(v),GOAT_DG_STALE_OWNER_SEC:STALE,g_direction_guard_stale_printed:[0,0],
+     GlobalVariableGetRef:(k,set)=>{if(!g.has(k))return false;set(g.get(k));return true;}};
+    vm.runInNewContext(code,c);return c;};
+   const stampKey='GOAT.LIVE.'+A_ID;
+   {const c=mk();c.gv.set(stampKey,GMT0-STALE);c.GoatDirectionGuardStaleOwner(0,1);assert.equal(c.lines.length,0,STALE+' s: silent');
+    c.gv.set(stampKey,GMT0-STALE-1);c.GoatDirectionGuardStaleOwner(0,1);assert.equal(c.lines.length,1,(STALE+1)+' s: one line');
+    assert.equal(c.lines[0],'GOAT DG stale owner: EURCAD Buy lock held by token 1 on chart '+A_ID+', last stamp '+(STALE+1)+' s ago; blocked until that chart closes or the terminal restarts');
+    c.now+=3599;c.GoatDirectionGuardStaleOwner(0,1);assert.equal(c.lines.length,1,'again within the hour: silent');
+    c.GoatDirectionGuardStaleOwner(1,1);assert.equal(c.lines.length,2,'the other direction has its own hour');assert.match(c.lines[1],/ EURCAD Sell lock /);
+    c.now+=1;c.GoatDirectionGuardStaleOwner(0,1);assert.equal(c.lines.length,3,'an hour later: again');}
+   {const c=mk();c.GoatDirectionGuardStaleOwner(0,1);assert.equal(c.lines.length,1,'no stamp: one line');assert.match(c.lines[0],/ on chart \d+, no stamp; /);}
+   {const c=mk();c.gv.delete('GOAT.DG2.O.1.L');c.GoatDirectionGuardStaleOwner(0,1);assert.equal(c.lines.length,0,'the owner\'s record unreadable: silent');}
+   // The publisher calls it for each direction it reports blocked, under GOAT_LIVE_STAMPS only (the tester returns first).
+   const pub=bodyOf(dg,'void GoatDirectionGuardPublish(const bool buy_traded,const bool sell_traded)').replace(/\r\n/g,'\n');
+   assert.ok(/^   if\(MQLInfoInteger\(MQL_TESTER\)\) return;/m.test(pub),'the tester never publishes');
+   assert.ok(/state=2;\n#ifdef GOAT_LIVE_STAMPS[^\n]*\n\s*if\(state==2\) GoatDirectionGuardStaleOwner\(direction,owner\);[^\n]*\n#endif/.test(pub),'the publisher prints a blocked direction\'s stale owner');}}
  ok();}
 
 console.log(JSON.stringify({passed,test:'cid_guard',productionFunctions:Object.keys(G).map(k=>'GoatCidGuard.'+k).concat(['DashboardEntryAllowed','DashboardTradeAllowed','GoatChildMagicSalt','GoatParseChildGVName','GoatTruncateCidValue','GoatChildGVName','GoatTickBody add branch'])}));

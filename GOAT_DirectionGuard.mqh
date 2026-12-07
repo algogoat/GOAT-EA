@@ -116,6 +116,32 @@ bool GuardOwnerAlive(const double token)
    return false;
   }
 
+// B58:begin chart-reads
+#ifdef GOAT_LIVE_STAMPS
+// A direction lock whose open owner has stopped stamping stays held (Claude-Mac goatai#2943 7470482212: never reclaimed on
+// a stamp), so it is made visible (7470966124): one Experts-log line an hour per direction once the owner's stamp is more
+// than GOAT_DG_STALE_OWNER_SEC old or absent. The install readback and the freeze detector's daily read it; a planned
+// chart restart clears the lock.
+#define GOAT_DG_STALE_OWNER_SEC     600
+datetime g_direction_guard_stale_printed[2]={0,0};
+void GoatDirectionGuardStaleOwner(const int direction,const double owner)
+  {
+   double high=0.0,low=0.0;
+   if(!GlobalVariableGet(GoatGuardOwnerKey(owner,"H"),high) || !GlobalVariableGet(GoatGuardOwnerKey(owner,"L"),low)) return;
+   long chart_id=((long)high<<32)|(long)(uint)low;
+   double stamp=0.0;
+   bool stamped=GlobalVariableGet(GoatLiveStampName(chart_id),stamp);
+   long age=stamped ? (long)(TimeGMT()-stamp) : -1;
+   if(stamped && age<=GOAT_DG_STALE_OWNER_SEC) return;
+   datetime now=TimeGMT();
+   if(g_direction_guard_stale_printed[direction]>0 && now-g_direction_guard_stale_printed[direction]<3600) return;
+   g_direction_guard_stale_printed[direction]=now;
+   Print("GOAT DG stale owner: "+_Symbol+(direction==OP_BUY ? " Buy" : " Sell")+" lock held by token "+DoubleToString(owner,0)+
+         " on chart "+IntegerToString(chart_id)+(stamped ? ", last stamp "+IntegerToString(age)+" s ago" : ", no stamp")+
+         "; blocked until that chart closes or the terminal restarts");
+  }
+#endif
+// B58:end chart-reads
 bool GuardActualExposure(const int direction)
   {
    // Deliberately include manual/unregistered exposure after restart or removal.
@@ -286,6 +312,9 @@ void GoatDirectionGuardPublish(const bool buy_traded,const bool sell_traded)
         {
          double owner=GuardStoreRead(g_direction_guard_keys[direction]);
          if(owner>0.0 && (GuardOwnerAlive(owner) || GuardOwnerPending(owner,direction))) state=2;
+#ifdef GOAT_LIVE_STAMPS // B58 chart-reads: a blocked direction whose owner stopped stamping is printed (Claude-Mac goatai#2943 7470966124)
+         if(state==2) GoatDirectionGuardStaleOwner(direction,owner); // B58 chart-reads
+#endif // B58 chart-reads
         }
       GlobalVariableSet(GoatChildGVName(MAGIC1,_Symbol,direction==OP_BUY ? "DGB" : "DGS"),(double)state);
      }

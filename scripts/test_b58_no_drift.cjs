@@ -259,7 +259,13 @@ checks++;
   "#endif // B58 chart-reads"],
   'the owner mapping: an unreadable record falls through to the open-chart check under GOAT_LIVE_STAMPS, else B57\'s two lines, unchanged');
  assert.ok(j>=0&&j<i,'the mapping block comes before the chart loop');
- assert.deepEqual(addedLines['GOAT_DirectionGuard.mqh'],[dg[j],dg[j+1],dg[j+2],dg[j+5],dg[i],dg[i+1],dg[i+2],dg[i+4]],'the eight lines are the direction guard\'s only change');
+ const ba=dg.indexOf('// B58:begin chart-reads'),bb=dg.indexOf('// B58:end chart-reads'),p=dg.indexOf("#ifdef GOAT_LIVE_STAMPS // B58 chart-reads: a blocked direction whose owner stopped stamping is printed (Claude-Mac goatai#2943 7470966124)");
+ assert.ok(ba>i&&bb>ba&&dg.indexOf('// B58:begin chart-reads',ba+1)<0,'one chart-reads block in the direction guard, after the owner check');
+ assert.deepEqual([dg[ba+1],dg[bb-1]],['#ifdef GOAT_LIVE_STAMPS','#endif'],'the block is GOAT_LIVE_STAMPS only: V1.47/V1.48 compile none of it');
+ assert.deepEqual(dg.slice(ba,bb+1).filter(l=>/^\S.*\(.*\)$/.test(l)&&!/^[#/]/.test(l)),['void GoatDirectionGuardStaleOwner(const int direction,const double owner)'],'the block defines one function');
+ assert.deepEqual(dg.slice(p-1,p+3),["         if(owner>0.0 && (GuardOwnerAlive(owner) || GuardOwnerPending(owner,direction))) state=2;","#ifdef GOAT_LIVE_STAMPS // B58 chart-reads: a blocked direction whose owner stopped stamping is printed (Claude-Mac goatai#2943 7470966124)","         if(state==2) GoatDirectionGuardStaleOwner(direction,owner); // B58 chart-reads","#endif // B58 chart-reads"],'the publisher: B57\'s line, then the stale-owner call under GOAT_LIVE_STAMPS');
+ const blockAt=[];for(let k=ba;k<=bb;k++)blockAt.push(k);
+ assert.deepEqual(addedLines['GOAT_DirectionGuard.mqh'],[j,j+1,j+2,j+5,i,i+1,i+2,i+4,...blockAt,p,p+1,p+2].map(k=>dg[k]),'the mapping, the owner check, the stale-owner block and the publisher\'s three lines are the direction guard\'s only change');
  const owner=dg.findIndex(l=>l==='bool GuardOwnerAlive(const double token)'),next=dg.findIndex((l,k)=>k>owner&&/^[^\s#].*\(.*\)$/.test(l));   // B58 chart-reads: the next function header (a #-line is not one)
  assert.ok(owner>0&&j>owner&&i>owner&&i<next,'both blocks in GuardOwnerAlive');
  for(const f of ['GOAT V1.47.mq5','GOAT V1.48.mq5']){const x=bom(read(f).toString('utf8'));

@@ -159,14 +159,14 @@ function sequence(ea,{dir=0,virtual=false,active=true,traded=true,adopted=true,m
  return c;
 }
 // ---------------------------------------------------------------- the EA: globals, the state file, the licence service
-function ea({tester=false,mode=0,state=NONE,files=new Map(),licence=[]}={}){
+function ea({tester=false,mode=0,state=NONE,files=new Map(),licence=[],headless=false}={}){
  const t={tester,logs:[],alerts:[],now:100000,files,writes:0,failWrite:false,failMove:false,failOpen:false,unreadable:false,licence:[...licence],verifies:0,removed:0,sleeps:[],
   prompts:[],hidden:0,statuses:[],activations:[],activationOk:true,handles:[],deleted:[],err:0,errAfterWrite:false,folders:[],positions:0,counted:[]};
  const c={...K,...common(t),...fileApi(t),t,Mode_Operation:mode,g_GoatStateWriteError:0,serial:0,g_GoatManageOnlyHeldLogged:false,
   FindNumberOfPositions:(op,magic)=>{t.counted.push([op,magic]);return t.positions;},Mode:'',g_GoatManageOnly:state,g_GoatLicenceRetriedMs:0,g_GoatStateFailed:false,
   g_GoatLastStopOutB:false,g_GoatLastStopOutS:false,g_GoatStateLast:'',g_GoatStateWrittenMs:0,g_GoatStateDay:0,g_GoatDayRestorePending:false,
   g_GoatDayKeys:[],g_GoatDayValues:[],removing:false,StopOut_Flag:false,DStartEquity:10000,DStartLocalLoss:99999,DStartTime:0,LastStopoutTime:0,
-  tm_cur:1792054800+3600,AccountInfoInteger:k=>k==='login'?907113355:0,AccountInfoString:k=>k,
+  tm_cur:1792054800+3600,AccountInfoInteger:k=>k==='login'?907113355:0,AccountInfoString:k=>k,GoatChartHeadless:()=>headless,
   FolderCreate:p=>{t.folders.push(p);return true;},
   GoatSetupReadRef:(p,set)=>{if(t.unreadable||!t.files.has(p))return false;set(t.files.get(p));return true;},
   Sleep:ms=>t.sleeps.push(ms),ExpertRemove:()=>{t.removed++;},
@@ -288,7 +288,21 @@ const PATH='GOAT\\State\\907113355\\1843920117_EURUSD.txt';
  for(const [label,mut] of [['login',x=>x.replace('login=907113355','login=1')],['magic',x=>x.replace('magic=1843920117','magic=2')],['symbol',x=>x.replace('symbol=EURUSD','symbol=GBPUSD')],['version',x=>x.replace('version=1','version=2')]]){
   const f=new Map([[PATH,mut(files.get(PATH))]]);const d=ea({files:f});d.Seq_Buy=sequence(d,{dir:0});d.GoatStateRestore();
   assert.deepEqual([d.Seq_Buy.Trailing,d.g_GoatDayRestorePending],[false,false],label);assert.match(d.t.logs.at(-1),/another version, login, magic or symbol's/,label);}
- {const d=ea({files});d.t.unreadable=true;d.Seq_Buy=sequence(d,{dir:0});d.GoatStateRestore();assert.equal(d.Seq_Buy.Trailing,false);assert.match(d.t.logs.at(-1),/unreadable/);}
+ {const d=ea({files});d.t.unreadable=true;d.Seq_Buy=sequence(d,{dir:0});d.GoatStateRestore();assert.equal(d.Seq_Buy.Trailing,false);assert.match(d.t.logs.at(-1),/unreadable/);
+  assert.ok(d.t.logs.at(-1).includes(PATH),'switch off: the path, as B57');}
+ // B58 headless, status only (Claude-Mac goatai#2943 7473989594): on a headless chart the state file's four log lines name
+ // the file by magic and symbol, never by its path (which holds the login); the behaviour around them is unchanged.
+ {const other=ea({files:new Map([[PATH,files.get(PATH).replace('magic=1843920117','magic=2')]]),headless:true});other.Seq_Buy=sequence(other,{dir:0});other.GoatStateRestore();
+  assert.deepEqual([other.Seq_Buy.Trailing,other.g_GoatDayRestorePending],[false,false]);
+  assert.equal(other.t.logs.at(-1),'GOAT state: magic 1843920117 EURUSD is another version, login, magic or symbol\'s; ignored (B49a behaviour)');
+  const unread=ea({files,headless:true});unread.t.unreadable=true;unread.Seq_Buy=sequence(unread,{dir:0});unread.GoatStateRestore();
+  assert.equal(unread.t.logs.at(-1),'GOAT state: magic 1843920117 EURUSD unreadable; ignored (B49a behaviour)');
+  const w=ea({files:new Map(),headless:true});w.GoatStateDayRestore();w.Seq_Buy.Trailing=true;
+  w.t.failWrite=true;w.GoatStateFlush(true);assert.equal(w.g_GoatStateFailed,true);
+  assert.match(w.t.alerts.at(-1),/^GOAT state file not written \(magic 1843920117 EURUSD, error -?\d+\)\. Adds are frozen/);
+  w.t.failWrite=false;w.GoatStateFlush(true);assert.equal(w.g_GoatStateFailed,false);
+  assert.equal(w.t.logs.at(-1),'GOAT state: magic 1843920117 EURUSD written again; adds resume unless the chart is manage-only');
+  for(const x of [other,unread,w])for(const line of [...x.t.logs,...x.t.alerts])assert.ok(!line.includes('907113355')&&!line.includes('GOAT\\State'),'headless: no login and no path in '+line);}
  {const d=ea({files:new Map()});d.GoatStateRestore();assert.equal(d.g_GoatDayRestorePending,false);assert.deepEqual(d.t.logs,[],'no file: nothing said');}
  // The tester, a batch, the dashboard: never read or written.
  for(const o of [{tester:true},{mode:6},{mode:7}]){const d=ea({...o,files});d.g_GoatStateDay=5;d.GoatStateFlush(true);d.GoatStateRestore();

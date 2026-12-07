@@ -66,7 +66,20 @@ const HEADLESS_REMOVED=[
  "if((!Traded||Mode_Operation==Operation_Standard) && Level_TSL!=0) HLineCreate(0,Desc+\" TSL_Level\",0,Level_TSL,(dir==OP_BUY)?clrBlue:C'225,68,29',STYLE_DASHDOT,1,false,false,false,0);",
  "VLineCreate(0,Key+\"_STOPOUT_BIAS_\"+side+\"_\"+TimeToString(TimeCurrent(),TIME_DATE)+\" \"+TimeToString(TimeCurrent(),TIME_MINUTES),0,iTime(NULL,Period(),0),clrOrangeRed,STYLE_DASH,2,false,false,false,0);",
  "if(!FastSpeed_Flag) VLineCreate(0,Key+\"_STOPOUT_\"+TimeToString(TimeCurrent(),TIME_DATE)+\" \"+TimeToString(TimeCurrent(),TIME_MINUTES),0,iTime(NULL,Period(),0),clrDarkOrange,STYLE_SOLID,3,false,false,false,0);",
+ // Status only (Claude-Mac goatai#2943 7473989594): the state file's log lines name it by path (GOAT\State\<login>\...),
+ // so on a headless chart they name it by magic and symbol instead (HEADLESS_STATE_NAME); with the switch off, B57's path.
+ 'if(g_GoatStateFailed) Print("GOAT state: ",GoatStatePath()," written again; adds resume unless the chart is manage-only");',
+ 'if(!g_GoatStateFailed) Alert("GOAT state file not written ("+GoatStatePath()+", error "+IntegerToString(g_GoatStateWriteError)+"). Adds are frozen until a write succeeds; closes, stops and MLPS continue.");',
+ 'if(!GoatSetupRead(GoatStatePath(),body)) {Print("GOAT state: ",GoatStatePath()," unreadable; ignored (B49a behaviour)"); return false;}',
+ 'Print("GOAT state: ",GoatStatePath()," is another version, login, magic or symbol\'s; ignored (B49a behaviour)");',
+ // and the single-trade engine's account-state line leaves out the login and balance on a headless chart.
+ '" login=",IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN))," balance=",DoubleToString(AccountInfoDouble(ACCOUNT_BALANCE),2)," allowed=",IntegerToString(AccountInfoInteger(ACCOUNT_TRADE_ALLOWED)),',
 ];
+// The state file's log name on a headless chart: no account number (the path holds the login).
+const HEADLESS_STATE_NAME='(GoatChartHeadless() ? "magic "+IntegerToString(MAGIC1)+" "+_Symbol : GoatStatePath())';
+// The single-trade engine's account-state fields on a headless chart: none (B57's two Print arguments with the switch off).
+const HEADLESS_ACCOUNT_FIELDS='(GoatChartHeadless() ? "" : " login="+IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN))+" balance="+DoubleToString(AccountInfoDouble(ACCOUNT_BALANCE),2))';
+const B57_ACCOUNT_FIELDS='" login=",IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN))," balance=",DoubleToString(AccountInfoDouble(ACCOUNT_BALANCE),2)';
 // Every B57 line a changed hunk removes, verbatim (trimmed), per file.
 const REMOVED={
  // account-rows: the manifest's sampling block closed on this line; it now closes on the next (marked) line.
@@ -312,7 +325,8 @@ checks++;
 // 8. headless. Every changed line is marked (section 4); here, what changed. The entrypoint gains one block right after
 // BlindExport's (the sinput, appended last; the accessor; the prompt log; the two line wrappers). Outside it, each B57 line
 // in HEADLESS_REMOVED comes back from exactly one marked line by undoing the change (the wrapper renamed back, the
-// !GoatChartHeadless() first term or else-if dropped), and the rest are the twelve inserted lines, each at its place. Every
+// !GoatChartHeadless() first term or else-if dropped, the state file's headless log name back to GoatStatePath()), and the
+// rest are the twelve inserted lines, each at its place (scripts/test_headless_status_only.cjs: what the log may hold). Every
 // bare call of a line, arrow or text helper left outside the block runs only inside a statement whose first term is
 // !GoatChartHeadless(). The readback and the child audit accept the switch as section 8b says.
 {const lines=f=>bom(read(f).toString('utf8')).split('\r\n');
@@ -324,10 +338,10 @@ checks++;
  assert.deepEqual(ls.slice(a,b+1).filter(l=>!/^\s*\/\//.test(l)),[
   'sinput bool Chart_Headless=false; // Headless live chart: no panel, lines, prompts or dashboard status (trading unchanged)',
   'bool GoatChartHeadless(void)','  {','   return Chart_Headless && Mode_Operation!=Operation_Dash && Mode_Operation!=Operation_Batch;','  }',
-  'string g_GoatHeadlessPromptLast="";',
-  'void GoatHeadlessPrompt(const string heading,const string sub_heading,const string sub_heading2,const string text)','  {',
-  '   string prompt=heading+" | "+sub_heading+" | "+sub_heading2+(text=="" ? "" : " | "+text);',
-  '   if(prompt==g_GoatHeadlessPromptLast) return;','   g_GoatHeadlessPromptLast=prompt;','   Print("GOAT prompt (headless): "+prompt);','  }',
+  'string g_GoatHeadlessPromptLast=""; // status only (Claude-Mac goatai#2943 7473989594): never a code, link or account in a log',
+  'void GoatHeadlessPrompt(const string heading)','  {',
+  '   string status=(StringFind(heading,"Connection code")>=0 ? "activation required: see the panel or the activation flow" : heading);',
+  '   if(status==g_GoatHeadlessPromptLast) return;','   g_GoatHeadlessPromptLast=status;','   Print("GOAT prompt (headless): "+status);','  }',
   'bool GoatHLineCreate(const long chart_ID,const string name,const int sub_window,double price,const color clr,',
   '                     const ENUM_LINE_STYLE style,const int width,const bool back,const bool selection,const bool hidden,',
   '                     const long z_order)','  {','   if(GoatChartHeadless()) return false;',
@@ -349,7 +363,7 @@ checks++;
   'read only by the accessor; named in the OnInit line\'s text; RunAndStoreSet names it at false');
  // Outside the block: each replaced B57 line, and the twelve inserted lines.
  const outside=ls.map((l,i)=>[i,l]).filter(([i,l])=>(i<a||i>b)&&/B58 headless/.test(l));
- const undo=l=>l.replace(/ \/\/ B58 headless$/,'').replace(/\bGoat([HV]LineCreate)\(/,'$1(').replace('!GoatChartHeadless() && ','').replace('else if(!GoatChartHeadless()) {','else {').trim();
+ const undo=l=>l.replace(/ \/\/ B58 headless$/,'').replace(/\bGoat([HV]LineCreate)\(/,'$1(').replace('!GoatChartHeadless() && ','').replace('else if(!GoatChartHeadless()) {','else {').replace(HEADLESS_STATE_NAME,'GoatStatePath()').replace(HEADLESS_ACCOUNT_FIELDS,B57_ACCOUNT_FIELDS).trim();
  const replaced=outside.filter(([,l])=>undo(l)!==l.trim()&&!/^\s*(if\(GoatChartHeadless\(\)\)|if\(!GoatChartHeadless\(\)\) \{|\} \/\/|mode="Chart_Headless)/.test(l));
  assert.deepEqual(replaced.map(([,l])=>undo(l)).sort(),[...HEADLESS_REMOVED].sort(),'each replaced B57 line comes back from one marked line');
  assert.ok(replaced.every(([,l])=>/ \/\/ B58 headless$/.test(l)),'each replaced line ends with its marker');
@@ -360,8 +374,8 @@ checks++;
  assert.deepEqual(inserted.map(([k,l])=>[fn(k),l.trim(),after(k)]),[
   ['End_Sequence','if(!GoatChartHeadless()) { // B58 headless: a headless chart drew no sequence lines, so it cleans none up','//FirstTradeEquity=0.0;'],
   ['End_Sequence','} // B58 headless','if(ObjectFind(0,Desc+" SLLine")>=0)     HLineDelete(0,Desc+" SLLine");'],
-  ['ShowPrompt','if(GoatChartHeadless()) GoatHeadlessPrompt(heading,sub_heading,sub_heading2,text); // B58 headless: the prompt goes to the Experts log, once per change','if(FastSpeed_Flag) return;'],
-  ['ShowPrompt','if(GoatChartHeadless()) return; // B58 headless: no prompt objects and no chart reads on a headless chart','if(GoatChartHeadless()) GoatHeadlessPrompt(heading,sub_heading,sub_heading2,text); // B58 headless: the prompt goes to the Experts log, once per change'],
+  ['ShowPrompt','if(GoatChartHeadless()) GoatHeadlessPrompt(heading); // B58 headless: status only, the heading goes to the Experts log, once per change','if(FastSpeed_Flag) return;'],
+  ['ShowPrompt','if(GoatChartHeadless()) return; // B58 headless: no prompt objects and no chart reads on a headless chart','if(GoatChartHeadless()) GoatHeadlessPrompt(heading); // B58 headless: status only, the heading goes to the Experts log, once per change'],
   ['HidePrompt','if(GoatChartHeadless()) return; // B58 headless: it showed no prompt','{'],
   ['DashboardBusSendStatus','if(GoatChartHeadless()) return; // B58 headless: no status event to the dashboard chart; heartbeat, P&L, trades and command acks still travel by GlobalVariables','if(MQLInfoInteger(MQL_OPTIMIZATION) || MQLInfoInteger(MQL_FORWARD))   return;'],
   ['GoatPanelCreate','if(GoatChartHeadless()) return false; // B58 headless: no panel; the chart runs as panel_unavailable (B44 item 9), without the retries, prints or phase','{'],

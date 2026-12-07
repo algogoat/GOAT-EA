@@ -3534,7 +3534,7 @@ bool IsVersionExpired()
 void ShowPrompt(string heading,string sub_heading,string sub_heading2,string text="")
   {
    if(FastSpeed_Flag) return;
-   if(GoatChartHeadless()) GoatHeadlessPrompt(heading,sub_heading,sub_heading2,text); // B58 headless: the prompt goes to the Experts log, once per change
+   if(GoatChartHeadless()) GoatHeadlessPrompt(heading); // B58 headless: status only, the heading goes to the Experts log, once per change
    if(GoatChartHeadless()) return; // B58 headless: no prompt objects and no chart reads on a headless chart
    Sleep(20);
    int chartWidth  = (int)ChartGetInteger(ChartID(), CHART_WIDTH_IN_PIXELS);
@@ -3996,7 +3996,7 @@ input bool BlindExport=false; // Exporter: rank exports on fit+FWD only (BOOS/FO
 // B58 (Claude-Mac goatai#2943 7470056613; GOAT-EA#394): the headless live switch, appended last for SET compatibility;
 // its default (false) is B57. On a trading chart it turns off everything the chart itself draws or asks: the panel (the
 // chart runs as panel_unavailable, B44 item 9), the news list, the sequence and news lines, the entry arrows, the prompts
-// (each new one goes to the Experts log instead) and the status events sent to the dashboard chart. Trading is unchanged.
+// (only each new heading goes to the Experts log) and the status events sent to the dashboard chart. Trading is unchanged.
 // The dashboard and Optimization Studio charts ignore it. WriteSet never writes it; the runners pin it to its default
 // unless a test asks for it; the live install sets it on each chart. Both inputs are fixed for the life of the chart.
 sinput bool Chart_Headless=false; // Headless live chart: no panel, lines, prompts or dashboard status (trading unchanged)
@@ -4004,13 +4004,13 @@ bool GoatChartHeadless(void)
   {
    return Chart_Headless && Mode_Operation!=Operation_Dash && Mode_Operation!=Operation_Batch;
   }
-string g_GoatHeadlessPromptLast="";
-void GoatHeadlessPrompt(const string heading,const string sub_heading,const string sub_heading2,const string text)
+string g_GoatHeadlessPromptLast=""; // status only (Claude-Mac goatai#2943 7473989594): never a code, link or account in a log
+void GoatHeadlessPrompt(const string heading)
   {
-   string prompt=heading+" | "+sub_heading+" | "+sub_heading2+(text=="" ? "" : " | "+text);
-   if(prompt==g_GoatHeadlessPromptLast) return;
-   g_GoatHeadlessPromptLast=prompt;
-   Print("GOAT prompt (headless): "+prompt);
+   string status=(StringFind(heading,"Connection code")>=0 ? "activation required: see the panel or the activation flow" : heading);
+   if(status==g_GoatHeadlessPromptLast) return;
+   g_GoatHeadlessPromptLast=status;
+   Print("GOAT prompt (headless): "+status);
   }
 bool GoatHLineCreate(const long chart_ID,const string name,const int sub_window,double price,const color clr,
                      const ENUM_LINE_STYLE style,const int width,const bool back,const bool selection,const bool hidden,
@@ -4331,11 +4331,11 @@ void GoatStateFlush(const bool force=false)
    FolderCreate("GOAT",FILE_COMMON); FolderCreate("GOAT\\State",FILE_COMMON); FolderCreate("GOAT\\State\\"+login,FILE_COMMON); // each level, as the CID claim
    if(GoatStateWrite(GoatStatePath(),text))
      {
-      if(g_GoatStateFailed) Print("GOAT state: ",GoatStatePath()," written again; adds resume unless the chart is manage-only");
+      if(g_GoatStateFailed) Print("GOAT state: ",(GoatChartHeadless() ? "magic "+IntegerToString(MAGIC1)+" "+_Symbol : GoatStatePath())," written again; adds resume unless the chart is manage-only"); // B58 headless
       g_GoatStateLast=text; g_GoatStateFailed=false;
       return;
      }
-   if(!g_GoatStateFailed) Alert("GOAT state file not written ("+GoatStatePath()+", error "+IntegerToString(g_GoatStateWriteError)+"). Adds are frozen until a write succeeds; closes, stops and MLPS continue.");
+   if(!g_GoatStateFailed) Alert("GOAT state file not written ("+(GoatChartHeadless() ? "magic "+IntegerToString(MAGIC1)+" "+_Symbol : GoatStatePath())+", error "+IntegerToString(g_GoatStateWriteError)+"). Adds are frozen until a write succeeds; closes, stops and MLPS continue."); // B58 headless
    g_GoatStateFailed=true;
   }
 // The file's key=value lines; false (said) when it is missing, unreadable, or another version, login, magic or symbol's.
@@ -4344,7 +4344,7 @@ bool GoatStateRead(string &keys[],string &values[])
    ArrayResize(keys,0); ArrayResize(values,0);
    if(!FileIsExist(GoatStatePath(),FILE_COMMON)) return false;
    string body;
-   if(!GoatSetupRead(GoatStatePath(),body)) {Print("GOAT state: ",GoatStatePath()," unreadable; ignored (B49a behaviour)"); return false;}
+   if(!GoatSetupRead(GoatStatePath(),body)) {Print("GOAT state: ",(GoatChartHeadless() ? "magic "+IntegerToString(MAGIC1)+" "+_Symbol : GoatStatePath())," unreadable; ignored (B49a behaviour)"); return false;} // B58 headless
    string state_lines[];
    int n=StringSplit(body,'\n',state_lines);
    for(int i=0; i<n; i++)
@@ -4359,7 +4359,7 @@ bool GoatStateRead(string &keys[],string &values[])
    if(GoatStateValue(keys,values,"version")!=IntegerToString(GOAT_STATE_VERSION) || GoatStateValue(keys,values,"login")!=IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN))
       || GoatStateValue(keys,values,"magic")!=IntegerToString(MAGIC1) || GoatStateValue(keys,values,"symbol")!=_Symbol)
      {
-      Print("GOAT state: ",GoatStatePath()," is another version, login, magic or symbol's; ignored (B49a behaviour)");
+      Print("GOAT state: ",(GoatChartHeadless() ? "magic "+IntegerToString(MAGIC1)+" "+_Symbol : GoatStatePath())," is another version, login, magic or symbol's; ignored (B49a behaviour)"); // B58 headless
       ArrayResize(keys,0); ArrayResize(values,0);
       return false;
      }
@@ -10116,7 +10116,7 @@ bool GoatSingleAccountWatch()
    int    b51_state=GoatSingleAccountState(b51_why);
    if(b51_state!=b51_last)
       Print("Single-trade engine: account state ",IntegerToString(b51_state)," (1 demo, 0 unknown, -1 not demo): mode=",IntegerToString(AccountInfoInteger(ACCOUNT_TRADE_MODE)),
-            " login=",IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN))," balance=",DoubleToString(AccountInfoDouble(ACCOUNT_BALANCE),2)," allowed=",IntegerToString(AccountInfoInteger(ACCOUNT_TRADE_ALLOWED)),
+            (GoatChartHeadless() ? "" : " login="+IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN))+" balance="+DoubleToString(AccountInfoDouble(ACCOUNT_BALANCE),2))," allowed=",IntegerToString(AccountInfoInteger(ACCOUNT_TRADE_ALLOWED)), // B58 headless
             " connected=",IntegerToString(TerminalInfoInteger(TERMINAL_CONNECTED))," ",b51_why);
    b51_last=b51_state;
    if(b51_state==GOAT_ACCOUNT_NOT_DEMO) {GoatSingleAccountRemove(b51_why); return true;}

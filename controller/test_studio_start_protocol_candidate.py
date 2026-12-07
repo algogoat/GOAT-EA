@@ -74,12 +74,12 @@ class StartProtocolCandidateTests(unittest.TestCase):
         # own identity (#368). Research only: it supersedes no candidate, and no tester lane or admission row comes before gate
         # 0, the native Banker parity against B56 and Claude-Mac's ruling. The tree is B57 plus the B58 line's marked lines: every
         # source hashes to it but the files the B58 line changes (scripts/test_b58_no_drift.cjs CHANGED), which hash to B57 at
-        # its compiled commit; its build ID and marker are the tree's (no B58 assembly yet), and its compile receipt names the
-        # compiled commit, whose sources are the identity's.
+        # its compiled commit; its build ID and marker are read at that commit (the B58 assembly, Claude-Mac goatai#2943
+        # 7482523868, gives the tree B58's), and its compile receipt names the compiled commit, whose sources are the identity's.
         b57 = json.loads((CANDIDATE / 'identity.json').read_text(encoding='utf-8'))
         b58_changed = _b58_changed()
         self.assertTrue({'GOAT_SequenceExport.mqh', 'GOAT_SequencePackage.mqh'} <= b58_changed)
-        text = (ROOT / 'GOAT V1.49.mq5').read_text(encoding='utf-8-sig')
+        text = _checked_out_blob(B57_COMMIT, 'GOAT V1.49.mq5').decode('utf-8-sig')
         self.assertIn('#define   GOAT_VERSION_LABEL "1.49"', text)
         self.assertIn('#define   GOAT_BUILD_ID "' + b57['build_id'] + '"', text)
         self.assertIn('#define   GOAT_BUILD_MARKER "' + b57['build_marker'] + '"', text)

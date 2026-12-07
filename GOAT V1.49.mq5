@@ -423,6 +423,51 @@ void GoatCidGuardClaim(const string cidg_terminal,const bool cidg_force)
    g_GoatCidGuardClaimed=true;
    g_GoatCidGuardClaimedMs=cidg_now;
   }
+// B58:begin chart-reads
+// B58 (GOAT-EA#394; Claude-Mac goatai#2943 7469552948 item 1): no call that waits on the terminal's main thread is
+// reachable from the trading roots. The 09 stop of 2026-12-06 (B57, MT5 6380) was ChartGetString on another chart, from
+// this guard's walk or the direction guard's owner check (T2 probe 12-07: the exact chain). A chart now shows that it is
+// live through its own temporary GlobalVariable GOAT.LIVE.<chart id>, stamped with TimeGMT() at most once a second by
+// the timer heartbeat and by the guard's own evaluation. A GV set or get does not wait on the main thread (T2 probe).
+// Live = a stamp no older than GOAT_CID_CLAIM_STALE_SEC and no further ahead than GOAT_CID_CLAIM_FUTURE_SEC, the claim
+// file's own bounds. A chart that stops (hung, or its EA ended without OnDeinit) stops stamping and is not live after
+// that bound; OnDeinit deletes the stamp when the EA really leaves the chart, so a removed EA is not live at once, as
+// CHART_EXPERT_NAME was "". Live charts only: the tester, batch and dashboard charts never stamp (no backtest change).
+#define GOAT_LIVE_STAMPS                              // GOAT_DirectionGuard.mqh: its owner check reads no chart either
+#define GOAT_LIVE_STAMP_MS          1000      // a live chart re-stamps at most this often
+bool g_GoatLiveStamped=false;
+uint g_GoatLiveStampedMs=0;
+string GoatLiveStampName(const long live_chart)
+  {
+   return "GOAT.LIVE."+IntegerToString(live_chart);
+  }
+void GoatLiveStampTouch(void)
+  {
+   uint live_now=GetTickCount();
+   if(g_GoatLiveStamped && live_now-g_GoatLiveStampedMs<GOAT_LIVE_STAMP_MS) return;
+   string live_name=GoatLiveStampName(ChartID());
+   if(!GlobalVariableCheck(live_name) && !GlobalVariableTemp(live_name)) return; // no temporary GV, no write: Set would create a persistent one
+   if(GlobalVariableSet(live_name,(double)TimeGMT())==0) return;
+   g_GoatLiveStamped=true;
+   g_GoatLiveStampedMs=live_now;
+  }
+bool GoatLiveStampFresh(const long live_chart)
+  {
+   string live_name=GoatLiveStampName(live_chart);
+   double live_stamp=0.0;
+   if(!GlobalVariableGet(live_name,live_stamp)) return false;
+   long live_age=(long)TimeGMT()-(long)live_stamp;
+   return(live_age>=-GOAT_CID_CLAIM_FUTURE_SEC && live_age<=GOAT_CID_CLAIM_STALE_SEC);
+  }
+// OnDeinit: the EA leaves this chart (removed, chart closed, template, ExpertRemove, init failed, terminal closing), so
+// its stamp goes now. A re-init on the same chart (inputs, period, recompile, account) keeps it; the heartbeat re-stamps.
+void GoatLiveStampClear(const int live_reason)
+  {
+   if(live_reason==REASON_PARAMETERS || live_reason==REASON_CHARTCHANGE || live_reason==REASON_RECOMPILE || live_reason==REASON_ACCOUNT) return;
+   GlobalVariableDel(GoatLiveStampName(ChartID()));
+   g_GoatLiveStamped=false;
+  }
+// B58:end chart-reads
 // The truncated ids (as CID records store them) of this terminal's open charts that run an EA.
 void GoatCidGuardLiveCharts(long &cidg_live[])
   {
@@ -431,7 +476,7 @@ void GoatCidGuardLiveCharts(long &cidg_live[])
    for(long cidg_c=ChartFirst();cidg_c>=0 && cidg_walked<GOAT_CID_CHART_WALK_MAX;cidg_c=ChartNext(cidg_c))
    {
       cidg_walked++;
-      if(ChartGetString(cidg_c,CHART_EXPERT_NAME)=="") continue;
+      if(!GoatLiveStampFresh(cidg_c)) continue; // B58 chart-reads: a fresh liveness stamp, not ChartGetString (GOAT-EA#394)
       GoatCidGuardAdd(cidg_live,GoatTruncateCidValue(cidg_c));
    }
   }
@@ -456,6 +501,7 @@ string GoatCidGuardEvaluate(string &cidg_detail)
    if(Mode_Operation==Operation_Batch || Mode_Operation==Operation_Dash || MAGIC1<=0) return "";
    long cidg_chart=GoatTruncateCidValue(ChartID());
    if(cidg_chart<=0) return "";
+   GoatLiveStampTouch(); // B58 chart-reads: this chart is stamped before it reads the others
    string cidg_terminal=GoatChildMagicSalt();
    string cidg_own=GoatChildGVName(MAGIC1,Symbol(),GOAT_GV_FIELD_CID);
    if(!GlobalVariableCheck(cidg_own))
@@ -600,6 +646,7 @@ void GoatCidGuardHeartbeat(void)
   {
    if(MQLInfoInteger(MQL_TESTER) || MQLInfoInteger(MQL_OPTIMIZATION) || MQLInfoInteger(MQL_FORWARD)) return;
    if(Mode_Operation==Operation_Batch || Mode_Operation==Operation_Dash || MAGIC1<=0) return;
+   GoatLiveStampTouch(); // B58 chart-reads: the liveness stamp (at most once a second)
    GoatCidGuardClaim(GoatChildMagicSalt(),false);
    GoatCidDailyTouch(); // B49a (B48): the daily CID record touch
   }
@@ -5303,6 +5350,7 @@ void OnDeinit(const int reason)
   {
    GoatTraceClose(reason);
    GoatDirectionGuardDeinit();
+   GoatLiveStampClear(reason); // B58 chart-reads: the stamp goes when the EA leaves the chart
    Seq_Buy.PersistFlush(true); Seq_Sell.PersistFlush(true); // B49a (F1-lite): the restart record is current when the chart stops
    GoatStateFlush(true); // B49b (F1): and the state file
    if(g_GoatStudioReadOnlyMonitor)

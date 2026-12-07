@@ -101,13 +101,61 @@ bool GuardOwnerAlive(const double token)
    if(!GlobalVariableGet(GoatGuardOwnerKey(token,"H"),high) || !GlobalVariableGet(GoatGuardOwnerKey(token,"L"),low)) return true;
    long chart_id=((long)high<<32)|(long)(uint)low;
    double current=0.0;
+#ifdef GOAT_LIVE_STAMPS // B58 chart-reads: an unreadable owner mapping is no proof the owner left; the open-chart check below decides (Codex goatai#2943 7470950562)
+   if(GlobalVariableGet("GOAT.DG2.C."+IntegerToString(chart_id),current) && current!=token) return false; // B58 chart-reads: released (0) or displaced by a newer token
+#else // B58 chart-reads: GOAT V1.47/V1.48 keep the B57 reads
    if(!GlobalVariableGet("GOAT.DG2.C."+IntegerToString(chart_id),current)) return false;
    if(current!=token) return false;
+#endif // B58 chart-reads
    for(long chart=ChartFirst();chart>=0;chart=ChartNext(chart))
+#ifdef GOAT_LIVE_STAMPS // B58 chart-reads (GOAT-EA#394): no ChartGetString; an open owner chart whose token matches is alive
+      if(chart==chart_id) return true; // B58 chart-reads: never reclaimed on a stamp (Claude-Mac goatai#2943 7470482212)
+#else // B58 chart-reads: GOAT V1.47/V1.48 (no stamps) keep the B57 read
       if(chart==chart_id) return ChartGetString(chart,CHART_EXPERT_NAME)!="";
+#endif // B58 chart-reads
    return false;
   }
 
+// B58:begin chart-reads
+#ifdef GOAT_LIVE_STAMPS
+// A direction lock whose open owner has stopped stamping stays held (Claude-Mac goatai#2943 7470482212: never reclaimed on
+// a stamp), so it is made visible (7470966124): one Experts-log line an hour per direction once the owner's stamp is more
+// than GOAT_DG_STALE_OWNER_SEC old or absent. The install readback and the freeze detector's daily read it. The line says
+// what was seen and gives no recovery advice (Codex goatai#2943 7471862256): an owner chart that is open (an orphan on a
+// stopped chart), or an owner token on no open chart whose request is still pending (a request to reconcile).
+#define GOAT_DG_STALE_OWNER_SEC     600
+datetime g_direction_guard_stale_printed[2]={0,0};
+void GoatDirectionGuardStaleOwner(const int direction,const double owner,const bool owner_open)
+  {
+   double high=0.0,low=0.0;
+   if(!GlobalVariableGet(GoatGuardOwnerKey(owner,"H"),high) || !GlobalVariableGet(GoatGuardOwnerKey(owner,"L"),low)) return;
+   long chart_id=((long)high<<32)|(long)(uint)low;
+   double stamp=0.0;
+   bool stamped=GlobalVariableGet(GoatLiveStampName(chart_id),stamp);
+   long age=stamped ? (long)(TimeGMT()-stamp) : -1;
+   if(stamped && age<=GOAT_DG_STALE_OWNER_SEC) return;
+   datetime now=TimeGMT();
+   if(g_direction_guard_stale_printed[direction]>0 && now-g_direction_guard_stale_printed[direction]<3600) return;
+   g_direction_guard_stale_printed[direction]=now;
+   Print("GOAT DG stale owner: "+_Symbol+(direction==OP_BUY ? " Buy" : " Sell")+" lock held by token "+DoubleToString(owner,0)+
+         " on chart "+IntegerToString(chart_id)+(stamped ? ", last stamp "+IntegerToString(age)+" s ago" : ", no stamp")+
+         (owner_open ? "; the owner chart is open, so the lock stays held"
+                     : "; the owner token is on no open chart but its request is still pending, so the lock stays held"));
+  }
+// The check runs for every direction lock another chart holds, whatever state this chart shows (Codex goatai#2943
+// 7471323147): a position, a trade or a request of this chart's own in that direction never hides a stuck lock. A lock
+// this chart holds, a released one and one whose owner chart closed with nothing pending (the next claim takes it) are
+// not stuck.
+void GoatDirectionGuardStaleHeld(const int direction)
+  {
+   double owner=GuardStoreRead(g_direction_guard_keys[direction]);
+   if(owner<=0.0 || owner==g_direction_guard_token) return;
+   bool alive=GuardOwnerAlive(owner);
+   if(!alive && !GuardOwnerPending(owner,direction)) return;
+   GoatDirectionGuardStaleOwner(direction,owner,alive); // the line says which (Codex goatai#2943 7471862256)
+  }
+#endif
+// B58:end chart-reads
 bool GuardActualExposure(const int direction)
   {
    // Deliberately include manual/unregistered exposure after restart or removal.
@@ -279,6 +327,9 @@ void GoatDirectionGuardPublish(const bool buy_traded,const bool sell_traded)
          double owner=GuardStoreRead(g_direction_guard_keys[direction]);
          if(owner>0.0 && (GuardOwnerAlive(owner) || GuardOwnerPending(owner,direction))) state=2;
         }
+#ifdef GOAT_LIVE_STAMPS // B58 chart-reads: a lock another chart holds is checked for a stopped owner, whatever state this chart shows (Codex goatai#2943 7471323147)
+      GoatDirectionGuardStaleHeld(direction); // B58 chart-reads
+#endif // B58 chart-reads
       GlobalVariableSet(GoatChildGVName(MAGIC1,_Symbol,direction==OP_BUY ? "DGB" : "DGS"),(double)state);
      }
    GlobalVariableSet(GoatChildGVName(MAGIC1,_Symbol,"DGT"),g_direction_guard_token);

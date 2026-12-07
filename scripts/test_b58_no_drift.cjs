@@ -15,6 +15,12 @@
 //   GOAT_SequencePackage.mqh, outside the contract header, so inputs.json and the header pin are B57's; the item moves the
 //   entrypoint's hash (RunAndStoreSet names the input), so main_sha256 is re-pinned;
 // - account-rows: its own shape (section 5 below).
+// The second item is chart-reads (GOAT-EA#394; Claude-Mac goatai#2943 7469552948 item 1, 7469700707): the CID guard's
+// chart walk (GoatCidGuardLiveCharts) and the direction guard's owner check (GuardOwnerAlive) asked another chart for
+// CHART_EXPERT_NAME with ChartGetString, which waits on the terminal's main thread (the 09 stop of 2026-12-06 on MT5 6380;
+// T2 probe 12-07, the exact chain). A chart now shows that it is live through its own temporary GV GOAT.LIVE.<chart id>,
+// stamped with TimeGMT() at most once a second; a GV get or set does not wait (T2 probe passes 2 and 3). Its behaviour is
+// scripts/test_cid_guard.cjs section 14 (with scripts/test_cid_guard_mutations.cjs); its shape is section 7 below.
 // VISIBILITY, NOT NEUTRALITY: this guard proves that every B58 change is marked, listed and reviewable. With the switch at its
 // default every output byte is B57's (scripts/test_b58_account_rows.cjs runs the changed functions both ways against B57's);
 // with it off only account.csv's rows, two completion.csv footers and two manifest sampling keys differ. The native parity
@@ -27,13 +33,18 @@ const ROOT=path.join(__dirname,'..'),B57_SOURCE='63b7876c2f28c2ee0543aaa730b0088
 const B57_IDENTITY_COMMIT='748d2bd807392008a71204d7aea0d7fcb75ab213';
 // Each item PR adds the files it changes, so the review sees the list grow. account-rows: the sinput (package), the capture
 // (export), the managed-launch readback (setting compare), the child audit, and RunAndStoreSet naming it (entrypoint).
-const CHANGED=['GOAT V1.49.mq5','GOATPortfolioChildAudit.mqh','GOATStudioSettingCompare.mqh','GOAT_SequenceExport.mqh','GOAT_SequencePackage.mqh'];
+// chart-reads: the entrypoint (the stamps, the CID walk) and the direction guard (the owner check).
+const CHANGED=['GOAT V1.49.mq5','GOATPortfolioChildAudit.mqh','GOATStudioSettingCompare.mqh','GOAT_SequenceExport.mqh','GOAT_SequencePackage.mqh','GOAT_DirectionGuard.mqh'];
 const ADDED=[];
 // Every B57 line a changed hunk removes, verbatim (trimmed), per file.
 const REMOVED={
  // account-rows: the manifest's sampling block closed on this line; it now closes on the next (marked) line.
  'GOAT_SequenceExport.mqh':[
   '",\\"intervalMillisecondsAfterChange\\":"+(string)(GOAT_TRACE_MARKS_COARSE_SECONDS*1000) : "")+"},"+',
+ ],
+ // chart-reads: the CID walk's read of another chart (now its liveness stamp, on the marked line).
+ 'GOAT V1.49.mq5':[
+  'if(ChartGetString(cidg_c,CHART_EXPERT_NAME)=="") continue;',
  ],
 };
 // No B58 assembly yet: the tree keeps B57's build ID and marker, each exactly once.
@@ -196,7 +207,8 @@ checks++;
   assert.equal(ls[i+1].trim(),'string exports[];','before the tester start');
   const run=ls.findIndex(x=>/^int RunAndStoreSet\(/.test(x));
   assert.ok(run>0&&i>run&&i<ls.findIndex((x,j)=>j>run&&/^\s*if\(!StartTester\(rowInd,mode,reportMode,startAttempts\)\)/.test(x)),'in RunAndStoreSet, before StartTester');
-  assert.deepEqual(addedLines['GOAT V1.49.mq5'],[l],'the one line is the entrypoint\'s only change');}
+  const crA=ls.indexOf('// B58:begin chart-reads'),crB=ls.indexOf('// B58:end chart-reads');   // B58 chart-reads: section 7
+  assert.deepEqual(addedAt['GOAT V1.49.mq5'].filter(j=>!(j>=crA&&j<=crB)&&!/B58 chart-reads/.test(ls[j])).map(j=>ls[j]),[l],'the one line is account-rows\' only change to the entrypoint');}
  checks++;}
 
 // 6. The input contract is B57's: no contract input added or changed, and the pins match the header and entrypoint. The
@@ -210,4 +222,54 @@ assert.deepEqual(JSON.parse(bom(read('controller/contracts/v149/inputs.json').to
  JSON.parse(bom(git(['show',B57_SOURCE+':controller/contracts/v149/inputs.json']).toString('utf8'))),'inputs.json is B57\'s');
 checks++;
 
-console.log('b58_no_drift: '+checks+' checks passed (B57 '+B57_SOURCE.slice(0,8)+', changed: '+CHANGED.join(', ')+(ADDED.length?'; added: '+ADDED.join(', '):'')+'; account-rows: sinput default true, skip keeps ordinal and rows, footers and sampling keys only when off; identity V1.49-BETA17-57 B57)');
+// 7. chart-reads. Every changed line is marked (section 4); here, what changed. The entrypoint gains one block (two defines,
+// four functions) right before the CID guard's live-chart walk and before the direction guard's include, plus four marked
+// lines: the walk reads the stamp, the evaluation and the timer heartbeat stamp this chart, OnDeinit clears it. The direction
+// guard's owner check reads no chart under GOAT_LIVE_STAMPS (an open owner chart whose token matches is alive, never reclaimed
+// on a stamp: Claude-Mac goatai#2943 7470482212) and keeps the B57 read for GOAT V1.47/V1.48, which include it without the
+// stamps.
+{const lines=f=>bom(read(f).toString('utf8')).split('\r\n');
+ const ls=lines('GOAT V1.49.mq5'),a=ls.indexOf('// B58:begin chart-reads'),b=ls.indexOf('// B58:end chart-reads');
+ assert.ok(a>0&&b>a&&ls.indexOf('// B58:begin chart-reads',a+1)<0,'one chart-reads block in the entrypoint');
+ assert.equal(ls[b+1],"// The truncated ids (as CID records store them) of this terminal's open charts that run an EA.",'right before the live-chart walk');
+ assert.ok(ls.findIndex(l=>/^#include "GOAT_DirectionGuard\.mqh"/.test(l))>b,'GOAT_LIVE_STAMPS is defined before the direction guard is included');
+ const body=ls.slice(a,b+1).filter(l=>!/^\s*\/\//.test(l));
+ assert.deepEqual(body.filter(l=>/^#/.test(l)).map(l=>l.replace(/\s*\/\/.*$/,'').replace(/\s+/g,' ')),['#define GOAT_LIVE_STAMPS','#define GOAT_LIVE_STAMP_MS 1000'],'two defines');
+ assert.deepEqual(body.filter(l=>/^[a-z]+ Goat\w+\(.*\)$/.test(l)),['string GoatLiveStampName(const long live_chart)','void GoatLiveStampTouch(void)',
+  'bool GoatLiveStampFresh(const long live_chart)','void GoatLiveStampClear(const int live_reason)'],'four functions');
+ const outside=addedAt['GOAT V1.49.mq5'].filter(i=>(i<a||i>b)&&/B58 chart-reads/.test(ls[i]));
+ assert.deepEqual(outside.map(i=>ls[i]),[
+  '      if(!GoatLiveStampFresh(cidg_c)) continue; // B58 chart-reads: a fresh liveness stamp, not ChartGetString (GOAT-EA#394)',
+  '   GoatLiveStampTouch(); // B58 chart-reads: this chart is stamped before it reads the others',
+  '   GoatLiveStampTouch(); // B58 chart-reads: the liveness stamp (at most once a second)',
+  '   GoatLiveStampClear(reason); // B58 chart-reads: the stamp goes when the EA leaves the chart'],'outside the block: the walk read, two stamps, the clear');
+ assert.equal(addedAt['GOAT V1.49.mq5'].length,1+(b-a+1)+outside.length,'the entrypoint\'s changes are account-rows\' line, this block and these four lines');
+ const dg=lines('GOAT_DirectionGuard.mqh'),i=dg.indexOf('#ifdef GOAT_LIVE_STAMPS // B58 chart-reads (GOAT-EA#394): no ChartGetString; an open owner chart whose token matches is alive');
+ assert.deepEqual(dg.slice(i,i+5),['#ifdef GOAT_LIVE_STAMPS // B58 chart-reads (GOAT-EA#394): no ChartGetString; an open owner chart whose token matches is alive',
+  '      if(chart==chart_id) return true; // B58 chart-reads: never reclaimed on a stamp (Claude-Mac goatai#2943 7470482212)',
+  '#else // B58 chart-reads: GOAT V1.47/V1.48 (no stamps) keep the B57 read',
+  '      if(chart==chart_id) return ChartGetString(chart,CHART_EXPERT_NAME)!="";',
+  '#endif // B58 chart-reads'],'the owner check: an open chart under GOAT_LIVE_STAMPS, else B57\'s line, unchanged');
+ const j=dg.indexOf("#ifdef GOAT_LIVE_STAMPS // B58 chart-reads: an unreadable owner mapping is no proof the owner left; the open-chart check below decides (Codex goatai#2943 7470950562)");
+ assert.deepEqual(dg.slice(j,j+6),["#ifdef GOAT_LIVE_STAMPS // B58 chart-reads: an unreadable owner mapping is no proof the owner left; the open-chart check below decides (Codex goatai#2943 7470950562)",
+  "   if(GlobalVariableGet(\"GOAT.DG2.C.\"+IntegerToString(chart_id),current) && current!=token) return false; // B58 chart-reads: released (0) or displaced by a newer token",
+  "#else // B58 chart-reads: GOAT V1.47/V1.48 keep the B57 reads",
+  "   if(!GlobalVariableGet(\"GOAT.DG2.C.\"+IntegerToString(chart_id),current)) return false;",
+  "   if(current!=token) return false;",
+  "#endif // B58 chart-reads"],
+  'the owner mapping: an unreadable record falls through to the open-chart check under GOAT_LIVE_STAMPS, else B57\'s two lines, unchanged');
+ assert.ok(j>=0&&j<i,'the mapping block comes before the chart loop');
+ const ba=dg.indexOf('// B58:begin chart-reads'),bb=dg.indexOf('// B58:end chart-reads'),p=dg.indexOf("#ifdef GOAT_LIVE_STAMPS // B58 chart-reads: a lock another chart holds is checked for a stopped owner, whatever state this chart shows (Codex goatai#2943 7471323147)");
+ assert.ok(ba>i&&bb>ba&&dg.indexOf('// B58:begin chart-reads',ba+1)<0,'one chart-reads block in the direction guard, after the owner check');
+ assert.deepEqual([dg[ba+1],dg[bb-1]],['#ifdef GOAT_LIVE_STAMPS','#endif'],'the block is GOAT_LIVE_STAMPS only: V1.47/V1.48 compile none of it');
+ assert.deepEqual(dg.slice(ba,bb+1).filter(l=>/^\S.*\(.*\)$/.test(l)&&!/^[#/]/.test(l)),['void GoatDirectionGuardStaleOwner(const int direction,const double owner,const bool owner_open)','void GoatDirectionGuardStaleHeld(const int direction)'],'the block defines two functions');
+ assert.deepEqual(dg.slice(p-2,p+4),["         if(owner>0.0 && (GuardOwnerAlive(owner) || GuardOwnerPending(owner,direction))) state=2;","        }","#ifdef GOAT_LIVE_STAMPS // B58 chart-reads: a lock another chart holds is checked for a stopped owner, whatever state this chart shows (Codex goatai#2943 7471323147)","      GoatDirectionGuardStaleHeld(direction); // B58 chart-reads","#endif // B58 chart-reads","      GlobalVariableSet(GoatChildGVName(MAGIC1,_Symbol,direction==OP_BUY ? \"DGB\" : \"DGS\"),(double)state);"],'the publisher: B57\'s branch, then the held-lock check under GOAT_LIVE_STAMPS for every direction, before B57\'s state line');
+ const blockAt=[];for(let k=ba;k<=bb;k++)blockAt.push(k);
+ assert.deepEqual(addedLines['GOAT_DirectionGuard.mqh'],[j,j+1,j+2,j+5,i,i+1,i+2,i+4,...blockAt,p,p+1,p+2].map(k=>dg[k]),'the mapping, the owner check, the stale-owner block and the publisher\'s three lines are the direction guard\'s only change');
+ const owner=dg.findIndex(l=>l==='bool GuardOwnerAlive(const double token)'),next=dg.findIndex((l,k)=>k>owner&&/^[^\s#].*\(.*\)$/.test(l));   // B58 chart-reads: the next function header (a #-line is not one)
+ assert.ok(owner>0&&j>owner&&i>owner&&i<next,'both blocks in GuardOwnerAlive');
+ for(const f of ['GOAT V1.47.mq5','GOAT V1.48.mq5']){const x=bom(read(f).toString('utf8'));
+  assert.ok(x.includes('#include "GOAT_DirectionGuard.mqh"')&&!x.includes('GOAT_LIVE_STAMPS'),f+' includes the direction guard without the stamps: it keeps B57\'s read');}
+ checks++;}
+
+console.log('b58_no_drift: '+checks+' checks passed (B57 '+B57_SOURCE.slice(0,8)+', changed: '+CHANGED.join(', ')+(ADDED.length?'; added: '+ADDED.join(', '):'')+'; account-rows: sinput default true, skip keeps ordinal and rows, footers and sampling keys only when off; chart-reads: the CID walk reads the liveness stamp, the owner check of the direction guard reads no chart; identity V1.49-BETA17-57 B57)');

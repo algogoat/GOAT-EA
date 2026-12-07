@@ -1,0 +1,25 @@
+{
+  "schema": "goat-ea-hotfix-build-v1",
+  "compile_started_at": "2026-12-07T13:38:53.4259115Z",
+  "compiler_sha256": "cf2750bde55d98a1f3b4e56bcdd4f59300d0cff5caa6760985f7ef2c2cc12229",
+  "compiler_mode": "/portable, IDLE, outside every terminal folder; B56's include root copied (308 files, include_tree_digest a1e277210b3a924fc17a8ee467d3165b59fc2fb25fe3d60b30ab9a7ff2327215) (tools/compile-ea.ps1 5f6af306)",
+  "source_head": "d237c16c519af973a723c3211ea0cf27cbc25def",
+  "source_sha256": "bea9240feb9765ca9cbd0276c79be20168db2d1bb13d5eddda1eba1a6645aeea",
+  "staged_source_sha256": "bea9240feb9765ca9cbd0276c79be20168db2d1bb13d5eddda1eba1a6645aeea",
+  "header_sha256": "e3490885868ea81ba679a59daf0097f3e878a62282bb243f62967a6c04a08fca",
+  "closure_files": 42,
+  "outcome": "COMPILE_OK",
+  "result_line": "Result: 0 errors, 0 warnings, 83774 ms elapsed, cpu='X64 Regular'",
+  "compile_log": "compile.log",
+  "compile_log_sha256": "c463c5ec45468798d3f43ba039b87803c15435a9ff81866f67507860c2ae60f7",
+  "compile_log_bytes": 61408,
+  "metaeditor_process_exit_code": 1,
+  "stage_cleaned": true,
+  "runtime_output_overwritten": false,
+  "output": {
+    "sha256": "b3a654c1f2e3df6262b73fed729e17de3444487c49c328abbe1572d42807e9fb",
+    "bytes": 2736128
+  },
+  "reproducibility": "MetaEditor output is not byte-reproducible; this is the one binary to use. Its closure is B57's 42 files; six differ from B57 (the entrypoint, GOAT_DirectionGuard.mqh, GOATPortfolioChildAudit.mqh, GOATStudioSettingCompare.mqh, GOAT_SequenceExport.mqh and GOAT_SequencePackage.mqh: account-rows, chart-reads, headless, warm and the two identity lines), each changed line marked B58 or inside a marked block, the two identity lines apart (scripts/test_b58_no_drift.cjs). The full compile log is kept beside it (compile.log; scripts/candidate_compile_receipt.py).",
+  "native_qualification": "NONE: not run in the tester or on a chart yet. Owed first: the 16x2 deal comparison against B57 with Chart_Headless on (goatai#2943 7482516435, fixed readout), then Claude-Mac's install ruling for 09/10."
+}

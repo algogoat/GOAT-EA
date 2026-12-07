@@ -590,14 +590,14 @@ const addLogs=t=>t.logs.filter(l=>l.startsWith('GOAT CID guard v1: add_frozen=')
    // The production stamp reader too, so a mutant that reads it here runs against the real bound.
    +fn('GoatLiveStampName',['live_chart'],G.liveName)+part(main,'bool GoatLiveStampFresh(const long live_chart)','GoatLiveStampFresh',['live_chart']);
   const A_ID=1001,B_ID=1002,KB='GOAT.DG2.K.B';   // small chart ids: high word 0 (the JS shift is 32-bit)
-  let gv,files,open,gmt;
+  let gv,files,open,gmt;const failRead=new Set();
   const reset=()=>{gv=new Map();files=new Set();open=[A_ID,B_ID];gmt=GMT0;
    for(const [id,token] of [[A_ID,1],[B_ID,2]]){for(const f of ['H','PB','PS'])gv.set('GOAT.DG2.O.'+token+'.'+f,0);gv.set('GOAT.DG2.O.'+token+'.L',id);gv.set('GOAT.DG2.C.'+id,token);}};
   const chart=(id,token)=>{const c={OP_BUY:0,OP_SELL:1,DashboardExposurePolicyMode:1,GOAT_EXPOSURE_SYMBOL_DIRECTION:1,MQL_TESTER:1,TERMINAL_CONNECTED:1,
     ACCOUNT_MARGIN_MODE:10,ACCOUNT_MARGIN_MODE_RETAIL_HEDGING:2,AccountInfoInteger:()=>2,MQLInfoInteger:()=>false,TerminalInfoInteger:()=>true,
     GoatPortfolioGVName:n=>'GOAT.P.'+n,DoubleToString:v=>String(v),IntegerToString:v=>String(v),TimeGMT:()=>gmt,
     GOAT_CID_CLAIM_STALE_SEC:DEFS.GOAT_CID_CLAIM_STALE_SEC,GOAT_CID_CLAIM_FUTURE_SEC:DEFS.GOAT_CID_CLAIM_FUTURE_SEC,
-    GlobalVariableCheck:k=>gv.has(k),GlobalVariableGet:k=>gv.has(k)?gv.get(k):0,GlobalVariableGetRef:(k,set)=>{if(!gv.has(k))return false;set(gv.get(k));return true;},
+    GlobalVariableCheck:k=>gv.has(k),GlobalVariableGet:k=>gv.has(k)?gv.get(k):0,GlobalVariableGetRef:(k,set)=>{if(failRead.has(k)||!gv.has(k))return false;set(gv.get(k));return true;},
     GlobalVariableTemp:k=>{if(gv.has(k))return false;gv.set(k,0);return true;},GlobalVariableSet:(k,v)=>{c.beforeSet(k,v);gv.set(k,v);return 1;},beforeSet:()=>{},
     GlobalVariableSetOnCondition:(k,v,e)=>{if(!gv.has(k)||gv.get(k)!==e)return false;gv.set(k,v);return true;},
     ChartFirst:()=>open.length?open[0]:-1,ChartNext:x=>{const i=open.indexOf(x);return i>=0&&i+1<open.length?open[i+1]:-1;},
@@ -621,6 +621,20 @@ const addLogs=t=>t.logs.filter(l=>l.startsWith('GOAT CID guard v1: add_frozen=')
    assert.equal(b.GoatDirectionGuardBegin(0,false),false,'A open, request pending: B refused');
    gv.set('GOAT.DG2.O.1.PB',0);files.delete(A_ID+':0');assert.equal(b.GoatDirectionGuardBegin(0,false),false,'A open, request resolved: B still refused');
    open=[B_ID];assert.equal(b.GoatDirectionGuardBegin(0,false),true,'A\'s chart closed: B claims');assert.equal(gv.get(KB),2);}
+  // An unreadable owner mapping is no proof the owner left (Codex goatai#2943 7470950562). With A's chart open, B is
+  // refused in the interleave when A's chart-to-token record is absent, or when every read of it fails during B's Begin.
+  // A released generation (A's OnDeinit set the record to 0) or a newer token on A's chart frees the lock.
+  for(const [label,setup] of [['absent',()=>gv.delete('GOAT.DG2.C.'+A_ID)],['unreadable',()=>failRead.add('GOAT.DG2.C.'+A_ID)]]){
+   reset();const a=chart(A_ID,1),b=chart(B_ID,2);let bBegan=null;
+   a.beforeSet=(k,v)=>{if(k==='GOAT.DG2.O.1.PB'&&v===1&&bBegan===null){setup();bBegan=b.GoatDirectionGuardBegin(0,false);failRead.clear();}};
+   const aBegan=a.GoatDirectionGuardBegin(0,false);
+   assert.equal(bBegan,false,'A\'s mapping '+label+', A\'s chart open: B is refused');
+   assert.equal(aBegan,true,'A\'s mapping '+label+': A goes on');assert.equal(gv.get(KB),1,'A\'s mapping '+label+': the lock stays A\'s');
+   assert.equal(gv.get('GOAT.DG2.O.2.PB'),0,'A\'s mapping '+label+': B marked nothing pending');}
+  for(const [label,value] of [['released (A\'s OnDeinit set it to 0)',0],['displaced by a newer token on A\'s chart',3]]){
+   reset();const a=chart(A_ID,1),b=chart(B_ID,2);assert.equal(a.GoatDirectionGuardBegin(0,false),true);
+   gv.set('GOAT.DG2.O.1.PB',0);files.delete(A_ID+':0');gv.set('GOAT.DG2.C.'+A_ID,value);
+   assert.equal(b.GoatDirectionGuardBegin(0,false),true,'A\'s generation '+label+', A\'s chart open: B claims');assert.equal(gv.get(KB),2);}
   // The owner check never asks a chart: no ChartGetString, no stamp.
   assert.ok(!/ChartGetString|GoatLiveStampFresh/.test(bodyOf(live,'bool GuardOwnerAlive(const double token)').replace(/\/\/[^\n]*/g,'')),'GuardOwnerAlive reads no chart and no stamp');}
  ok();}

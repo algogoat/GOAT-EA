@@ -250,9 +250,18 @@ checks++;
   '#else // B58 chart-reads: GOAT V1.47/V1.48 (no stamps) keep the B57 read',
   '      if(chart==chart_id) return ChartGetString(chart,CHART_EXPERT_NAME)!="";',
   '#endif // B58 chart-reads'],'the owner check: an open chart under GOAT_LIVE_STAMPS, else B57\'s line, unchanged');
- assert.deepEqual(addedLines['GOAT_DirectionGuard.mqh'],[dg[i],dg[i+1],dg[i+2],dg[i+4]],'the four lines are the direction guard\'s only change');
- const owner=dg.findIndex(l=>l==='bool GuardOwnerAlive(const double token)'),next=dg.findIndex((l,j)=>j>owner&&/^\S.*\(.*\)$/.test(l));
- assert.ok(owner>0&&i>owner&&i<next,'in GuardOwnerAlive');
+ const j=dg.indexOf("#ifdef GOAT_LIVE_STAMPS // B58 chart-reads: an unreadable owner mapping is no proof the owner left; the open-chart check below decides (Codex goatai#2943 7470950562)");
+ assert.deepEqual(dg.slice(j,j+6),["#ifdef GOAT_LIVE_STAMPS // B58 chart-reads: an unreadable owner mapping is no proof the owner left; the open-chart check below decides (Codex goatai#2943 7470950562)",
+  "   if(GlobalVariableGet(\"GOAT.DG2.C.\"+IntegerToString(chart_id),current) && current!=token) return false; // B58 chart-reads: released (0) or displaced by a newer token",
+  "#else // B58 chart-reads: GOAT V1.47/V1.48 keep the B57 reads",
+  "   if(!GlobalVariableGet(\"GOAT.DG2.C.\"+IntegerToString(chart_id),current)) return false;",
+  "   if(current!=token) return false;",
+  "#endif // B58 chart-reads"],
+  'the owner mapping: an unreadable record falls through to the open-chart check under GOAT_LIVE_STAMPS, else B57\'s two lines, unchanged');
+ assert.ok(j>=0&&j<i,'the mapping block comes before the chart loop');
+ assert.deepEqual(addedLines['GOAT_DirectionGuard.mqh'],[dg[j],dg[j+1],dg[j+2],dg[j+5],dg[i],dg[i+1],dg[i+2],dg[i+4]],'the eight lines are the direction guard\'s only change');
+ const owner=dg.findIndex(l=>l==='bool GuardOwnerAlive(const double token)'),next=dg.findIndex((l,k)=>k>owner&&/^[^\s#].*\(.*\)$/.test(l));   // B58 chart-reads: the next function header (a #-line is not one)
+ assert.ok(owner>0&&j>owner&&i>owner&&i<next,'both blocks in GuardOwnerAlive');
  for(const f of ['GOAT V1.47.mq5','GOAT V1.48.mq5']){const x=bom(read(f).toString('utf8'));
   assert.ok(x.includes('#include "GOAT_DirectionGuard.mqh"')&&!x.includes('GOAT_LIVE_STAMPS'),f+' includes the direction guard without the stamps: it keeps B57\'s read');}
  checks++;}

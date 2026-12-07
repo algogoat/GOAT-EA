@@ -101,8 +101,12 @@ bool GuardOwnerAlive(const double token)
    if(!GlobalVariableGet(GoatGuardOwnerKey(token,"H"),high) || !GlobalVariableGet(GoatGuardOwnerKey(token,"L"),low)) return true;
    long chart_id=((long)high<<32)|(long)(uint)low;
    double current=0.0;
+#ifdef GOAT_LIVE_STAMPS // B58 chart-reads: an unreadable owner mapping is no proof the owner left; the open-chart check below decides (Codex goatai#2943 7470950562)
+   if(GlobalVariableGet("GOAT.DG2.C."+IntegerToString(chart_id),current) && current!=token) return false; // B58 chart-reads: released (0) or displaced by a newer token
+#else // B58 chart-reads: GOAT V1.47/V1.48 keep the B57 reads
    if(!GlobalVariableGet("GOAT.DG2.C."+IntegerToString(chart_id),current)) return false;
    if(current!=token) return false;
+#endif // B58 chart-reads
    for(long chart=ChartFirst();chart>=0;chart=ChartNext(chart))
 #ifdef GOAT_LIVE_STAMPS // B58 chart-reads (GOAT-EA#394): no ChartGetString; an open owner chart whose token matches is alive
       if(chart==chart_id) return true; // B58 chart-reads: never reclaimed on a stamp (Claude-Mac goatai#2943 7470482212)

@@ -281,6 +281,20 @@ bool GoatChildAuditMaps(const string source,const int mode,const int threshold,c
       {if(!GoatChildAuditAdd(names,values,"Sequence_Export_Account_Rows","true")) return false;b58_found=true;}
    }
    // B58:end account-rows
+   // B58:begin headless
+   // B58 (Claude-Mac goatai#2943 7470056613): Chart_Headless is the chart's own display switch, which the live install sets
+   // on each chart and WriteSet never writes. A child that carries it is taken at the value it holds, true or false (it
+   // changes no trading value); any other text is refused.
+   for(int j=0;j<ArraySize(actual_names);j++) if(actual_names[j]=="Chart_Headless")
+   {
+      string headless=actual_values[j];
+      if(headless!="true" && headless!="false" && headless!="1" && headless!="0") return false;
+      bool named=false;
+      for(int i=0;i<ArraySize(names);i++) if(names[i]=="Chart_Headless") {named=true;values[i]=headless;}
+      if(!named && !GoatChildAuditAdd(names,values,"Chart_Headless",headless)) return false;
+      break;
+   }
+   // B58:end headless
    if(ArraySize(names)!=ArraySize(actual_names)) return false;
    for(int i=0;i<ArraySize(names);i++)
    {

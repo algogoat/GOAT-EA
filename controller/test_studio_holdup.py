@@ -1000,7 +1000,7 @@ class HoldupTests(unittest.TestCase):
                      self.spec_for(capture_account_rows=True), self.spec_for(capture=False, capture_account_rows=True)):
             with self.subTest(spec={key: spec[key] for key in spec if key.startswith('capture')}):
                 self.refused(self.plan(spec), r'HOLDUP_CAPTURE: Test 1: capture_account_rows applies only to a capture test \(capture: true\)')
-        self.refused(self.plan(self.capture_spec(capture_account_row=False)), r'^Test 1 requires .*capture, capture_account_rows\)$')
+        self.refused(self.plan(self.capture_spec(capture_account_row=False)), r'^Test 1 requires .*capture, capture_account_rows, chart_headless\)$')
         self.assertFalse(self.common('GOATSequencePending').exists() or self.starts or self.closes)
 
     def test_b58_an_ea_that_does_not_declare_the_input_is_refused_at_prepare(self):
@@ -1028,19 +1028,22 @@ class HoldupTests(unittest.TestCase):
     # Second reader P1-1 on GOAT-EA#387: the Sequence_Export_Account_Rows pin is the first one added since the pins shipped,
     # so every package prepared before this controller lacks it. Where the installed EA does not declare the input (a
     # pinned build before B58) nothing can be inherited and the package keeps running; from B58 on, and wherever the
-    # installed build cannot be stated, it is refused as before (fail closed).
+    # installed build cannot be stated, it is refused as before (fail closed). B58 headless: Chart_Headless is pinned from the
+    # same build under the same rule, so a package from 27cc1f0 lacks both and is refused naming both.
+    B58_PINS = ['Chart_Headless', 'Sequence_Export_Account_Rows']     # sorted, as unpinned_inputs lists them
     BASE_BUILDS = ((None, False), ('V1.49-BETA17-54', True), ('V1.49-BETA17-56', True), ('V1.49-BETA17-57', True),
                    (B58, False), ('V1.49-BETA17-59', False))      # (installed build, a package prepared by 27cc1f0 runs)
 
     def base_and_head_configs(self):
         """A member startup config as 27cc1f0 (the controller before this one) and as this head write it. 27cc1f0's
-        RUNTIME_INPUT_DEFAULTS is this table less the Sequence_Export_Account_Rows entry, so its pinned_tester_inputs is
+        RUNTIME_INPUT_DEFAULTS is this table less its two B58 entries (B58_PINS), so its pinned_tester_inputs is
         this one's under that table (checked against the 27cc1f0 blob itself, b69b6266, in the PR's fix notes)."""
         with patch.dict(tr.RUNTIME_INPUT_DEFAULTS):
-            del tr.RUNTIME_INPUT_DEFAULTS['Sequence_Export_Account_Rows']
+            for name in self.B58_PINS:
+                del tr.RUNTIME_INPUT_DEFAULTS[name]
             base = tr.pinned_tester_inputs(self.values, self.c.schema)
         head = tr.pinned_tester_inputs(self.values, self.c.schema)
-        self.assertEqual([item for item in head.items() if item[0] != 'Sequence_Export_Account_Rows'], list(base.items()))
+        self.assertEqual([item for item in head.items() if item[0] not in self.B58_PINS], list(base.items()))
         configs = {}
         for name, inputs in (('base', base), ('head', head)):
             configs[name] = self.root / (name + '.ini')
@@ -1050,8 +1053,8 @@ class HoldupTests(unittest.TestCase):
 
     def test_b58_a_package_prepared_before_the_pin_is_refused_only_where_the_ea_declares_the_input(self):
         """Each runner's own check, run before a start, a resume and every member launch (_verify_prepared): a config the
-        head writes passes on every build; one 27cc1f0 wrote passes on B54, B56 and B57 and is refused, naming only that
-        pin, on B58, B59 and an EA whose build is not known."""
+        head writes passes on every build; one 27cc1f0 wrote passes on B54, B56 and B57 and is refused, naming only the
+        B58 pins, on B58, B59 and an EA whose build is not known."""
         from studio_refusal import Refusal
         from studio_seed import SeedRunner
         configs = self.base_and_head_configs()
@@ -1070,19 +1073,20 @@ class HoldupTests(unittest.TestCase):
                     with self.assertRaises(Refusal) as caught:
                         check(configs['base'])
                     self.assertEqual((caught.exception.code, caught.exception.fields['kind'], caught.exception.fields['unpinned_inputs']),
-                                     (tr.PACKAGE_PREDATES_INPUT_PINNING, prefix, ['Sequence_Export_Account_Rows']))
+                                     (tr.PACKAGE_PREDATES_INPUT_PINNING, prefix, self.B58_PINS))
 
     def as_prepared_by_the_base(self, batch_id):
-        """The batch as 27cc1f0 prepared it: each member config without its Sequence_Export_Account_Rows pin (the last
-        [TesterInputs] line this head adds), the hashes re-bound in the manifest and the state."""
+        """The batch as 27cc1f0 prepared it: each member config without its two B58 pins (the last two [TesterInputs]
+        lines this head adds), the hashes re-bound in the manifest and the state."""
         from studio_bridge import write_json
         root = self.runner.path(batch_id)
         manifest = read_json(root / 'manifest.json')
         for member in manifest['members']:
             config = Path(member['config_path'])
             text = config.read_bytes().decode('utf-16')
-            self.assertTrue(text.endswith('\r\nSequence_Export_Account_Rows=true\r\n'))
-            config.write_bytes(text[:-len('Sequence_Export_Account_Rows=true\r\n')].encode('utf-16'))
+            pins = 'Sequence_Export_Account_Rows=true\r\nChart_Headless=false\r\n'
+            self.assertTrue(text.endswith('\r\n' + pins))
+            config.write_bytes(text[:-len(pins)].encode('utf-16'))
             member['config_sha256'] = hashlib.sha256(config.read_bytes()).hexdigest()
         write_json(root / 'manifest.json', manifest)
         write_json(root / 'state.json', dict(read_json(root / 'state.json'),
@@ -1100,13 +1104,14 @@ class HoldupTests(unittest.TestCase):
         with self.assertRaises(Refusal) as caught:
             self.runner.start('h1', 60)
         self.assertEqual((caught.exception.code, caught.exception.fields['unpinned_inputs']),
-                         (tr.PACKAGE_PREDATES_INPUT_PINNING, ['Sequence_Export_Account_Rows']))
+                         (tr.PACKAGE_PREDATES_INPUT_PINNING, self.B58_PINS))
         self.assertEqual((self.starts, self.closes, self.runner.status('h1')['status']), ([], [], 'prepared'))
         self.pin_build('V1.49-BETA17-57')
         self.auto = True
         state = self.runner.start('h1', 60)
         self.assertEqual((state['status'], self.starts), ('completed', [member['config_path']]))
-        self.assertNotIn('Sequence_Export_Account_Rows', Path(member['config_path']).read_bytes().decode('utf-16'))
+        for name in self.B58_PINS:
+            self.assertNotIn(name, Path(member['config_path']).read_bytes().decode('utf-16'))
         result = read_json(state['members'][0]['result']['path'])
         self.assertEqual((result['status'], result['identity']['installed_build_id']), ('verified_holdup_test', 'V1.49-BETA17-57'))
         self.assertTrue(all(result['checks'].values()))
@@ -1185,6 +1190,130 @@ class HoldupTests(unittest.TestCase):
         self.failed_capture(self.captures(printed=dict(Sequence_Export_Account_Rows='false')),
                             r'MT5 ran input\(s\) the frozen SET does not set, not at their default: Sequence_Export_Account_Rows ran false, '
                             'default true')
+
+    # ---- B58 headless: a test with the headless live switch on (Claude-Mac goatai#2943 7470056613) -----------------------
+    # chart_headless true sets Chart_Headless=true for that plain test only, so a comparison runs the EA as the live charts
+    # do; MT5's report then lists Chart_Headless=true. Every other run pins false.
+    HEADLESS_GATE = (r'chart_headless true needs an EA that declares Chart_Headless \(build B58 or later\); '
+                     'the installed EA is ')
+
+    def headless_report(self, printed='true'):
+        """A native run of a plain test whose report lists Chart_Headless=``printed`` after EA_Desc (None: no row)."""
+        def native(index):
+            self.mt5_writes_report(index)
+            if printed is None:
+                return
+            path = self.report_path(self.member(index))
+            text = path.read_bytes()[2:].decode('utf-16-le')
+            original = [line for line in text.splitlines() if '<b>EA_Desc=' in line][0]
+            row = ('\r\n   </tr>\r\n   <tr align="right">\r\n      <td nowrap colspan="3"></td>\r\n'
+                   '      <td nowrap colspan="10" align="left"><b>Chart_Headless=%s</b></td>') % printed
+            path.write_bytes(b'\xff\xfe' + text.replace(original, original + row).encode('utf-16-le'))
+        return native
+
+    def test_b58_headless_prepare_sets_the_switch_for_that_test_only(self):
+        self.pin_build(self.B58)
+        original = self.source.read_bytes()
+        both = self.plan(self.spec_for(), self.spec_for(chart_headless=True))
+        self.runner.prepare('h1', both)
+        plain, headless = self.member(0), self.member(1)
+        self.assertNotEqual(plain['member_id'], headless['member_id'])          # its own test beside the plain one
+        self.assertEqual((plain.get('chart_headless'), headless['chart_headless']), (None, True))
+        same = lambda member: {name: value for name, value in member['values'].items() if name != 'EA_Desc'}
+        self.assertEqual(same(plain), same(headless))                             # no trading value differs
+        # The startup config is the only place it is set: true for that test, the pin (false) for every other run.
+        for member, value in ((plain, 'false'), (headless, 'true')):
+            with self.subTest(alias=member['alias']):
+                inputs = self.config_inputs(member)
+                self.assertEqual(inputs.count('\r\nChart_Headless='), 1)
+                self.assertIn('\r\nChart_Headless=%s\r\n' % value, inputs)
+                frozen = Path(member['set_path']).read_bytes().decode('utf-16')
+                self.assertEqual(frozen.replace('EA_Desc=' + member['alias'], 'EA_Desc=' + self.values['EA_Desc']), original.decode('utf-16'))
+        preview = self.runner.validate(both)['tests']
+        self.assertEqual((preview[0].get('chart_headless'), preview[1]['chart_headless']), (None, True))
+        self.assertFalse(self.starts or self.closes)
+
+    def test_b58_headless_false_is_the_plain_test(self):
+        self.runner.prepare('h1', self.plan(self.spec_for()))
+        self.runner.prepare('h2', self.plan(self.spec_for(chart_headless=False)))     # needs no build: any EA
+        plain, same = self.member(), read_json(self.runner.path('h2') / 'manifest.json')['members'][0]
+        self.assertEqual(plain['member_id'], same['member_id'])
+        self.assertNotIn('chart_headless', same)
+        self.assertIn('\r\nChart_Headless=false\r\n', self.config_inputs(same))
+        self.refused(self.plan(self.spec_for(), self.spec_for(chart_headless=False)), 'repeats another test')
+
+    def test_b58_headless_refusals_happen_before_any_file(self):
+        self.pin_build(self.B58)
+        for bad in ('false', 'true', 0, 1, None, [], {}):
+            with self.subTest(value=bad):
+                self.refused(self.plan(self.spec_for(chart_headless=bad)),
+                             'HOLDUP_CHART_HEADLESS: Test 1: chart_headless must be true or false, not ')
+        for spec in (self.capture_spec(chart_headless=True), self.spec_for(expect_init_refusal=True, chart_headless=True)):
+            with self.subTest(spec=sorted(spec)):
+                self.refused(self.plan(spec), r'HOLDUP_CHART_HEADLESS: Test 1: chart_headless applies only to a plain test')
+        self.refused(self.plan(self.spec_for(chart_headles=True)), r'^Test 1 requires .*capture_account_rows, chart_headless\)$')
+        self.assertFalse(self.starts or self.closes)
+
+    def test_b58_headless_an_ea_that_does_not_declare_the_input_is_refused_at_prepare(self):
+        on = self.plan(self.spec_for(chart_headless=True))
+        self.assertTrue(self.runner.validate(self.plan(self.spec_for()))['valid'])      # a plain test never asks
+        self.refused(on, 'HOLDUP_CHART_HEADLESS: Test 1: ' + self.HEADLESS_GATE + 'not a pinned GOAT build, so its inputs are not known$')
+        for build, accepted in (('V1.49-BETA17-57', False), (self.B58, True), ('V1.49-BETA17-59', True), ('V1.49-BETA17-5', False)):
+            with self.subTest(build=build):
+                self.pin_build(build)
+                if accepted:
+                    self.assertTrue(self.runner.validate(on)['tests'][0]['chart_headless'])
+                else:
+                    self.refused(on, self.HEADLESS_GATE + build + '$')
+
+    def test_b58_headless_a_prepared_test_never_starts_after_the_ea_stops_declaring_the_input(self):
+        import studio_installed_build
+        self.pin_build(self.B58)
+        self.runner.prepare('h1', self.plan(self.spec_for(chart_headless=True)))
+        studio_installed_build.PINNED_BUILDS[self.c.install['ea_sha256']] = 'V1.49-BETA17-57'      # rolled back since prepare
+        with self.assertRaisesRegex(ValueError, r'^HOLDUP_CHART_HEADLESS: H[0-9a-f]{16}_00001: ' + self.HEADLESS_GATE
+                                    + 'V1.49-BETA17-57; nothing was started$'):
+            self.runner.start('h1', 60)
+        self.assertFalse(self.starts)
+
+    def test_b58_headless_a_test_with_the_switch_on_is_kept_and_says_so(self):
+        self.pin_build(self.B58)
+        self.native_run = self.headless_report('true')
+        state = self.run_plan(self.plan(self.spec_for(chart_headless=True)))
+        self.assertEqual((state['status'], len(self.starts)), ('completed', 1))
+        result = read_json(state['members'][0]['result']['path'])
+        self.assertEqual((result['status'], result['chart_headless'], result['summary']['chart_headless']), ('verified_holdup_test', True, True))
+        self.assertTrue(all(result['checks'].values()))
+        self.assertEqual(result['checks']['inputs_checked'], len(self.values) + 1)    # the frozen values and the switch
+        self.assertIn('Ran with the headless live switch on (Chart_Headless=true), as the test asked.', result['summary']['plain'])
+
+    def test_b58_a_plain_result_never_names_the_switch(self):
+        state = self.run_plan(self.plan(self.spec_for()))
+        result = read_json(state['members'][0]['result']['path'])
+        self.assertNotIn('chart_headless', result); self.assertNotIn('chart_headless', result['summary'])
+        self.assertNotIn('headless', result['summary']['plain'])
+
+    def plain_failed(self, native, pattern, spec):
+        self.native_run = native
+        state = self.run_plan(self.plan(spec))
+        item = state['members'][0]
+        self.assertEqual((item['status'], item['result'], len(self.starts)), ('failed', None, 1))
+        self.assertRegex(item['error'], pattern)
+
+    def test_b58_headless_a_report_that_ran_the_switch_off_fails_closed(self):
+        self.pin_build(self.B58)
+        self.plain_failed(self.headless_report('false'), 'MT5 ran different inputs than the frozen SET: Chart_Headless frozen true, ran false',
+                          self.spec_for(chart_headless=True))
+
+    def test_b58_headless_a_report_without_the_switch_fails_closed(self):
+        self.pin_build(self.B58)
+        self.plain_failed(self.headless_report(None), r'the report does not list frozen input\(s\) Chart_Headless',
+                          self.spec_for(chart_headless=True))
+
+    def test_b58_a_plain_test_whose_report_ran_the_switch_on_fails_closed(self):
+        # The pin (false) is what every other run gets; a report showing true (an inherited value) is refused.
+        self.plain_failed(self.headless_report('true'), r'MT5 ran input\(s\) the frozen SET does not set, not at their default: '
+                          'Chart_Headless ran true, default false', self.spec_for())
 
 
 if __name__ == '__main__':

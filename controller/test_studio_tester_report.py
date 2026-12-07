@@ -244,19 +244,21 @@ class ReportTests(unittest.TestCase):
         shipped, so every package prepared before it lacks it. A pinned build before B58 does not declare the input: nothing
         can be inherited and the package is not refused there. From B58 on, and on any EA whose build cannot be stated (not
         pinned, an activation status that disagrees, an unreadable receipt), the pin is required (fail closed). Every other
-        pin is required on every build. studio_holdup's capture_account_rows gate reads the same declares_runtime_input."""
+        pin is required on every build. studio_holdup's capture_account_rows gate reads the same declares_runtime_input.
+        B58 headless: Chart_Headless is the second such pin, from the same build, under the same rule (and its own gate)."""
         import json
         from unittest.mock import patch
         import studio_installed_build
         from studio_refusal import Refusal
-        self.assertEqual(tr.RUNTIME_INPUT_FIRST_BUILD, {'Sequence_Export_Account_Rows': 58})
+        self.assertEqual(tr.RUNTIME_INPUT_FIRST_BUILD, {'Sequence_Export_Account_Rows': 58, 'Chart_Headless': 58})
         self.assertLessEqual(set(tr.RUNTIME_INPUT_FIRST_BUILD), set(tr.RUNTIME_INPUT_DEFAULTS))
         root, sha = Path(self.tmp.name), 'e' * 64
         install = dict(terminal_data_root=str(root / 'terminal'), common_files_root=str(root / 'common'),
                        ea_relative_path='GOAT-EA\\GOAT V1.49.ex5', ea_sha256=sha)
         schema = dict(inputs={})
         with patch.dict(tr.RUNTIME_INPUT_DEFAULTS):
-            del tr.RUNTIME_INPUT_DEFAULTS['Sequence_Export_Account_Rows']        # 27cc1f0's table
+            del tr.RUNTIME_INPUT_DEFAULTS['Sequence_Export_Account_Rows']        # 27cc1f0's table: neither B58 pin
+            del tr.RUNTIME_INPUT_DEFAULTS['Chart_Headless']
             base = tr.pinned_tester_inputs({}, schema)
         head = tr.pinned_tester_inputs({}, schema)
         configs = {}
@@ -273,11 +275,11 @@ class ReportTests(unittest.TestCase):
                 return refusal.fields['unpinned_inputs']
             return None
 
-        rows = ['Sequence_Export_Account_Rows']
+        rows = ['Chart_Headless', 'Sequence_Export_Account_Rows']        # as unpinned_inputs lists them (sorted)
         for build, declared in ((None, None), ('V1.49-START-PROTOCOL-ROUTE-30', False), ('V1.49-BETA17-54', False),
                                 ('V1.49-BETA17-57', False), ('V1.49-BETA17-58', True), ('V1.49-BETA17-59', True)):
             with self.subTest(build=build), patch.dict(studio_installed_build.PINNED_BUILDS, {sha: build} if build else {}):
-                self.assertEqual(tr.declares_runtime_input(install, rows[0]), (declared, build))
+                self.assertEqual([tr.declares_runtime_input(install, name) for name in rows], [(declared, build)] * len(rows))
                 undeclared = tr.undeclared_runtime_inputs(install)
                 self.assertEqual(undeclared, frozenset(rows) if declared is False else frozenset())
                 self.assertEqual(tr.unpinned_inputs(configs['head'].read_bytes(), schema, undeclared), [])

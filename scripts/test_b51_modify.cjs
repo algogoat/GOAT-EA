@@ -384,7 +384,8 @@ function restart({dropSizes=false}={}){
  // B51 still never touches it.
  const body=(text,sig)=>{const a=text.indexOf(sig);let d=0,i=text.indexOf('{',a);for(;i<text.length;i++){if(text[i]==='{')d++;if(text[i]==='}'){d--;if(!d)break;}}return text.slice(a,i+1);};
  const withB49b=main.includes('bool GoatTrailHeld(const ulong ticket)');
- assert.equal(body(main,'   void TrailingStoploss()'),body(H.readSource(withB49b?'808ff728fcbfb3734b09a866b4ff2e5ae856f3da':B50_ALPHA,H.MAIN),'   void TrailingStoploss()'),'TrailingStoploss is untouched');
+ // B58 headless (scripts/test_b58_no_drift.cjs section 8): its TSL line is drawn through GoatHLineCreate, marked; undone, B49b's.
+ assert.equal(body(main,'   void TrailingStoploss()').replace(/GoatHLineCreate\(/g,'HLineCreate(').replace(/ \/\/ B58 headless(?=\r?\n)/g,''),body(H.readSource(withB49b?'808ff728fcbfb3734b09a866b4ff2e5ae856f3da':B50_ALPHA,H.MAIN),'   void TrailingStoploss()'),'TrailingStoploss is untouched');
  ok();
 }
 

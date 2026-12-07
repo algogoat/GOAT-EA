@@ -130,7 +130,7 @@ const FILE={FILE_READ:1,FILE_WRITE:2,FILE_SHARE_READ:4,FILE_CSV:8,FILE_COMMON:16
 const EXPECTED_FILE='GOAT\\BiasFiles\\GOAT_AI_Bias_EURUSD.csv';
 const toTime=s=>Date.UTC(+s.slice(0,4),+s.slice(5,7)-1,+s.slice(8,10),+s.slice(11,13),+s.slice(14,16),+s.slice(17,19))/1000;
 const toText=t=>new Date(t*1000).toISOString().replace('T',' ').slice(0,19).replace(/-/g,'.');
-function terminal({flags=[],protocol,mode,trades,threshold,csv=null}){
+function terminal({flags=[],protocol,mode,trades,threshold,csv=null,headless=false}){
   let tokens=[],pos=0;
   const c={...FILE,...ENUMS,INVALID_HANDLE:-1,MQL_TESTER:'tester',MQL_OPTIMIZATION:'optimization',MQL_FORWARD:'forward',MQL_VISUAL_MODE:'visual',
     ACCOUNT_TRADE_MODE:32,ACCOUNT_TRADE_MODE_DEMO:0,ACCOUNT_TRADE_MODE_CONTEST:1,ACCOUNT_TRADE_MODE_REAL:2,
@@ -152,6 +152,7 @@ function terminal({flags=[],protocol,mode,trades,threshold,csv=null}){
     FileIsEnding:()=>pos>=tokens.length,FileReadString:()=>pos<tokens.length?tokens[pos++]:'',FileClose(){},
     // EA globals the bias block reads and writes.
     FastSpeed_Flag:true,DrawVLines:false,MAGIC1:0,DashboardBusBiasSentiment:0,
+    GoatChartHeadless:()=>headless,   // B58 headless: the live chart's display switch (off unless a run sets it)
     Sequence_New_Bias_B:true,Sequence_New_Bias_S:true,Sequence_Pause_Bias_B:false,Sequence_Pause_Bias_S:false,StopOut_Flag_B:false,StopOut_Flag_S:false,
     Seq_Buy:{BiasRescueActive:false},Seq_Sell:{BiasRescueActive:false},
     BiasList:[],BrokerGMTOffsetSec:0,BrokerDSTEnabled:0,
@@ -245,8 +246,8 @@ const served=({now,publish})=>now<PUBLISHES[publish].t+VALID?PUBLISHES[publish].
 const decision=(c,cur)=>[cur,c.Sequence_New_Bias_B,c.Sequence_New_Bias_S,c.Sequence_Pause_Bias_B,c.Sequence_Pause_Bias_S,c.StopOut_Flag_B,c.StopOut_Flag_S,c.DashboardBusBiasSentiment];
 const rescue=i=>({buy:i%11===4,sell:i%13===7});
 
-function liveRun({protocol,mode,trades,threshold}){
-  const c=terminal({protocol,mode,trades,threshold}),out=[];
+function liveRun({protocol,mode,trades,threshold,headless=false}){
+  const c=terminal({protocol,mode,trades,threshold,headless}),out=[];
   INSTANTS.forEach((instant,i)=>{
     c.__now=instant.now;c.__served=served(instant);c.Seq_Buy.BiasRescueActive=rescue(i).buy;c.Seq_Sell.BiasRescueActive=rescue(i).sell;
     c.GOATResetWireV2State(c.m_state,'NOT_FETCHED');c.m_last_attempt_tick=0;c.m_verified_tick=0;c.m_read_at_ms=0;c.m_valid_until_ms=0;
@@ -307,6 +308,9 @@ const PAIRS=[['demo-raw',ENUMS.BiasProtocol_ControlTowerV2DemoRaw],['strict',ENU
 let rowsCompared=0,heldInstants=0,expiredInstants=0;
 for(const [exportProtocol,protocol] of PAIRS)for(const mode of MODES)for(const trades of ['Bias_Seq','Bias_SeqTrade'])for(const threshold of THRESHOLDS){
   const live=liveRun({protocol,mode,trades,threshold});
+  // B58 headless (Claude-Mac goatai#2943 7470056613): 09, 10 and book account 1 run with the switch on. It is display only:
+  // the live decisions with it on are the same at every instant.
+  check(()=>assert.deepEqual(liveRun({protocol,mode,trades,threshold,headless:true}),live,JSON.stringify({exportProtocol,mode,trades,threshold,headless:true})));
   for(const flags of [0,60,150].includes(threshold)?CONTEXTS:CONTEXTS.slice(0,1))check(()=>{
     const tester=testerRun({flags,exportProtocol,mode,trades,threshold});
     tester.forEach((row,i)=>assert.deepEqual(row,live[i],JSON.stringify({exportProtocol,mode,trades,threshold,flags,instant:i,

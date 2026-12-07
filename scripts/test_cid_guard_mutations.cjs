@@ -1,12 +1,12 @@
 // Mutation check for the CID guard (B46, B47; goatai#2350): every guard that keeps an orphan from being masked is
 // load-bearing. Each mutant edits GOAT V1.49.mq5 in memory; test_cid_guard.cjs, run against a scratch tree holding the
 // mutated entrypoint (GOAT_EA_ROOT), must then fail. Anchors sit on guard lines, never on the build ID or marker lines,
-// so a build bump never breaks this check.
+// so a build bump never breaks this check. A mutant with a fourth element edits that copied file instead (B58 chart-reads).
 'use strict';
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),assert=require('node:assert/strict'),{spawnSync}=require('node:child_process');
 const ROOT=path.join(__dirname,'..'),TEST=path.join(__dirname,'test_cid_guard.cjs');
 const MAIN=fs.readFileSync(path.join(ROOT,'GOAT V1.49.mq5'),'utf8').replace(/\r\n/g,'\n');
-const COPIED=['GOAT_Inputs_Definitions.mqh','GOAT_DirectionGuard.mqh','controller/contracts/v149/dependencies.json']; // B58 chart-reads: section 14e reads the direction guard
+const COPIED=['GOAT_Inputs_Definitions.mqh','GOAT_DirectionGuard.mqh','GOAT_DirectionGuardCore.mqh','controller/contracts/v149/dependencies.json']; // B58 chart-reads: sections 14e-14f run the direction guard
 const MUTANTS=[
  // B47 item 1: stale CID records.
  ['stale CID record maps again (stale-record masking re-opened)','if(GoatCidGuardHas(cidg_live,cidg_value)) GoatCidGuardAdd(cidg_mapped,cidg_magic);','GoatCidGuardAdd(cidg_mapped,cidg_magic);'],
@@ -19,7 +19,11 @@ const MUTANTS=[
  ['the heartbeat does not stamp','   GoatLiveStampTouch(); // B58 chart-reads: the liveness stamp (at most once a second)\n',''],
  ['the stamp is not throttled','   if(g_GoatLiveStamped && live_now-g_GoatLiveStampedMs<GOAT_LIVE_STAMP_MS) return;\n',''],
  ['the stamp is not TimeGMT()','GlobalVariableSet(live_name,(double)TimeGMT())','GlobalVariableSet(live_name,(double)(TimeGMT()-1))'],
- ['the stamp is not temporary','   if(!GlobalVariableCheck(live_name)) GlobalVariableTemp(live_name);\n',''],
+ ['the stamp is not temporary','   if(!GlobalVariableCheck(live_name) && !GlobalVariableTemp(live_name)) return; // no temporary GV, no write: Set would create a persistent one\n',''],
+ ['a failed temporary creation still writes the stamp (PR 1 head 593621a)','   if(!GlobalVariableCheck(live_name) && !GlobalVariableTemp(live_name)) return; // no temporary GV, no write: Set would create a persistent one\n','   if(!GlobalVariableCheck(live_name)) GlobalVariableTemp(live_name);\n'],
+ // B58 chart-reads, the direction guard (Codex goatai#2943 7470465936): a stale or missing stamp never frees an open owner's lock.
+ ['the direction guard reclaims on a stale or missing stamp (PR 1 head 593621a)','      if(chart==chart_id) return true; // B58 chart-reads: never reclaimed on a stamp (Claude-Mac goatai#2943 7470482212)\n','      if(chart==chart_id) return GoatLiveStampFresh(chart);\n','GOAT_DirectionGuard.mqh'],
+ ['the direction guard frees a lock whose owner chart is open but has no stamp','      if(chart==chart_id) return true; // B58 chart-reads: never reclaimed on a stamp (Claude-Mac goatai#2943 7470482212)\n','      if(chart==chart_id) return GlobalVariableCheck("GOAT.LIVE."+IntegerToString(chart));\n','GOAT_DirectionGuard.mqh'],
  ['a refused stamp write counts as stamped','   if(GlobalVariableSet(live_name,(double)TimeGMT())==0) return;\n','   GlobalVariableSet(live_name,(double)TimeGMT());\n'],
  ['OnDeinit keeps the stamp when the EA leaves','   GlobalVariableDel(GoatLiveStampName(ChartID()));\n',''],
  ['a re-init deletes the stamp','   if(live_reason==REASON_PARAMETERS || live_reason==REASON_CHARTCHANGE || live_reason==REASON_RECOMPILE || live_reason==REASON_ACCOUNT) return;\n',''],
@@ -60,21 +64,24 @@ const MUTANTS=[
  ['the entry gate is dropped','   if(GoatCidGuardRefuses(true)) return false; // B46: a missing or duplicate CID record refuses new sequences (GoatCidGuardEvaluate)\n',''],
  ['a duplicate CID record is not refused','if(ArraySize(cidg_mine)>1 || (ArraySize(cidg_mine)==1 && cidg_mine[0]!=MAGIC1))','if(false)'],
 ];
-function runOn(mainText){
+const FILES={'GOAT_DirectionGuard.mqh':fs.readFileSync(path.join(ROOT,'GOAT_DirectionGuard.mqh'),'utf8').replace(/^\uFEFF/,'').replace(/\r\n/g,'\n')};
+function runOn(mainText,other){
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'goat-cidg-'));
  try{
   for(const rel of COPIED){fs.mkdirSync(path.dirname(path.join(dir,rel)),{recursive:true});fs.copyFileSync(path.join(ROOT,rel),path.join(dir,rel));}
   fs.writeFileSync(path.join(dir,'GOAT V1.49.mq5'),'﻿'+mainText.replace(/\n/g,'\r\n'),'utf8');
+  if(other)fs.writeFileSync(path.join(dir,other.file),'\uFEFF'+other.text.replace(/\n/g,'\r\n'),'utf8');
   return spawnSync(process.execPath,[TEST],{env:{...process.env,GOAT_EA_ROOT:dir},encoding:'utf8',timeout:120000});
  }finally{fs.rmSync(dir,{recursive:true,force:true});}
 }
 const clean=runOn(MAIN);
 assert.equal(clean.status,0,'the unmutated test passes on the scratch tree: '+clean.stderr);
 let killed=0;
-for(const [label,from,to] of MUTANTS){
- const n=MAIN.split(from).length-1;
- assert.equal(n,1,`mutant "${label}": its anchor must occur exactly once in GOAT V1.49.mq5 (found ${n})`);
- const r=runOn(MAIN.replace(from,()=>to));
+for(const [label,from,to,file] of MUTANTS){
+ const text=file?FILES[file]:MAIN;
+ const n=text.split(from).length-1;
+ assert.equal(n,1,`mutant "${label}": its anchor must occur exactly once in ${file||'GOAT V1.49.mq5'} (found ${n})`);
+ const r=file?runOn(MAIN,{file,text:text.replace(from,()=>to)}):runOn(MAIN.replace(from,()=>to));
  assert.notEqual(r.status,0,`mutant survived: ${label}`);
  killed++;
 }

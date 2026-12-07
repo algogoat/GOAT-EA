@@ -143,7 +143,7 @@ function terminal({acct=account(),gv=new Map(),login=LOGIN,dataPath=DATA_A,chart
   // B58 chart-reads: liveness stamp writes are counted apart (reads.liveSet), so the record-write counts stay exact.
   GlobalVariableSet:(k,v)=>{if(String(k).startsWith('GOAT.LIVE.'))reads.liveSet=(reads.liveSet||0)+1;else reads.gvSet=(reads.gvSet||0)+1;
    if(c.gvSetFails)return 0;gv.set(k,Number(v));return 1;},gvSetFails:false,
-  GlobalVariableTemp:k=>{reads.liveTemp=(reads.liveTemp||0)+1;if(gv.has(k))return false;gv.set(k,0);c.temps.add(k);return true;},temps:new Set(),
+  GlobalVariableTemp:k=>{reads.liveTemp=(reads.liveTemp||0)+1;if(c.tempFails||gv.has(k))return false;gv.set(k,0);c.temps.add(k);return true;},temps:new Set(),tempFails:false,
   GlobalVariableDel:k=>{c.temps.delete(k);return gv.delete(k);},...REASONS,GOAT_LIVE_STAMP_MS:LIVE_MS,g_GoatLiveStamped:false,g_GoatLiveStampedMs:0,
   GetLastError:()=>4501,TIME_DATE:1,
   TimeToString:(t,f)=>{assert.equal(f,1);return new Date(Number(t)*1000).toISOString().slice(0,10).replace(/-/g,'.');},
@@ -536,6 +536,12 @@ const addLogs=t=>t.logs.filter(l=>l.startsWith('GOAT CID guard v1: add_frozen=')
   assert.equal(t.reads.liveTemp,1,'created once; later stamps only set it');
   // A refused write is retried at the next call, not a second later.
   t.c.gvSetFails=true;t.c.now+=LIVE_MS;t.c.GoatLiveStampTouch();t.c.gvSetFails=false;t.c.GoatLiveStampTouch();assert.equal(t.reads.liveSet,4);}
+ // A failed temporary creation writes nothing (GlobalVariableSet would create a persistent GV, kept in gvariables.dat)
+ // and is retried at the next call (Codex goatai#2943 7470465936).
+ {const t=terminal({magic:M});t.c.tempFails=true;t.c.GoatLiveStampTouch();
+  assert.equal(t.reads.liveSet||0,0,'no Set without the temporary GV');assert.equal(t.gv.has(stamp(CHART)),false);assert.equal(t.c.g_GoatLiveStamped,false,'not marked stamped');
+  t.c.tempFails=false;t.c.GoatLiveStampTouch();assert.equal(t.reads.liveSet,1,'retried at the next call');assert.ok(t.c.temps.has(stamp(CHART)),'as a temporary GV');
+  assert.equal(t.gv.get(stamp(CHART)),GMT0);}
  // 14c. The timer heartbeat stamps a live trading chart; never the tester, a batch or dashboard chart, or magic 0.
  {const t=terminal({magic:M});t.c.GoatCidGuardHeartbeat();assert.equal(t.gv.get(stamp(CHART)),GMT0);assert.equal(t.reads.liveSet,1);
   for(const opts of [{tester:true,magic:M},{mode:6,magic:M},{mode:7,magic:M},{magic:0}]){
@@ -549,14 +555,74 @@ const addLogs=t=>t.logs.filter(l=>l.startsWith('GOAT CID guard v1: add_frozen=')
   if(!kept){t.c.now+=1;t.c.GoatLiveStampTouch();assert.equal(t.gv.get(stamp(CHART)),GMT0,reason+': the next stamp is not throttled by the old one');}
  }
  // 14e. Where it runs: the stamp before the walk in the evaluation, in the heartbeat, and the clear in OnDeinit; the walk
- // reads the stamp; the direction guard reads its owner the same way (GOAT_LIVE_STAMPS, defined before its include).
+ // reads the stamp; the direction guard's owner check reads no chart either (GOAT_LIVE_STAMPS, defined before its include).
  assert.ok(G.evaluate.includes('   GoatLiveStampTouch(); // B58 chart-reads')&&G.evaluate.indexOf('GoatLiveStampTouch()')<G.evaluate.indexOf('GoatCidGuardLiveCharts(cidg_live)'));
  assert.ok(G.heartbeat.includes('   GoatLiveStampTouch(); // B58 chart-reads'));
  assert.ok(bodyOf(main,'void OnDeinit(const int reason)').includes('   GoatLiveStampClear(reason); // B58 chart-reads'));
  assert.ok(G.liveCharts.includes('if(!GoatLiveStampFresh(cidg_c)) continue;')&&!/ChartGetString|ChartGetInteger|ObjectGet/.test(G.liveCharts.replace(/\/\/[^\n]*/g,'')),'the walk reads no chart (comments aside)');
  const dg=read('GOAT_DirectionGuard.mqh'),owner=bodyOf(dg,'bool GuardOwnerAlive(const double token)');
- assert.ok(/#ifdef GOAT_LIVE_STAMPS[^\n]*\n\s*if\(chart==chart_id\) return GoatLiveStampFresh\(chart\);[^\n]*\n#else/.test(owner),'the owner read is the stamp under GOAT_LIVE_STAMPS');
+ assert.ok(/#ifdef GOAT_LIVE_STAMPS[^\n]*\n\s*if\(chart==chart_id\) return true;[^\n]*\n#else/.test(owner),'under GOAT_LIVE_STAMPS an open owner chart is alive');
  assert.ok(main.indexOf('#define GOAT_LIVE_STAMPS')>=0&&main.indexOf('#define GOAT_LIVE_STAMPS')<main.indexOf('#include \"GOAT_DirectionGuard.mqh\"'),'defined before the include');
+ // 14f. The direction guard never reclaims a lock on a stamp (Codex goatai#2943 7470465936; Claude-Mac 7470482212: a
+ // missing or unreadable stamp is owner alive, and a reclaim needs positive evidence and a fence). Two charts of one
+ // terminal run the production GoatDirectionGuardBegin, GoatGuardClaim and GuardOwnerAlive (its GOAT_LIVE_STAMPS branch)
+ // over one GlobalVariable store. A wins the claim; B runs its whole Begin just before A marks its request pending (A's
+ // GlobalVariableSet of its PB field). The pending files are modelled per request, as in test_direction_guard.cjs's
+ // adapter: their check-then-write is not atomic across two EA threads, so the claim alone must keep B out. While A's
+ // chart is open and its token record matches, B is refused whatever A's stamp is: absent, one second past the bound,
+ // or fresh. Only a closed chart frees the lock, as B57's ChartGetString did for a chart without an EA.
+ {const dg=read('GOAT_DirectionGuard.mqh'),core=read('GOAT_DirectionGuardCore.mqh');
+  const live=dg.replace(/#ifdef GOAT_LIVE_STAMPS[^\n]*\n([\s\S]*?)#else[^\n]*\n[\s\S]*?#endif[^\n]*\n/g,'$1');   // main defines GOAT_LIVE_STAMPS
+  // The bool GlobalVariableGet(name,&value) overload becomes a setter callback (its first argument may hold a call).
+  const getRef=t=>{let out='',i=0;for(;;){const k=t.indexOf('GlobalVariableGet(',i);if(k<0)return out+t.slice(i);
+   let d=1,j=k+18,comma=-1;for(;d;j++){const ch=t[j];if(ch==='(')d++;else if(ch===')')d--;else if(ch===','&&d===1)comma=j;}
+   out+=t.slice(i,k)+(comma<0?t.slice(k,j):'GlobalVariableGetRef('+t.slice(k+18,comma)+',v=>'+t.slice(comma+1,j-1).trim()+'=v)');i=j;}};
+  const part=(text,sig,name,args)=>'function '+name+'('+args.join(',')+'){'+getRef(js(bodyOf(text,sig)))+'}\n';
+  const dgCode=part(live,'string GoatGuardOwnerKey(const double token,const string field)','GoatGuardOwnerKey',['token','field'])
+   +part(live,'bool GuardStoreEnsure(const string key)','GuardStoreEnsure',['key'])+part(live,'double GuardStoreRead(const string key)','GuardStoreRead',['key'])
+   +part(live,'bool GuardStoreCAS(const string key,const double value,const double expected)','GuardStoreCAS',['key','value','expected'])
+   +part(live,'bool GuardOwnerPending(const double token,const int direction)','GuardOwnerPending',['token','direction'])
+   +part(live,'bool GuardOwnerAlive(const double token)','GuardOwnerAlive',['token'])
+   +part(core,'bool GoatGuardClaim(const string key,const double token,const int direction)','GoatGuardClaim',['key','token','direction'])
+   +part(core,'bool GoatGuardRelease(const string key,const double token,const int direction)','GoatGuardRelease',['key','token','direction'])
+   +part(live,'bool GoatDirectionGuardBegin(const int direction,const bool already_traded)','GoatDirectionGuardBegin',['direction','already_traded'])
+   +part(live,'void GoatDirectionGuardEnd(const int direction)','GoatDirectionGuardEnd',['direction'])
+   // The production stamp reader too, so a mutant that reads it here runs against the real bound.
+   +fn('GoatLiveStampName',['live_chart'],G.liveName)+part(main,'bool GoatLiveStampFresh(const long live_chart)','GoatLiveStampFresh',['live_chart']);
+  const A_ID=1001,B_ID=1002,KB='GOAT.DG2.K.B';   // small chart ids: high word 0 (the JS shift is 32-bit)
+  let gv,files,open,gmt;
+  const reset=()=>{gv=new Map();files=new Set();open=[A_ID,B_ID];gmt=GMT0;
+   for(const [id,token] of [[A_ID,1],[B_ID,2]]){for(const f of ['H','PB','PS'])gv.set('GOAT.DG2.O.'+token+'.'+f,0);gv.set('GOAT.DG2.O.'+token+'.L',id);gv.set('GOAT.DG2.C.'+id,token);}};
+  const chart=(id,token)=>{const c={OP_BUY:0,OP_SELL:1,DashboardExposurePolicyMode:1,GOAT_EXPOSURE_SYMBOL_DIRECTION:1,MQL_TESTER:1,TERMINAL_CONNECTED:1,
+    ACCOUNT_MARGIN_MODE:10,ACCOUNT_MARGIN_MODE_RETAIL_HEDGING:2,AccountInfoInteger:()=>2,MQLInfoInteger:()=>false,TerminalInfoInteger:()=>true,
+    GoatPortfolioGVName:n=>'GOAT.P.'+n,DoubleToString:v=>String(v),IntegerToString:v=>String(v),TimeGMT:()=>gmt,
+    GOAT_CID_CLAIM_STALE_SEC:DEFS.GOAT_CID_CLAIM_STALE_SEC,GOAT_CID_CLAIM_FUTURE_SEC:DEFS.GOAT_CID_CLAIM_FUTURE_SEC,
+    GlobalVariableCheck:k=>gv.has(k),GlobalVariableGet:k=>gv.has(k)?gv.get(k):0,GlobalVariableGetRef:(k,set)=>{if(!gv.has(k))return false;set(gv.get(k));return true;},
+    GlobalVariableTemp:k=>{if(gv.has(k))return false;gv.set(k,0);return true;},GlobalVariableSet:(k,v)=>{c.beforeSet(k,v);gv.set(k,v);return 1;},beforeSet:()=>{},
+    GlobalVariableSetOnCondition:(k,v,e)=>{if(!gv.has(k)||gv.get(k)!==e)return false;gv.set(k,v);return true;},
+    ChartFirst:()=>open.length?open[0]:-1,ChartNext:x=>{const i=open.indexOf(x);return i>=0&&i+1<open.length?open[i+1]:-1;},
+    ChartGetString:()=>{throw new Error('B58 chart-reads: ChartGetString is never called (GOAT-EA#394)');},
+    GuardActualExposure:()=>false,GoatDirectionGuardInit:()=>true,GoatDirectionGuardStatus:()=>{},
+    GoatGuardDurablePending:d=>[...files].some(f=>f.endsWith(':'+d)),GoatGuardWritePending:d=>{files.add(id+':'+d);return true;},
+    GoatGuardPendingPath:d=>id+':'+d,FileIsExist:p=>files.has(p),
+    g_direction_guard_token:token,g_direction_guard_keys:[KB,'GOAT.DG2.K.S'],g_direction_guard_held:[false,false],g_direction_guard_pending_order:[0,0],
+    g_direction_guard_tracking:[false,false],g_direction_guard_manual_reconcile:[false,false],g_direction_guard_current_request:false};
+   vm.runInNewContext(dgCode,c);return c;};
+  for(const [label,age] of [['absent',null],['one second past the bound',DEFS.GOAT_CID_CLAIM_STALE_SEC+1],['fresh',0]]){
+   reset();if(age!==null)gv.set('GOAT.LIVE.'+A_ID,gmt-age);
+   const a=chart(A_ID,1),b=chart(B_ID,2);let bBegan=null;
+   a.beforeSet=(k,v)=>{if(k==='GOAT.DG2.O.1.PB'&&v===1&&bBegan===null)bBegan=b.GoatDirectionGuardBegin(0,false);};
+   const aBegan=a.GoatDirectionGuardBegin(0,false);
+   assert.equal(bBegan,false,'A\'s stamp '+label+': B is refused while A\'s chart is open and its token matches');
+   assert.equal(aBegan,true,'A\'s stamp '+label+': A goes on');assert.equal(gv.get(KB),1,'A\'s stamp '+label+': the lock stays A\'s');
+   assert.equal(gv.get('GOAT.DG2.O.2.PB'),0,'B marked nothing pending');}
+  // A closed chart frees the lock once its request is resolved (no pending marker, no exposure), as in B57.
+  {reset();const a=chart(A_ID,1),b=chart(B_ID,2);assert.equal(a.GoatDirectionGuardBegin(0,false),true);
+   assert.equal(b.GoatDirectionGuardBegin(0,false),false,'A open, request pending: B refused');
+   gv.set('GOAT.DG2.O.1.PB',0);files.delete(A_ID+':0');assert.equal(b.GoatDirectionGuardBegin(0,false),false,'A open, request resolved: B still refused');
+   open=[B_ID];assert.equal(b.GoatDirectionGuardBegin(0,false),true,'A\'s chart closed: B claims');assert.equal(gv.get(KB),2);}
+  // The owner check never asks a chart: no ChartGetString, no stamp.
+  assert.ok(!/ChartGetString|GoatLiveStampFresh/.test(bodyOf(live,'bool GuardOwnerAlive(const double token)').replace(/\/\/[^\n]*/g,'')),'GuardOwnerAlive reads no chart and no stamp');}
  ok();}
 
 console.log(JSON.stringify({passed,test:'cid_guard',productionFunctions:Object.keys(G).map(k=>'GoatCidGuard.'+k).concat(['DashboardEntryAllowed','DashboardTradeAllowed','GoatChildMagicSalt','GoatParseChildGVName','GoatTruncateCidValue','GoatChildGVName','GoatTickBody add branch'])}));

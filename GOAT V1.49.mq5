@@ -433,7 +433,7 @@ void GoatCidGuardClaim(const string cidg_terminal,const bool cidg_force)
 // file's own bounds. A chart that stops (hung, or its EA ended without OnDeinit) stops stamping and is not live after
 // that bound; OnDeinit deletes the stamp when the EA really leaves the chart, so a removed EA is not live at once, as
 // CHART_EXPERT_NAME was "". Live charts only: the tester, batch and dashboard charts never stamp (no backtest change).
-#define GOAT_LIVE_STAMPS                              // GOAT_DirectionGuard.mqh reads owners through the stamps too
+#define GOAT_LIVE_STAMPS                              // GOAT_DirectionGuard.mqh: its owner check reads no chart either
 #define GOAT_LIVE_STAMP_MS          1000      // a live chart re-stamps at most this often
 bool g_GoatLiveStamped=false;
 uint g_GoatLiveStampedMs=0;
@@ -446,7 +446,7 @@ void GoatLiveStampTouch(void)
    uint live_now=GetTickCount();
    if(g_GoatLiveStamped && live_now-g_GoatLiveStampedMs<GOAT_LIVE_STAMP_MS) return;
    string live_name=GoatLiveStampName(ChartID());
-   if(!GlobalVariableCheck(live_name)) GlobalVariableTemp(live_name);
+   if(!GlobalVariableCheck(live_name) && !GlobalVariableTemp(live_name)) return; // no temporary GV, no write: Set would create a persistent one
    if(GlobalVariableSet(live_name,(double)TimeGMT())==0) return;
    g_GoatLiveStamped=true;
    g_GoatLiveStampedMs=live_now;

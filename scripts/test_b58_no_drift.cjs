@@ -225,8 +225,9 @@ checks++;
 // 7. chart-reads. Every changed line is marked (section 4); here, what changed. The entrypoint gains one block (two defines,
 // four functions) right before the CID guard's live-chart walk and before the direction guard's include, plus four marked
 // lines: the walk reads the stamp, the evaluation and the timer heartbeat stamp this chart, OnDeinit clears it. The direction
-// guard reads its owner through the stamp under GOAT_LIVE_STAMPS and keeps the B57 read for GOAT V1.47/V1.48, which include
-// it without the stamps.
+// guard's owner check reads no chart under GOAT_LIVE_STAMPS (an open owner chart whose token matches is alive, never reclaimed
+// on a stamp: Claude-Mac goatai#2943 7470482212) and keeps the B57 read for GOAT V1.47/V1.48, which include it without the
+// stamps.
 {const lines=f=>bom(read(f).toString('utf8')).split('\r\n');
  const ls=lines('GOAT V1.49.mq5'),a=ls.indexOf('// B58:begin chart-reads'),b=ls.indexOf('// B58:end chart-reads');
  assert.ok(a>0&&b>a&&ls.indexOf('// B58:begin chart-reads',a+1)<0,'one chart-reads block in the entrypoint');
@@ -243,12 +244,12 @@ checks++;
   '   GoatLiveStampTouch(); // B58 chart-reads: the liveness stamp (at most once a second)',
   '   GoatLiveStampClear(reason); // B58 chart-reads: the stamp goes when the EA leaves the chart'],'outside the block: the walk read, two stamps, the clear');
  assert.equal(addedAt['GOAT V1.49.mq5'].length,1+(b-a+1)+outside.length,'the entrypoint\'s changes are account-rows\' line, this block and these four lines');
- const dg=lines('GOAT_DirectionGuard.mqh'),i=dg.indexOf('#ifdef GOAT_LIVE_STAMPS // B58 chart-reads (GOAT-EA#394): the owner\'s fresh liveness stamp, not ChartGetString');
- assert.deepEqual(dg.slice(i,i+5),['#ifdef GOAT_LIVE_STAMPS // B58 chart-reads (GOAT-EA#394): the owner\'s fresh liveness stamp, not ChartGetString',
-  '      if(chart==chart_id) return GoatLiveStampFresh(chart); // B58 chart-reads',
+ const dg=lines('GOAT_DirectionGuard.mqh'),i=dg.indexOf('#ifdef GOAT_LIVE_STAMPS // B58 chart-reads (GOAT-EA#394): no ChartGetString; an open owner chart whose token matches is alive');
+ assert.deepEqual(dg.slice(i,i+5),['#ifdef GOAT_LIVE_STAMPS // B58 chart-reads (GOAT-EA#394): no ChartGetString; an open owner chart whose token matches is alive',
+  '      if(chart==chart_id) return true; // B58 chart-reads: never reclaimed on a stamp (Claude-Mac goatai#2943 7470482212)',
   '#else // B58 chart-reads: GOAT V1.47/V1.48 (no stamps) keep the B57 read',
   '      if(chart==chart_id) return ChartGetString(chart,CHART_EXPERT_NAME)!="";',
-  '#endif // B58 chart-reads'],'the owner check: the stamp under GOAT_LIVE_STAMPS, else B57\'s line, unchanged');
+  '#endif // B58 chart-reads'],'the owner check: an open chart under GOAT_LIVE_STAMPS, else B57\'s line, unchanged');
  assert.deepEqual(addedLines['GOAT_DirectionGuard.mqh'],[dg[i],dg[i+1],dg[i+2],dg[i+4]],'the four lines are the direction guard\'s only change');
  const owner=dg.findIndex(l=>l==='bool GuardOwnerAlive(const double token)'),next=dg.findIndex((l,j)=>j>owner&&/^\S.*\(.*\)$/.test(l));
  assert.ok(owner>0&&i>owner&&i<next,'in GuardOwnerAlive');
@@ -256,4 +257,4 @@ checks++;
   assert.ok(x.includes('#include "GOAT_DirectionGuard.mqh"')&&!x.includes('GOAT_LIVE_STAMPS'),f+' includes the direction guard without the stamps: it keeps B57\'s read');}
  checks++;}
 
-console.log('b58_no_drift: '+checks+' checks passed (B57 '+B57_SOURCE.slice(0,8)+', changed: '+CHANGED.join(', ')+(ADDED.length?'; added: '+ADDED.join(', '):'')+'; account-rows: sinput default true, skip keeps ordinal and rows, footers and sampling keys only when off; chart-reads: the CID walk and the direction guard read the liveness stamp; identity V1.49-BETA17-57 B57)');
+console.log('b58_no_drift: '+checks+' checks passed (B57 '+B57_SOURCE.slice(0,8)+', changed: '+CHANGED.join(', ')+(ADDED.length?'; added: '+ADDED.join(', '):'')+'; account-rows: sinput default true, skip keeps ordinal and rows, footers and sampling keys only when off; chart-reads: the CID walk reads the liveness stamp, the owner check of the direction guard reads no chart; identity V1.49-BETA17-57 B57)');

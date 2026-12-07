@@ -695,7 +695,7 @@ NOT_PORTED = (
          reason='tester start date (TimeCurrent) is in the tester configuration, not the SET'),
     dict(lines=(4606,), anchor='dt_Fwrd_OOS<TimeCurrent()', condition='EXPORT && dt_FOOS_start before the test start',
          reason='tester start date (TimeCurrent) is in the tester configuration, not the SET'),
-    dict(lines=(4618,), anchor='TimeCurrent()>Expiry', condition='build expired (B49b F1: on a live trading chart manage-only instead; see 5336)',
+    dict(lines=(4618,), anchor='TimeCurrent()>Expiry', condition='build expired (B49b F1: on a live trading chart manage-only instead; see 5337)',
          reason='current time vs build expiry'),
     dict(lines=(4780,), anchor='Export is only allowed in back testing mode', condition='EXPORT on a live chart',
          reason='run context (live chart)'),
@@ -764,14 +764,14 @@ NOT_PORTED = (
          reason='symbol/indicator runtime (the indicator file)'),
     dict(lines=(5274,), anchor='iRSI (RSI2) failed', condition='RSI2 enabled, iRSI handle invalid', reason='symbol/indicator runtime'),
     # B49b (F1 full): live trading charts only (GoatManageOnlyLive); in the tester manage-only is never set.
-    dict(lines=(5336,), anchor='manage_only_init==INIT_FAILED',
+    dict(lines=(5337,), anchor='manage_only_init==INIT_FAILED',
          condition='live, a refused licence or an expired build (or a rejected credential whose replacement cannot begin) with no open basket to manage',
          reason='license service response and build expiry on a live chart'),
-    dict(lines=(5342,), anchor='Exporting CSV/SET is not allowed in Optimization mode', condition='EXPORT in optimization/forward',
+    dict(lines=(5343,), anchor='Exporting CSV/SET is not allowed in Optimization mode', condition='EXPORT in optimization/forward',
          reason='run context (optimization)'),
-    dict(lines=(5343,), anchor='GoatSeqClaimAttempt()', condition='sequence export attempt already claimed', reason='files on disk'),
-    dict(lines=(5351,), anchor='GoatSeqPathFits', condition='sequence export path too long', reason='symbol name, terminal paths'),
-    dict(lines=(5356,), anchor='Failed to open/create the CSV file', condition='export CSV cannot be opened', reason='file system'),
+    dict(lines=(5344,), anchor='GoatSeqClaimAttempt()', condition='sequence export attempt already claimed', reason='files on disk'),
+    dict(lines=(5352,), anchor='GoatSeqPathFits', condition='sequence export path too long', reason='symbol name, terminal paths'),
+    dict(lines=(5357,), anchor='Failed to open/create the CSV file', condition='export CSV cannot be opened', reason='file system'),
 )
 
 

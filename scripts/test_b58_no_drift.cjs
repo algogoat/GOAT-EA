@@ -25,6 +25,9 @@
 // (default false, B57's behaviour), appended last, turns off everything a trading chart draws or asks (panel, news list,
 // lines, arrows, prompts, dashboard status events), so no main-thread-waiting chart call is reachable from a trading root
 // (scripts/test_no_chart_queue_reads.cjs with the headless guards). Trading is unchanged; its shape is section 8 below.
+// The fourth item is warm (GOAT-EA#396 PR 3; Claude-Mac goatai#2943 7475662419): on a live headless chart OnInit copies every
+// indicator handle the roots read once, so the first copy's wait for an unbuilt series lands in OnInit, not in OnTick or
+// OnTimer. Never in the tester, never with the switch off. Its behaviour is scripts/test_b58_warm.cjs; its shape is section 9.
 // VISIBILITY, NOT NEUTRALITY: this guard proves that every B58 change is marked, listed and reviewable. With the switch at its
 // default every output byte is B57's (scripts/test_b58_account_rows.cjs runs the changed functions both ways against B57's;
 // headless at its default false runs every B57 statement: each guard adds a false first term or an early return);
@@ -39,7 +42,7 @@ const B57_IDENTITY_COMMIT='748d2bd807392008a71204d7aea0d7fcb75ab213';
 // Each item PR adds the files it changes, so the review sees the list grow. account-rows: the sinput (package), the capture
 // (export), the managed-launch readback (setting compare), the child audit, and RunAndStoreSet naming it (entrypoint).
 // chart-reads: the entrypoint (the stamps, the CID walk) and the direction guard (the owner check). headless: the entrypoint,
-// the managed-launch readback and the child audit (already listed).
+// the managed-launch readback and the child audit (already listed). warm: the entrypoint only.
 const CHANGED=['GOAT V1.49.mq5','GOATPortfolioChildAudit.mqh','GOATStudioSettingCompare.mqh','GOAT_SequenceExport.mqh','GOAT_SequencePackage.mqh','GOAT_DirectionGuard.mqh'];
 const ADDED=[];
 // headless: the B57 statements that now draw through GoatHLineCreate/GoatVLineCreate or run only with the switch off.
@@ -268,7 +271,8 @@ checks++;
   assert.ok(run>0&&i>run&&i<ls.findIndex((x,j)=>j>run&&/^\s*if\(!StartTester\(rowInd,mode,reportMode,startAttempts\)\)/.test(x)),'in RunAndStoreSet, before StartTester');
   const crA=ls.indexOf('// B58:begin chart-reads'),crB=ls.indexOf('// B58:end chart-reads');   // B58 chart-reads: section 7
   const hlA=ls.indexOf('// B58:begin headless'),hlB=ls.indexOf('// B58:end headless');   // B58 headless: section 8
-  assert.deepEqual(addedAt['GOAT V1.49.mq5'].filter(j=>!(j>=crA&&j<=crB)&&!(j>=hlA&&j<=hlB)&&!/B58 (chart-reads|headless)/.test(ls[j])).map(j=>ls[j]),[l],'the one line is account-rows\' only change to the entrypoint');}
+  const wmA=ls.indexOf('// B58:begin warm'),wmB=ls.indexOf('// B58:end warm');   // B58 warm: section 9
+  assert.deepEqual(addedAt['GOAT V1.49.mq5'].filter(j=>!(j>=crA&&j<=crB)&&!(j>=hlA&&j<=hlB)&&!(j>=wmA&&j<=wmB)&&!/B58 (chart-reads|headless|warm)/.test(ls[j])).map(j=>ls[j]),[l],'the one line is account-rows\' only change to the entrypoint');}
  checks++;}
 
 // 6. The input contract is B57's: no contract input added or changed, and the pins match the header and entrypoint. The
@@ -304,7 +308,8 @@ checks++;
   '   GoatLiveStampTouch(); // B58 chart-reads: the liveness stamp (at most once a second)',
   '   GoatLiveStampClear(reason); // B58 chart-reads: the stamp goes when the EA leaves the chart'],'outside the block: the walk read, two stamps, the clear');
  const hlA=ls.indexOf('// B58:begin headless'),hlB=ls.indexOf('// B58:end headless');   // B58 headless: section 8
- assert.equal(addedAt['GOAT V1.49.mq5'].filter(k=>!(k>=hlA&&k<=hlB)&&!/B58 headless/.test(ls[k])).length,1+(b-a+1)+outside.length,'the entrypoint\'s changes outside headless are account-rows\' line, this block and these four lines');
+ const wmA=ls.indexOf('// B58:begin warm'),wmB=ls.indexOf('// B58:end warm');   // B58 warm: section 9
+ assert.equal(addedAt['GOAT V1.49.mq5'].filter(k=>!(k>=hlA&&k<=hlB)&&!(k>=wmA&&k<=wmB)&&!/B58 (headless|warm)/.test(ls[k])).length,1+(b-a+1)+outside.length,'the entrypoint\'s changes outside headless and warm are account-rows\' line, this block and these four lines');
  const dg=lines('GOAT_DirectionGuard.mqh'),i=dg.indexOf('#ifdef GOAT_LIVE_STAMPS // B58 chart-reads (GOAT-EA#394): no ChartGetString; an open owner chart whose token matches is alive');
  assert.deepEqual(dg.slice(i,i+5),['#ifdef GOAT_LIVE_STAMPS // B58 chart-reads (GOAT-EA#394): no ChartGetString; an open owner chart whose token matches is alive',
   '      if(chart==chart_id) return true; // B58 chart-reads: never reclaimed on a stamp (Claude-Mac goatai#2943 7470482212)',
@@ -424,4 +429,26 @@ checks++;
    'a child carrying the switch is taken at the value it holds (true/false/1/0); any other text is refused');}
  checks++;}
 
-console.log('b58_no_drift: '+checks+' checks passed (B57 '+B57_SOURCE.slice(0,8)+', changed: '+CHANGED.join(', ')+(ADDED.length?'; added: '+ADDED.join(', '):'')+'; account-rows: sinput default true, skip keeps ordinal and rows, footers and sampling keys only when off; chart-reads: the CID walk reads the liveness stamp, the owner check of the direction guard reads no chart; headless: sinput default false appended last, '+HEADLESS_REMOVED.length+' B57 lines behind wrappers or the switch, twelve inserted lines; identity V1.49-BETA17-57 B57)');
+// 9. warm. Every changed line is marked (section 4); here, what changed. The entrypoint gains one block right after B49b's
+// signal-ready block (one define, three functions) and one marked line in OnInit right after B49b's signal-handle checks;
+// no other file changes for it. Its behaviour (the handles, the gating, the poll and its bound, the logs, the call's gate)
+// is scripts/test_b58_warm.cjs.
+{const lines=f=>bom(read(f).toString('utf8')).split('\r\n');
+ const ls=lines('GOAT V1.49.mq5'),a=ls.indexOf('// B58:begin warm'),b=ls.indexOf('// B58:end warm');
+ assert.ok(a>0&&b>a&&ls.indexOf('// B58:begin warm',a+1)<0,'one warm block in the entrypoint');
+ assert.equal(ls[a-1],'// B49b:end signal-ready','right after B49b\'s signal-ready block');
+ assert.equal(ls[b+1],'// B54:begin brk-signal','before B54\'s breakout signal');
+ const body=ls.slice(a,b+1).filter(l=>!/^\s*\/\//.test(l));
+ assert.deepEqual(body.filter(l=>/^#/.test(l)),['#define GOAT_WARM_POLL_MS 30000'],'one define: the poll\'s 30 s bound');
+ assert.deepEqual(body.filter(l=>/^[a-z]+ Goat\w+\(.*\)$/.test(l)),['void GoatWarmAdd(int &handles[],int &buffers[],string &names[],const int handle,const int buffer,const string name)',
+  'bool GoatWarmCopy(const int handle,const int buffer)','int GoatWarmHandles()'],'three functions');
+ const outside=addedAt['GOAT V1.49.mq5'].filter(k=>(k<a||k>b)&&/B58 warm/.test(ls[k]));
+ assert.deepEqual(outside.map(k=>[ls[k-1],ls[k]]),[['// B49b:end signal-handles',
+  '   if(GoatChartHeadless() && !MQLInfoInteger(MQL_TESTER)) GoatWarmHandles(); // B58 warm: on a live headless chart the first copy of every handle the roots read is paid here, not in OnTick/OnTimer (GOAT-EA#396 PR 3)']],
+  'outside the block: the one call, right after the B49b signal-handle checks');
+ const blockAt=[];for(let k=a;k<=b;k++)blockAt.push(k);
+ assert.deepEqual(addedAt['GOAT V1.49.mq5'].filter(k=>(k>=a&&k<=b)||/B58 warm/.test(ls[k])),[...outside,...blockAt].sort((x,y)=>x-y),'every block line is added: the block and the call are warm\'s change');
+ for(const f of CHANGED.filter(f=>f!=='GOAT V1.49.mq5')) assert.ok(!addedLines[f].some(l=>/B58( |:begin |:end )warm/.test(l)),f+': no warm change');
+ checks++;}
+
+console.log('b58_no_drift: '+checks+' checks passed (B57 '+B57_SOURCE.slice(0,8)+', changed: '+CHANGED.join(', ')+(ADDED.length?'; added: '+ADDED.join(', '):'')+'; account-rows: sinput default true, skip keeps ordinal and rows, footers and sampling keys only when off; chart-reads: the CID walk reads the liveness stamp, the owner check of the direction guard reads no chart; headless: sinput default false appended last, '+HEADLESS_REMOVED.length+' B57 lines behind wrappers or the switch, twelve inserted lines; warm: one block and one OnInit call, live headless only; identity V1.49-BETA17-57 B57)');

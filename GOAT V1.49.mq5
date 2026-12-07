@@ -5273,6 +5273,7 @@ int OnInit()
    if(MACD_Mode!= Trade_Disabled && MACD_handle == INVALID_HANDLE) {Print("iCustom MACD failed. err=",GetLastError()," path=",MACD_Path); return(INIT_FAILED);}
    if(RSI2_Mode!= RSI_Disabled && RSI2_handle == INVALID_HANDLE) {Print("iRSI (RSI2) failed. err=",GetLastError()); return(INIT_FAILED);}
 // B49b:end signal-handles
+   if(GoatChartHeadless() && !MQLInfoInteger(MQL_TESTER)) GoatWarmHandles(); // B58 warm: on a live headless chart the first copy of every handle the roots read is paid here, not in OnTick/OnTimer (GOAT-EA#396 PR 3)
 //-------------------------------------------------------------------------
    RSI_Sig=EMA_Sig=ADX_Sig=BB_Sig=MACD_Sig=RSI2_Sig=OP_NULL;
 //-------------------------------------------------------------------------
@@ -8669,6 +8670,56 @@ bool GoatEmaBuffersReady(const int shift)
    return true;
   }
 // B49b:end signal-ready
+// B58:begin warm
+// B58 PR 3 (GOAT-EA#396 rows 3, 9, 31, 33, 34; Claude-Mac goatai#2943 7475662419). The first CopyBuffer of a handle whose
+// series is not built yet waits inside MT5, in a timed poll on the EA thread, until the indicator has data: probe pass 4b
+// measured 49.8 s on a cold MN1 series, in OnTimer. On a live headless chart OnInit copies every handle the roots read
+// once, so that wait is paid there. In probe pass 4c each OnInit copy returned data on its first call (3.9 s at most), and
+// the next copy took 2-7 us. The copies go into a local array, so no buffer the roots read changes. A handle without data
+// after its first copy is copied again every 100 ms, for up to GOAT_WARM_POLL_MS in all. One still without data is logged by
+// name, and the roots keep their own not-ready paths (GoatSignalReady: the signal is NEUTRAL; GetSize: GoatAtrUnavailable).
+// Never in the tester, never with the switch off: both keep B57's OnInit.
+#define GOAT_WARM_POLL_MS 30000
+void GoatWarmAdd(int &handles[],int &buffers[],string &names[],const int handle,const int buffer,const string name)
+  {
+   int k=ArraySize(handles);
+   ArrayResize(handles,k+1); ArrayResize(buffers,k+1); ArrayResize(names,k+1);
+   handles[k]=handle; buffers[k]=buffer; names[k]=name;
+  }
+bool GoatWarmCopy(const int handle,const int buffer)
+  {
+   double v[];
+   return CopyBuffer(handle,buffer,0,1,v)>0;
+  }
+int GoatWarmHandles()
+  {
+   int handles[],buffers[]; string names[];
+   // ATR_MA_handle exists only when OnInit made it: for the grid's ATR sizes, the single-trade engine or a breakout sequence.
+   if((Grid_Size<0||LP_Size_<0||SL_Pips_<0||TP_Pips_<0||TSL_Size_<0||Grid_Min_<0||Grid_Max_<0) || Engine_Mode==Engine_Single || BRK_Start_Seq)
+      GoatWarmAdd(handles,buffers,names,ATR_MA_handle,0,"ATR");
+   if(RSI_Mode !=RSI_Disabled)   GoatWarmAdd(handles,buffers,names,RSI_handle,0,"RSI");
+   if(EMA_Mode !=Trade_Disabled) for(int i=0;i<EMA_Count;i++) GoatWarmAdd(handles,buffers,names,EMA_handles[i],0,"EMA "+IntegerToString(i+1));
+   if(ADX_Mode !=Trade_Disabled) GoatWarmAdd(handles,buffers,names,ADX_handle,MAIN_LINE,"ADX");
+   if(BB_Mode  !=BB_Disabled)    GoatWarmAdd(handles,buffers,names,BB_handle,BASE_LINE,"BB");
+   if(MACD_Mode!=Trade_Disabled) GoatWarmAdd(handles,buffers,names,MACD_handle,1,"MACD");
+   if(RSI2_Mode!=RSI_Disabled)   GoatWarmAdd(handles,buffers,names,RSI2_handle,0,"RSI2");
+   int n=ArraySize(handles),open=0;
+   bool read[];
+   ArrayResize(read,n);
+   uint t0=GetTickCount();
+   for(int i=0;i<n;i++) {read[i]=GoatWarmCopy(handles[i],buffers[i]); if(!read[i]) open++;}
+   uint p0=GetTickCount();
+   while(open>0 && GetTickCount()-p0<GOAT_WARM_POLL_MS && !IsStopped())
+     {
+      Sleep(100);
+      for(int i=0;i<n;i++) if(!read[i] && GoatWarmCopy(handles[i],buffers[i])) {read[i]=true; open--;}
+     }
+   for(int i=0;i<n;i++) if(!read[i])
+      Print("GOAT warm-up: ",names[i]," has no data after ",IntegerToString(GOAT_WARM_POLL_MS/1000)," s; the roots read it as before (not ready: its signal is NEUTRAL, or the ATR size is unavailable)");
+   Print("GOAT warm-up: ",IntegerToString(n-open)," of ",IntegerToString(n)," indicator handles read in OnInit, ",IntegerToString(GetTickCount()-t0)," ms");
+   return open;
+  }
+// B58:end warm
 // B54:begin brk-signal
 // B54 (docs/b54/BREAKOUT_ENTRIES_SPEC.md 3.2-3.5): entry A, the N-bar / prior-day breakout. UpdateCurrentSignals computes
 // BRK_Sig once per new BRK_TF_ bar from the closed trigger bar s (= Shift_Sig = 1) and holds it for that bar: the forming

@@ -460,6 +460,14 @@ function cleanSection(){
   {name:'compound operand with a scalar, a cast or a literal on the left: (n+1)==0, ((double)n+1)==0, (1+n)==0: PASS',
    subs:{define:CMP_OBJ,tick:'int n=1; if((n+1)==0) { } if(((double)n+1)==0) { } if((1+n)==0) { }'},
    exp:{result:'PASS',same:true}},
+  // 16: dynamic allocation through a template type constructs a T, any class (Codex's eighth read on #391): the concrete
+  //     "new CMutNw()" and the generic "new T()" (T = CMutNw) inside a reachable template helper both reach the constructor.
+  {name:'template allocation, concrete: MutNewC(g_nw) { return new CMutNw(); }: FAIL in CMutNw::CMutNw',
+   subs:{define:TPL_NEW,tick:'CMutNw *p=MutNewC(g_nw); delete p;'},
+   exp:{result:'FAIL',added:[{api:'ObjectFind',cls:'forbidden',file:'Clean.mq5',fn:'CMutNw::CMutNw',roots:['OnTick']}]}},
+  {name:'template allocation, generic: MutNewT(g_nw) { return new T(); }: FAIL in CMutNw::CMutNw (Codex\'s case)',
+   subs:{define:TPL_NEW,tick:'CMutNw *q=MutNewT(g_nw); delete q;'},
+   exp:{result:'FAIL',added:[{api:'ObjectFind',cls:'forbidden',file:'Clean.mq5',fn:'CMutNw::CMutNw',roots:['OnTick']}]}},
  ];
  let base=new Set();
  cases.forEach((c,i)=>{
@@ -572,6 +580,8 @@ const TPLM_DTOR='class CMutTd { public: ~CMutTd() { ObjectFind(0,"MUT"); } }; te
 const TPLM_ASSIGN=OP_ASSIGN+' template<typename T> class CMutWrapI { public: T item; };';
 const TPL_PTR_NEG='class CMutTc { public: CMutTc() { ObjectFind(0,"MUT"); } }; CMutTc g_tc;'+
  ' template<typename T> class CMutPtrHolder { public: T *item; }; template<typename T> void MutPtrLocal(T &a) { T *p=GetPointer(a); }';
+const TPL_NEW='class CMutNw { public: CMutNw() { ObjectFind(0,"MUT"); } }; CMutNw g_nw;'+
+ ' template<typename T> T *MutNewT(T &a) { return new T(); } template<typename T> CMutNw *MutNewC(T &a) { return new CMutNw(); }';
 const CMP_OBJ='class CMutRes { public: bool operator==(int n) { ObjectFind(0,"MUT"); return false; } };'+
  ' class CMutPlus { public: CMutRes operator+(int n) { CMutRes r; return r; } }; CMutPlus g_pl;';
 const TPL_OP=OP_ASSIGN+' template<typename T> void MutAssign(T &a, T &b) { a=b; }';

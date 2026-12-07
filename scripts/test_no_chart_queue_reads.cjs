@@ -901,7 +901,9 @@ function makeResolver(T,M,imports,excludedClasses,builtinNames){
    case 'tplobj':   // "T x;": constructed and destroyed as any class
     return [...anyLifecycle('ctor','template-typed object'),...anyLifecycle('dtor','template-typed object')];
    case 'new':case 'object':{
-    if(!classes.has(site.cls))return [];
+    // "new T()" in a template (T a type parameter) constructs a T: any class's constructor, over-approximate (Codex's
+    // eighth read on #391: the name is in no class table, so the site was dropped and a forbidden constructor read PASS)
+    if(!classes.has(site.cls))return site.kind==='new'&&tplParams.has(site.cls)?anyLifecycle('ctor','template-typed new'):[];
     return [...lifecycle(site.cls,'ctor'),...(site.kind==='object'?lifecycle(site.cls,'dtor'):[])];
    }
    case 'delete':{

@@ -104,7 +104,11 @@ bool GuardOwnerAlive(const double token)
    if(!GlobalVariableGet("GOAT.DG2.C."+IntegerToString(chart_id),current)) return false;
    if(current!=token) return false;
    for(long chart=ChartFirst();chart>=0;chart=ChartNext(chart))
+#ifdef GOAT_LIVE_STAMPS // B58 chart-reads (GOAT-EA#394): the owner's fresh liveness stamp, not ChartGetString
+      if(chart==chart_id) return GoatLiveStampFresh(chart); // B58 chart-reads
+#else // B58 chart-reads: GOAT V1.47/V1.48 (no stamps) keep the B57 read
       if(chart==chart_id) return ChartGetString(chart,CHART_EXPERT_NAME)!="";
+#endif // B58 chart-reads
    return false;
   }
 

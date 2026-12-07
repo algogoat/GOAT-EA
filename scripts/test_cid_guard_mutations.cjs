@@ -6,11 +6,24 @@
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),assert=require('node:assert/strict'),{spawnSync}=require('node:child_process');
 const ROOT=path.join(__dirname,'..'),TEST=path.join(__dirname,'test_cid_guard.cjs');
 const MAIN=fs.readFileSync(path.join(ROOT,'GOAT V1.49.mq5'),'utf8').replace(/\r\n/g,'\n');
-const COPIED=['GOAT_Inputs_Definitions.mqh','controller/contracts/v149/dependencies.json'];
+const COPIED=['GOAT_Inputs_Definitions.mqh','GOAT_DirectionGuard.mqh','controller/contracts/v149/dependencies.json']; // B58 chart-reads: section 14e reads the direction guard
 const MUTANTS=[
  // B47 item 1: stale CID records.
  ['stale CID record maps again (stale-record masking re-opened)','if(GoatCidGuardHas(cidg_live,cidg_value)) GoatCidGuardAdd(cidg_mapped,cidg_magic);','GoatCidGuardAdd(cidg_mapped,cidg_magic);'],
- ['an open chart without an EA counts as live','      if(ChartGetString(cidg_c,CHART_EXPERT_NAME)=="") continue;\n',''],
+ // B58 chart-reads: liveness is the chart's own stamp (GOAT-EA#394).
+ ['an open chart without a live stamp counts as live','      if(!GoatLiveStampFresh(cidg_c)) continue; // B58 chart-reads: a fresh liveness stamp, not ChartGetString (GOAT-EA#394)\n',''],
+ ['a stamp older than the bound counts as live','return(live_age>=-GOAT_CID_CLAIM_FUTURE_SEC && live_age<=GOAT_CID_CLAIM_STALE_SEC);','return(live_age>=-GOAT_CID_CLAIM_FUTURE_SEC);'],
+ ['a stamp exactly at the bound is stale','live_age<=GOAT_CID_CLAIM_STALE_SEC);','live_age<GOAT_CID_CLAIM_STALE_SEC);'],
+ ['a stamp in the future counts as live','return(live_age>=-GOAT_CID_CLAIM_FUTURE_SEC && live_age<=GOAT_CID_CLAIM_STALE_SEC);','return(live_age<=GOAT_CID_CLAIM_STALE_SEC);'],
+ ['the evaluation does not stamp this chart','   GoatLiveStampTouch(); // B58 chart-reads: this chart is stamped before it reads the others\n',''],
+ ['the heartbeat does not stamp','   GoatLiveStampTouch(); // B58 chart-reads: the liveness stamp (at most once a second)\n',''],
+ ['the stamp is not throttled','   if(g_GoatLiveStamped && live_now-g_GoatLiveStampedMs<GOAT_LIVE_STAMP_MS) return;\n',''],
+ ['the stamp is not TimeGMT()','GlobalVariableSet(live_name,(double)TimeGMT())','GlobalVariableSet(live_name,(double)(TimeGMT()-1))'],
+ ['the stamp is not temporary','   if(!GlobalVariableCheck(live_name)) GlobalVariableTemp(live_name);\n',''],
+ ['a refused stamp write counts as stamped','   if(GlobalVariableSet(live_name,(double)TimeGMT())==0) return;\n','   GlobalVariableSet(live_name,(double)TimeGMT());\n'],
+ ['OnDeinit keeps the stamp when the EA leaves','   GlobalVariableDel(GoatLiveStampName(ChartID()));\n',''],
+ ['a re-init deletes the stamp','   if(live_reason==REASON_PARAMETERS || live_reason==REASON_CHARTCHANGE || live_reason==REASON_RECOMPILE || live_reason==REASON_ACCOUNT) return;\n',''],
+ ['a cleared stamp still throttles the next','   g_GoatLiveStamped=false;\n  }\n// B58:end chart-reads','  }\n// B58:end chart-reads'],
  ['the open-chart walk is unbounded','cidg_c>=0 && cidg_walked<GOAT_CID_CHART_WALK_MAX;','cidg_c>=0;'],
  // B47 item 2: claim heartbeat expiry.
  ['claims never expire','return(cidg_age>GOAT_CID_CLAIM_STALE_SEC ? GOAT_CID_CLAIM_STALE : GOAT_CID_CLAIM_FRESH);','return GOAT_CID_CLAIM_FRESH;'],

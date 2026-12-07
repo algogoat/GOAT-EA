@@ -61,12 +61,20 @@ const G={
  heartbeat:bodyOf(main,'void GoatCidGuardHeartbeat(void)'),
  touch:bodyOf(main,'void GoatCidDailyTouch(void)'),   // B49a (B48)
  addFrozen:bodyOf(main,'bool GoatCidGuardAddFrozen(const int cidg_dir,const int cidg_level)'),
+ // B58 chart-reads (GOAT-EA#394): a chart's liveness is its own temporary GV stamp, never ChartGetString.
+ liveName:bodyOf(main,'string GoatLiveStampName(const long live_chart)'),
+ liveTouch:bodyOf(main,'void GoatLiveStampTouch(void)'),
+ liveFresh:bodyOf(main,'bool GoatLiveStampFresh(const long live_chart)'),
+ liveClear:bodyOf(main,'void GoatLiveStampClear(const int live_reason)'),
 };
 const ENTRY=bodyOf(main,'bool DashboardEntryAllowed(const int op)');
 const TRADE=bodyOf(main,'bool DashboardTradeAllowed(const int op)');
 // Every GOAT_CID_* define (B46 cadence, B47 thresholds and claim states), named as in the source.
 const DEFS=Object.fromEntries([...main.matchAll(/^#define (GOAT_CID_\w+)\s+(\d+)/gm)].map(m=>[m[1],Number(m[2])]));
 const RECHECK=DEFS.GOAT_CID_GUARD_RECHECK_MS;assert.equal(RECHECK,5000);
+// B58 chart-reads: the stamp cadence, and MT5's deinit reasons (the MQL5 reference's values).
+const LIVE_MS=Number((main.match(/^#define GOAT_LIVE_STAMP_MS\s+(\d+)/m)||[])[1]);assert.equal(LIVE_MS,1000);
+const REASONS={REASON_PROGRAM:0,REASON_REMOVE:1,REASON_RECOMPILE:2,REASON_CHARTCHANGE:3,REASON_CHARTCLOSE:4,REASON_PARAMETERS:5,REASON_ACCOUNT:6,REASON_TEMPLATE:7,REASON_INITFAILED:8,REASON_CLOSE:9};
 assert.deepEqual([DEFS.GOAT_CID_CLAIM_HEARTBEAT_MS,DEFS.GOAT_CID_CLAIM_STALE_SEC,DEFS.GOAT_CID_CLAIM_FUTURE_SEC,DEFS.GOAT_CID_ADD_RECHECK_MS],[5000,180,30,1000]);
 // By-reference outputs: the converted body writes an enclosing variable, handed back through a setter.
 const byRef=(name,args,body,out,init)=>'function '+name+'('+args.join(',')+',__o){let '+out+'='+init+';const __r=(()=>{'+js(body)+'})();__o('+out+');return __r;}\n';
@@ -82,6 +90,10 @@ const code=
  +byRef('GoatCidGuardClaimRead',['cidg_magic','cidg_symbol'],G.claimRead,'cidg_owner','""')
  +fn('GoatCidGuardClaimState',['cidg_state'],G.claimState)
  +fn('GoatCidGuardClaim',['cidg_terminal','cidg_force'],refArgs(G.claim))
+ // B58 chart-reads: the bool GlobalVariableGet(name,&value) overload becomes a setter callback, as for the B48 touch.
+ +fn('GoatLiveStampName',['live_chart'],G.liveName)+fn('GoatLiveStampTouch',[],G.liveTouch)
+ +fn('GoatLiveStampFresh',['live_chart'],G.liveFresh.replace(/GlobalVariableGet\((\w+),(\w+)\)/g,'GlobalVariableGetRef($1,v=>$2=v)'))
+ +fn('GoatLiveStampClear',['live_reason'],G.liveClear)
  +fn('GoatCidGuardLiveCharts',['cidg_live'],G.liveCharts)
  +byRef('GoatCidGuardOrphan',['cidg_magic','cidg_comment','cidg_mapped','cidg_known','cidg_terminal'],refArgs(G.orphan),'cidg_claim','0')
  // The detail is a by-reference output: the converted body writes the enclosing cidg_detail.
@@ -100,7 +112,11 @@ const DATA_B='C:\\Users\\Administrator\\AppData\\Roaming\\MetaQuotes\\Terminal\\
 const CHART=128604373052183041n,OTHER_CHART=128604373052183077n,LOGIN=3000107825;
 const GMT0=1792050000;   // a TimeGMT() on 2026-10-15
 // One account (positions and orders), one PC (Common\Files, one clock); each terminal has its own GlobalVariables
-// and charts. A chart is {id, expert}: the open chart walk (ChartFirst/ChartNext) and CHART_EXPERT_NAME.
+// and charts. A chart is {id, expert}: the open chart walk (ChartFirst/ChartNext) and whether a GOAT EA runs on it.
+// B58 chart-reads: the guard no longer asks the chart (ChartGetString throws here); it reads the chart's own liveness
+// stamp, GOAT.LIVE.<id>. This chart's stamp is a real GV that the production code writes; another chart with an EA on
+// it stamps through its own heartbeat, modelled as TimeGMT() minus its stampAge (0 = it stamped just now; null = it
+// never stamped). A chart with expert '' has no stamp: its EA left and OnDeinit deleted it.
 function account(){return {positions:[],orders:[],common:new Map(),clock:{gmt:GMT0},locked:new Set()};}
 function terminal({acct=account(),gv=new Map(),login=LOGIN,dataPath=DATA_A,chart=CHART,symbol='EURUSD',magic=0,tester=false,mode=0,strat='Trend',
   charts=[{id:CHART,expert:'GOAT V1.49'},{id:OTHER_CHART,expert:'GOAT V1.49'}]}={}){
@@ -118,17 +134,24 @@ function terminal({acct=account(),gv=new Map(),login=LOGIN,dataPath=DATA_A,chart
   // B49a (B48): wipeAfterCheck deletes the named record right after GlobalVariableCheck answers (a dashboard reset
   // between the check and the read); GlobalVariableGetRef is the bool GlobalVariableGet(name,&value) overload.
   GlobalVariableCheck:k=>{const has=gv.has(k);if(c.wipeAfterCheck===k){gv.delete(k);c.wipeAfterCheck=null;}return has;},wipeAfterCheck:null,
-  GlobalVariableGetRef:(k,set)=>{if(!gv.has(k))return false;set(gv.get(k));return true;},
+  GlobalVariableGetRef:(k,set)=>{if(gv.has(k)){set(gv.get(k));return true;}
+   const s=String(k).match(/^GOAT\.LIVE\.(\d+)$/),x=s&&c.charts.find(x=>String(x.id)===s[1]&&x.id!==chart);   // B58: another chart's heartbeat
+   if(x&&x.expert!==''&&x.stampAge!==null){set(acct.clock.gmt-(x.stampAge||0));return true;}
+   return false;},
   GlobalVariablesFlush:()=>{reads.gvFlush=(reads.gvFlush||0)+1;},
   // B49a (B48): every write is counted; gvSetFails makes the terminal refuse writes (GlobalVariableSet returns 0).
-  GlobalVariableSet:(k,v)=>{reads.gvSet=(reads.gvSet||0)+1;if(c.gvSetFails)return 0;gv.set(k,Number(v));return 1;},gvSetFails:false,
+  // B58 chart-reads: liveness stamp writes are counted apart (reads.liveSet), so the record-write counts stay exact.
+  GlobalVariableSet:(k,v)=>{if(String(k).startsWith('GOAT.LIVE.'))reads.liveSet=(reads.liveSet||0)+1;else reads.gvSet=(reads.gvSet||0)+1;
+   if(c.gvSetFails)return 0;gv.set(k,Number(v));return 1;},gvSetFails:false,
+  GlobalVariableTemp:k=>{reads.liveTemp=(reads.liveTemp||0)+1;if(gv.has(k))return false;gv.set(k,0);c.temps.add(k);return true;},temps:new Set(),
+  GlobalVariableDel:k=>{c.temps.delete(k);return gv.delete(k);},...REASONS,GOAT_LIVE_STAMP_MS:LIVE_MS,g_GoatLiveStamped:false,g_GoatLiveStampedMs:0,
   GetLastError:()=>4501,TIME_DATE:1,
   TimeToString:(t,f)=>{assert.equal(f,1);return new Date(Number(t)*1000).toISOString().slice(0,10).replace(/-/g,'.');},
   g_GoatCidTouchedDay:0,g_GoatCidTouchFailedMs:0,g_GoatCidTouchFailed:false,
   Symbol:()=>symbol,ChartID:()=>chart,charts,CHART_EXPERT_NAME:31,
   ChartFirst:()=>c.charts.length?c.charts[0].id:-1n,
   ChartNext:id=>{const i=c.charts.findIndex(x=>x.id===id);return i>=0&&i+1<c.charts.length?c.charts[i+1].id:-1n;},
-  ChartGetString:(id,k)=>{assert.equal(k,31);const x=c.charts.find(x=>x.id===id);return x?x.expert:'';},
+  ChartGetString:()=>{throw new Error('B58 chart-reads: ChartGetString is never called (GOAT-EA#394)');},
   TimeGMT:()=>acct.clock.gmt,
   POSITION_SYMBOL:11,POSITION_COMMENT:12,POSITION_MAGIC:13,ORDER_SYMBOL:21,ORDER_COMMENT:22,ORDER_MAGIC:23,
   PositionsTotal:()=>acct.positions.length,PositionGetTicket:i=>{c.selP=acct.positions[i];return c.selP.ticket;},
@@ -333,7 +356,7 @@ const claimPath=(t,m)=>t.c.GoatCidGuardClaimPath(m,'EURUSD');
 const addLogs=t=>t.logs.filter(l=>l.startsWith('GOAT CID guard v1: add_frozen='));
 
 // 8. Stale CID records no longer mask an orphan. A record maps its magic only while its chart is open in this terminal
-// with an EA on it (ChartFirst/ChartNext, compared as the truncated id the record stores).
+// with an EA on it (ChartFirst/ChartNext, compared as the truncated id the record stores; B58: a fresh liveness stamp).
 {const closed=terminal({magic:M,charts:[{id:CHART,expert:'GOAT V1.49'}]});closed.record(O,'EURUSD',OTHER_CHART);closed.acct.positions=[pos(501,O)];
  assert.equal(closed.entry(0),false,'the record\'s chart was closed with trades open: refused');
  assert.equal(closed.c.g_GoatCidGuardDetail,'orphan_magics='+O+' positions=501 orders=none stale_records='+O);
@@ -488,6 +511,52 @@ const addLogs=t=>t.logs.filter(l=>l.startsWith('GOAT CID guard v1: add_frozen=')
  assert.equal((main.match(/\bGoatCidDailyTouch\(/g)||[]).length,2,'GoatCidDailyTouch: defined once, called once (the heartbeat)');
  assert.equal((main.match(/\bGoatCidGuardHeartbeat\(\);/g)||[]).length,1,'the heartbeat: called once');
  assert.ok(bodyOf(main,'void GoatTimerBody(void)').includes('GoatCidGuardHeartbeat();'),'from the timer');
+ ok();}
+
+// 14. B58 chart-reads (GOAT-EA#394; Claude-Mac goatai#2943 7469552948 item 1): the walk never waits on the terminal's main
+// thread. A chart is live when its own GOAT.LIVE.<id> stamp (TimeGMT) is no older than GOAT_CID_CLAIM_STALE_SEC and no
+// further ahead than GOAT_CID_CLAIM_FUTURE_SEC, the claim file's bounds; ChartGetString is never called (it throws here).
+{const S=DEFS.GOAT_CID_CLAIM_STALE_SEC,F=DEFS.GOAT_CID_CLAIM_FUTURE_SEC,stamp=id=>'GOAT.LIVE.'+String(id);
+ assert.equal(S,180);assert.equal(F,30);
+ // 14a. A sibling that stopped stamping (hung in a call, or its EA ended without OnDeinit) maps its record until the
+ // bound and not after: its positions then count as orphans and new sequences here are refused.
+ for(const [age,live] of [[0,true],[S,true],[S+1,false],[-F,true],[-F-1,false],[null,false]]){
+  const t=terminal({magic:M,charts:[{id:CHART,expert:'GOAT V1.49'},{id:OTHER_CHART,expert:'GOAT V1.49',stampAge:age}]});
+  t.record(O,'EURUSD',OTHER_CHART);t.acct.positions=[pos(501,O)];
+  assert.equal(t.entry(0),live,'sibling stamp age '+age+(live?': live, its record maps':': not live, refused'));
+  if(!live)assert.equal(t.c.g_GoatCidGuardDetail,'orphan_magics='+O+' positions=501 orders=none stale_records='+O,'age '+age);
+ }
+ // 14b. The evaluation stamps this chart first (TimeGMT, a temporary GV), so an entry decision needs no heartbeat.
+ {const t=terminal({magic:M});assert.equal(t.entry(0),true);
+  assert.equal(t.gv.get(stamp(CHART)),GMT0,'this chart stamped with TimeGMT()');assert.ok(t.c.temps.has(stamp(CHART)),'as a temporary GV');
+  assert.equal(t.reads.liveSet,1);assert.equal(t.reads.liveTemp,1);
+  // At most once a second, whoever asks (the evaluation or the heartbeat).
+  t.c.now+=LIVE_MS-1;t.acct.clock.gmt+=1;t.c.GoatCidGuardRefuses(true);t.c.GoatCidGuardHeartbeat();assert.equal(t.reads.liveSet,1,'not within 1 s');
+  t.c.now+=1;t.c.GoatCidGuardHeartbeat();assert.equal(t.reads.liveSet,2,'again at 1 s');assert.equal(t.gv.get(stamp(CHART)),GMT0+1);
+  assert.equal(t.reads.liveTemp,1,'created once; later stamps only set it');
+  // A refused write is retried at the next call, not a second later.
+  t.c.gvSetFails=true;t.c.now+=LIVE_MS;t.c.GoatLiveStampTouch();t.c.gvSetFails=false;t.c.GoatLiveStampTouch();assert.equal(t.reads.liveSet,4);}
+ // 14c. The timer heartbeat stamps a live trading chart; never the tester, a batch or dashboard chart, or magic 0.
+ {const t=terminal({magic:M});t.c.GoatCidGuardHeartbeat();assert.equal(t.gv.get(stamp(CHART)),GMT0);assert.equal(t.reads.liveSet,1);
+  for(const opts of [{tester:true,magic:M},{mode:6,magic:M},{mode:7,magic:M},{magic:0}]){
+   const x=terminal(opts);x.c.GoatCidGuardHeartbeat();x.c.GoatCidGuardRefuses(true);
+   assert.equal(x.reads.liveSet||0,0,JSON.stringify(opts));assert.equal(x.gv.has(stamp(CHART)),false,JSON.stringify(opts));}}
+ // 14d. OnDeinit: the stamp goes when the EA leaves the chart; a re-init on the same chart keeps it.
+ for(const [reason,kept] of [['REASON_REMOVE',false],['REASON_CHARTCLOSE',false],['REASON_TEMPLATE',false],['REASON_PROGRAM',false],
+   ['REASON_INITFAILED',false],['REASON_CLOSE',false],['REASON_PARAMETERS',true],['REASON_CHARTCHANGE',true],['REASON_RECOMPILE',true],['REASON_ACCOUNT',true]]){
+  const t=terminal({magic:M});t.c.GoatCidGuardHeartbeat();t.c.GoatLiveStampClear(REASONS[reason]);
+  assert.equal(t.gv.has(stamp(CHART)),kept,reason);
+  if(!kept){t.c.now+=1;t.c.GoatLiveStampTouch();assert.equal(t.gv.get(stamp(CHART)),GMT0,reason+': the next stamp is not throttled by the old one');}
+ }
+ // 14e. Where it runs: the stamp before the walk in the evaluation, in the heartbeat, and the clear in OnDeinit; the walk
+ // reads the stamp; the direction guard reads its owner the same way (GOAT_LIVE_STAMPS, defined before its include).
+ assert.ok(G.evaluate.includes('   GoatLiveStampTouch(); // B58 chart-reads')&&G.evaluate.indexOf('GoatLiveStampTouch()')<G.evaluate.indexOf('GoatCidGuardLiveCharts(cidg_live)'));
+ assert.ok(G.heartbeat.includes('   GoatLiveStampTouch(); // B58 chart-reads'));
+ assert.ok(bodyOf(main,'void OnDeinit(const int reason)').includes('   GoatLiveStampClear(reason); // B58 chart-reads'));
+ assert.ok(G.liveCharts.includes('if(!GoatLiveStampFresh(cidg_c)) continue;')&&!/ChartGetString|ChartGetInteger|ObjectGet/.test(G.liveCharts.replace(/\/\/[^\n]*/g,'')),'the walk reads no chart (comments aside)');
+ const dg=read('GOAT_DirectionGuard.mqh'),owner=bodyOf(dg,'bool GuardOwnerAlive(const double token)');
+ assert.ok(/#ifdef GOAT_LIVE_STAMPS[^\n]*\n\s*if\(chart==chart_id\) return GoatLiveStampFresh\(chart\);[^\n]*\n#else/.test(owner),'the owner read is the stamp under GOAT_LIVE_STAMPS');
+ assert.ok(main.indexOf('#define GOAT_LIVE_STAMPS')>=0&&main.indexOf('#define GOAT_LIVE_STAMPS')<main.indexOf('#include \"GOAT_DirectionGuard.mqh\"'),'defined before the include');
  ok();}
 
 console.log(JSON.stringify({passed,test:'cid_guard',productionFunctions:Object.keys(G).map(k=>'GoatCidGuard.'+k).concat(['DashboardEntryAllowed','DashboardTradeAllowed','GoatChildMagicSalt','GoatParseChildGVName','GoatTruncateCidValue','GoatChildGVName','GoatTickBody add branch'])}));

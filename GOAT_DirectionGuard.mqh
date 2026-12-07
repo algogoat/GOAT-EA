@@ -140,6 +140,17 @@ void GoatDirectionGuardStaleOwner(const int direction,const double owner)
          " on chart "+IntegerToString(chart_id)+(stamped ? ", last stamp "+IntegerToString(age)+" s ago" : ", no stamp")+
          "; blocked until that chart closes or the terminal restarts");
   }
+// The check runs for every direction lock another chart holds, whatever state this chart shows (Codex goatai#2943
+// 7471323147): a position, a trade or a request of this chart's own in that direction never hides a stuck lock. A lock
+// this chart holds, a released one and one whose owner chart closed with nothing pending (the next claim takes it) are
+// not stuck.
+void GoatDirectionGuardStaleHeld(const int direction)
+  {
+   double owner=GuardStoreRead(g_direction_guard_keys[direction]);
+   if(owner<=0.0 || owner==g_direction_guard_token) return;
+   if(!GuardOwnerAlive(owner) && !GuardOwnerPending(owner,direction)) return;
+   GoatDirectionGuardStaleOwner(direction,owner);
+  }
 #endif
 // B58:end chart-reads
 bool GuardActualExposure(const int direction)
@@ -312,10 +323,10 @@ void GoatDirectionGuardPublish(const bool buy_traded,const bool sell_traded)
         {
          double owner=GuardStoreRead(g_direction_guard_keys[direction]);
          if(owner>0.0 && (GuardOwnerAlive(owner) || GuardOwnerPending(owner,direction))) state=2;
-#ifdef GOAT_LIVE_STAMPS // B58 chart-reads: a blocked direction whose owner stopped stamping is printed (Claude-Mac goatai#2943 7470966124)
-         if(state==2) GoatDirectionGuardStaleOwner(direction,owner); // B58 chart-reads
-#endif // B58 chart-reads
         }
+#ifdef GOAT_LIVE_STAMPS // B58 chart-reads: a lock another chart holds is checked for a stopped owner, whatever state this chart shows (Codex goatai#2943 7471323147)
+      GoatDirectionGuardStaleHeld(direction); // B58 chart-reads
+#endif // B58 chart-reads
       GlobalVariableSet(GoatChildGVName(MAGIC1,_Symbol,direction==OP_BUY ? "DGB" : "DGS"),(double)state);
      }
    GlobalVariableSet(GoatChildGVName(MAGIC1,_Symbol,"DGT"),g_direction_guard_token);

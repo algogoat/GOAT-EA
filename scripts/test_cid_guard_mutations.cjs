@@ -30,7 +30,12 @@ const MUTANTS=[
  ["the stale-owner line prints on every call","   if(g_direction_guard_stale_printed[direction]>0 && now-g_direction_guard_stale_printed[direction]<3600) return;\n","   ;\n","GOAT_DirectionGuard.mqh"],
  ["the stale-owner bound reads one second late","   if(stamped && age<=GOAT_DG_STALE_OWNER_SEC) return;\n","   if(stamped && age<=GOAT_DG_STALE_OWNER_SEC+1) return;\n","GOAT_DirectionGuard.mqh"],
  ["an owner with no stamp is never printed","   if(stamped && age<=GOAT_DG_STALE_OWNER_SEC) return;\n","   if(!stamped || age<=GOAT_DG_STALE_OWNER_SEC) return;\n","GOAT_DirectionGuard.mqh"],
- ["the publisher never prints a stale owner","         if(state==2) GoatDirectionGuardStaleOwner(direction,owner); // B58 chart-reads\n","         // removed\n","GOAT_DirectionGuard.mqh"],
+ ["the publisher never checks a held lock","      GoatDirectionGuardStaleHeld(direction); // B58 chart-reads\n","      // removed\n","GOAT_DirectionGuard.mqh"],
+ // Codex goatai#2943 7471323147: the check must not depend on the state shown, nor print a lock that is not stuck.
+ ["the publisher checks a held lock only when it shows blocked (the first cut)","      GoatDirectionGuardStaleHeld(direction); // B58 chart-reads\n","      if(state==2) GoatDirectionGuardStaleHeld(direction); // B58 chart-reads\n","GOAT_DirectionGuard.mqh"],
+ ["a lock this chart holds is checked","   if(owner<=0.0 || owner==g_direction_guard_token) return;\n","   if(owner<=0.0) return;\n","GOAT_DirectionGuard.mqh"],
+ ["a lock whose owner chart closed with nothing pending is printed","   if(!GuardOwnerAlive(owner) && !GuardOwnerPending(owner,direction)) return;\n","   ;\n","GOAT_DirectionGuard.mqh"],
+ ["a lock held only by a pending request of a closed owner is not printed","   if(!GuardOwnerAlive(owner) && !GuardOwnerPending(owner,direction)) return;\n","   if(!GuardOwnerAlive(owner)) return;\n","GOAT_DirectionGuard.mqh"],
  ['the direction guard frees a lock whose owner chart is open but has no stamp','      if(chart==chart_id) return true; // B58 chart-reads: never reclaimed on a stamp (Claude-Mac goatai#2943 7470482212)\n','      if(chart==chart_id) return GlobalVariableCheck("GOAT.LIVE."+IntegerToString(chart));\n','GOAT_DirectionGuard.mqh'],
  ['a refused stamp write counts as stamped','   if(GlobalVariableSet(live_name,(double)TimeGMT())==0) return;\n','   GlobalVariableSet(live_name,(double)TimeGMT());\n'],
  ['OnDeinit keeps the stamp when the EA leaves','   GlobalVariableDel(GoatLiveStampName(ChartID()));\n',''],

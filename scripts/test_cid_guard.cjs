@@ -659,10 +659,42 @@ const addLogs=t=>t.logs.filter(l=>l.startsWith('GOAT CID guard v1: add_frozen=')
     c.now+=1;c.GoatDirectionGuardStaleOwner(0,1);assert.equal(c.lines.length,3,'an hour later: again');}
    {const c=mk();c.GoatDirectionGuardStaleOwner(0,1);assert.equal(c.lines.length,1,'no stamp: one line');assert.match(c.lines[0],/ on chart \d+, no stamp; /);}
    {const c=mk();c.gv.delete('GOAT.DG2.O.1.L');c.GoatDirectionGuardStaleOwner(0,1);assert.equal(c.lines.length,0,'the owner\'s record unreadable: silent');}
-   // The publisher calls it for each direction it reports blocked, under GOAT_LIVE_STAMPS only (the tester returns first).
-   const pub=bodyOf(dg,'void GoatDirectionGuardPublish(const bool buy_traded,const bool sell_traded)').replace(/\r\n/g,'\n');
-   assert.ok(/^   if\(MQLInfoInteger\(MQL_TESTER\)\) return;/m.test(pub),'the tester never publishes');
-   assert.ok(/state=2;\n#ifdef GOAT_LIVE_STAMPS[^\n]*\n\s*if\(state==2\) GoatDirectionGuardStaleOwner\(direction,owner\);[^\n]*\n#endif/.test(pub),'the publisher prints a blocked direction\'s stale owner');}}
+   // The publisher checks every direction another chart holds, whatever state it shows (Codex goatai#2943 7471323147: the
+   // first cut checked only the blocked-display branch, so a position, a trade or a durable request of the chart's own in
+   // that direction hid the stuck lock). The production GoatDirectionGuardPublish, GoatDirectionGuardStaleHeld,
+   // GuardStoreRead, GuardOwnerAlive and GuardOwnerPending run on chart B (token 2); A (token 1) holds Buy, A's chart is
+   // open and its stamp is one second past the bound unless a case says otherwise. Each publish is one call per direction.
+   assert.ok(/^   if\(MQLInfoInteger\(MQL_TESTER\)\) return;/m.test(bodyOf(dg,'void GoatDirectionGuardPublish(const bool buy_traded,const bool sell_traded)')),'the tester never publishes');
+   const pubText=dg.replace(/^#ifdef GOAT_LIVE_STAMPS[^\n]*\n/gm,'').replace(/^#endif[^\n]*\n/gm,'');   // main defines GOAT_LIVE_STAMPS
+   const pubCode=code+part(live,'double GuardStoreRead(const string key)','GuardStoreRead',['key'])
+    +part(live,'bool GuardOwnerPending(const double token,const int direction)','GuardOwnerPending',['token','direction'])
+    +part(live,'bool GuardOwnerAlive(const double token)','GuardOwnerAlive',['token'])
+    +part(live,'void GoatDirectionGuardStaleHeld(const int direction)','GoatDirectionGuardStaleHeld',['direction'])
+    +part(pubText,'void GoatDirectionGuardPublish(const bool buy_traded,const bool sell_traded)','GoatDirectionGuardPublish',['buy_traded','sell_traded']);
+   const publish=({exposure=[false,false],durable=[false,false],held=[false,false],traded=[false,false],lock=1,stamp=GMT0-STALE-1,charts=[A_ID,B_ID],pendingA=0,tester=false}={})=>{
+    const g=new Map([[KB,lock],['GOAT.DG2.K.S',0]]);
+    for(const [id,token] of [[A_ID,1],[B_ID,2]]){g.set('GOAT.DG2.O.'+token+'.H',0);g.set('GOAT.DG2.O.'+token+'.L',id);g.set('GOAT.DG2.O.'+token+'.PS',0);g.set('GOAT.DG2.C.'+id,token);}
+    g.set('GOAT.DG2.O.1.PB',pendingA);g.set('GOAT.DG2.O.2.PB',0);if(stamp!==null)g.set('GOAT.LIVE.'+A_ID,stamp);
+    const c={OP_BUY:0,OP_SELL:1,_Symbol:'EURCAD',MAGIC1:7,MQL_TESTER:1,lines:[],states:{},TimeGMT:()=>GMT0,TimeCurrent:()=>GMT0,Print:s=>c.lines.push(s),
+     DoubleToString:v=>String(v),IntegerToString:v=>String(v),GOAT_DG_STALE_OWNER_SEC:STALE,g_direction_guard_stale_printed:[0,0],
+     MQLInfoInteger:()=>tester,DashboardExposurePolicyMode:1,GOAT_EXPOSURE_SYMBOL_DIRECTION:1,GoatDirectionGuardInit:()=>true,
+     GoatChildGVName:(m,s,n)=>'GOAT.P.'+m+'.'+s+'.'+n,GlobalVariableSet:(k,v)=>{const m=/\.(DG[BS])$/.exec(k);if(m)c.states[m[1]]=v;return 1;},
+     GlobalVariableGetRef:(k,set)=>{if(!g.has(k))return false;set(g.get(k));return true;},
+     ChartFirst:()=>charts.length?charts[0]:-1,ChartNext:x=>{const i=charts.indexOf(x);return i>=0&&i+1<charts.length?charts[i+1]:-1;},
+     ChartGetString:()=>{throw new Error('B58 chart-reads: ChartGetString is never called (GOAT-EA#394)');},
+     GoatGuardDurablePending:d=>durable[d],GuardActualExposure:d=>exposure[d],
+     g_direction_guard_token:2,g_direction_guard_keys:[KB,'GOAT.DG2.K.S'],g_direction_guard_held:held};
+    vm.runInNewContext(pubCode,c);c.GoatDirectionGuardPublish(traded[0],traded[1]);return c;};
+   const LINE='GOAT DG stale owner: EURCAD Buy lock held by token 1 on chart '+A_ID+', last stamp '+(STALE+1)+' s ago; blocked until that chart closes or the terminal restarts';
+   for(const [label,opts,state] of [['flat: shown blocked',{},2],['a position of its own: shown blocked by exposure',{exposure:[true,false]},2],
+     ['a durable request of its own: shown uncertain',{durable:[true,false]},3],['a running sequence of its own: shown existing',{traded:[true,false]},4]]){
+    const c=publish(opts);assert.equal(c.states.DGB,state,label+': the Buy state shown');assert.equal(c.states.DGS,0,label+': Sell is free');
+    assert.deepEqual(c.lines,[LINE],label+': one stale-owner line for A\'s Buy lock, none for Sell');}
+   for(const [label,opts] of [['A\'s stamp at the bound',{stamp:GMT0-STALE}],['the lock is this chart\'s own',{lock:2,held:[true,false]}],['the lock is released',{lock:0}],
+     ['A\'s chart closed with nothing pending (the next claim takes the lock)',{charts:[B_ID]}],['the tester',{tester:true}]])
+    assert.deepEqual(publish(opts).lines,[],label+': silent');
+   {const c=publish({charts:[B_ID],pendingA:1,stamp:null});assert.equal(c.states.DGB,2,'A\'s chart closed, its request pending: Buy blocked');
+    assert.deepEqual(c.lines,['GOAT DG stale owner: EURCAD Buy lock held by token 1 on chart '+A_ID+', no stamp; blocked until that chart closes or the terminal restarts'],'A\'s chart closed, its request pending: one line');}}}
  ok();}
 
 console.log(JSON.stringify({passed,test:'cid_guard',productionFunctions:Object.keys(G).map(k=>'GoatCidGuard.'+k).concat(['DashboardEntryAllowed','DashboardTradeAllowed','GoatChildMagicSalt','GoatParseChildGVName','GoatTruncateCidValue','GoatChildGVName','GoatTickBody add branch'])}));

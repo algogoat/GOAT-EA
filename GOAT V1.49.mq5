@@ -8690,12 +8690,15 @@ bool GoatEmaBuffersReady(const int shift)
 // has (GoatSignalBufferReady: NEUTRAL, or B49b's reuse of the values it holds from the same indicator; GoatBrkATR: 0;
 // GoatSingleOpen: refused, "no ATR on the closed bar"; GetSize: GoatAtrUnavailable while ATR_Buf is empty). Once a second
 // OnTimer asks each cold handle GoatWarmReady (probe pass 5: BarsCalculated never waits with the main thread held, 4 us at
-// most). Ready, the handle goes back into its slot, with one log line, and the roots copy it as before.
+// most; passes 6 and 6c: nor do Bars, the readiness copies or a copy of the deepest bar, on built series of every kind: no
+// call reached 100 ms in six 700 ms holds). Ready, the handle goes back into its slot, with one log line, and the roots copy
+// it as before.
 // A live re-init keeps EA globals, the roots' caches too (Codex 7477916053 item 3): GoatWarmBind frees a slot's cache when
 // the indicator behind it changed (symbol, timeframe, inputs, made or not), so a failed copy never reuses another
 // indicator's values; an unchanged indicator keeps them (B49b's reuse). The cold list is released at the top of OnInit,
-// before any handle is made (item 1: MT5 hands back the same handle for an identical indicator, so a release after the new
-// handles are made could release one of them).
+// before any handle is made (item 1: MT5 hands back the same handle for an identical indicator; probe pass 6 found it counts
+// references (after one release the other request's handle kept calculating), so either order keeps this init's handles;
+// releasing first does not rely on that count).
 // Never in the tester, never with the switch off: the list stays empty, no slot or cache changes, and OnInit, OnTimer and
 // every root copy are B57's.
 #define GOAT_WARM_POLL_MS 30000

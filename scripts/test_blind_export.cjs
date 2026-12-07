@@ -176,8 +176,9 @@ const midnight=t=>t-t%DAY;
   ['empty ARF',good.replace('ARF:0.456','ARF:')],['empty file','']]) {assert.equal(read(text)[0],false,label);}
  ok();}
 // 5) Wiring.
-{const lastInput=[...main.matchAll(/^\s*(?:input|sinput)\s+\w+\s+(\w+)/gm)].at(-1);
- assert.equal(lastInput[1],'BlindExport','BlindExport is the last input of the entrypoint (after Studio_MonitorRunPath)');
+{const lastInputs=[...main.matchAll(/^\s*(?:input|sinput)\s+\w+\s+(\w+)/gm)].slice(-2).map(m=>m[1]);
+ // B58 headless (scripts/test_b58_no_drift.cjs section 8): Chart_Headless, the live chart's display switch, is appended after it.
+ assert.deepEqual(lastInputs,['BlindExport','Chart_Headless'],'BlindExport is the last input of the entrypoint before B58\'s Chart_Headless (after Studio_MonitorRunPath)');
  assert.match(main,/sinput string Studio_MonitorRunPath="";[^\n]*\n\/\/[^\n]*\ninput bool BlindExport=false;/);
  assert.ok(!/BlindExport/.test(unit(header,'void WriteSet(string desc)')),'WriteSet never writes it');
  assert.ok(!/BlindExport/.test(header),'the input header (contract pin) is unchanged by it');

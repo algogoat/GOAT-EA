@@ -101,7 +101,9 @@ const GRID_BREAKOUT=(()=>{const rows=parse(raw['b54-axes/brk-nbar-ends.set'],'br
 // The gate for one tree source (files55) over the given files: a list of problems, empty when it passes.
 function gate(files55,names,stats){
  const problems=[];
- const inputs55=inputsOf(files55),set54=new Set(INPUTS54),set55=new Set(inputs55);
+ // B58 headless: Chart_Headless, the live chart's display switch, is the last input (after BlindExport) and never in a SET.
+ // It is set aside only in that place, so B55's order check is otherwise unchanged (the python gate's LATER_RUNTIME_PINS).
+ const all55=inputsOf(files55),inputs55=all55.at(-1)==='Chart_Headless'?all55.slice(0,-1):all55,set54=new Set(INPUTS54),set55=new Set(inputs55);
  // The header's inputs come first and the entrypoint's own (Studio_*, BlindExport, ...) after them, so the switch sits right
  // after B54's last header input (ORB_Max_Range_ATR) and before the entrypoint's.
  const at=inputs55.indexOf(NAMES[0]);

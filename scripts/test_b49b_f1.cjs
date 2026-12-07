@@ -399,7 +399,7 @@ const PATH='GOAT\\State\\907113355\\1843920117_EURUSD.txt';
 {// Claude-Mac #284 P3: a manage-only row stays "Managing only" through every ack and heartbeat. DashboardBusSendStatus
  // sends it in place of any other status (the heartbeat's "Active"/"Paused", an ack's "Paused"/"Active", a guard
  // status) while manage-only; Offline (deinit) and Close Failed still show; otherwise B49a's exactly.
- const send=(state,status)=>{const sent=[];const c={...K,g_GoatManageOnly:state,Mode_Operation:0,Operation_Batch:6,Operation_Dash:7,
+ const send=(state,status,headless=false)=>{const sent=[];const c={...K,g_GoatManageOnly:state,Mode_Operation:0,Operation_Batch:6,Operation_Dash:7,GoatChartHeadless:()=>headless,
   MQLInfoInteger:()=>0,GlobalVariableCheck:()=>true,GlobalVariableGet:()=>555,ChartID:()=>131,Symbol:()=>'EURUSD',GOAT_EVENT_CHILD_STATUS:9,
   EventChartCustom:(cid,ev,magic,chart,text)=>{sent.push([cid,ev,magic,chart,text]);return true;}};
   vm.createContext(c);vm.runInContext(fn('DashboardBusSendStatus',['status'],bodyOf(main,SIG.sendStatus)),c);c.DashboardBusSendStatus(status);return sent;};
@@ -407,6 +407,10 @@ const PATH='GOAT\\State\\907113355\\1843920117_EURUSD.txt';
   assert.deepEqual(send(NONE,status),[[555,9,1843920117,131,'EURUSD|'+status]],'not manage-only: '+status);
   for(const s of [DOWN,REFUSED,EXPIRED,CRED]) assert.deepEqual(send(s,status),[[555,9,1843920117,131,'EURUSD|Managing only']],status+' while manage-only '+s);}
  for(const status of ['Offline','Close Failed']) assert.deepEqual(send(DOWN,status),[[555,9,1843920117,131,'EURUSD|'+status]],status+' still shows');
+ // B58 headless (Claude-Mac goatai#2943 7470056613): a headless chart sends no status event at all; its heartbeat, P&L, trades
+ // and command acks still travel by GlobalVariables.
+ for(const status of ['Active','Paused','Offline','Close Failed'])for(const s of [NONE,DOWN])
+  assert.deepEqual(send(s,status,true),[],'headless: no status event ('+status+')');
  ok();}
 {// Claude-Mac #284 APPROVE item 5: the dashboard's own writes. A command's start sets the row to Syncing and its ack to
  // Active, Paused or a policy label, before the child's next heartbeat; the row still shows "Managing only" (so it is never

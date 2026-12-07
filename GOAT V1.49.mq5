@@ -7419,7 +7419,6 @@ void GoatTimerBody(void)
     return;
    }
    GoatCidGuardHeartbeat(); // B47: the claim heartbeat (every GOAT_CID_CLAIM_HEARTBEAT_MS; live trading charts only)
-   GoatWarmRecover(); // B58 warm: once a second, a cold handle goes back into its slot when BarsCalculated shows data (an empty list: nothing)
    Seq_Buy.PersistFlush(); Seq_Sell.PersistFlush(); // B49a (F1-lite): the restart record's realized P/L (at most every GOAT_SQ_FLUSH_MS)
    GoatStateFlush(); GoatManageOnlyTimer(); // B49b (F1): the state file when it changed; manage-only's licence retry and its end
    GoatSingleAccountWatch(); // B51 (section 8.4): every second, so a silent feed cannot hide a dropout or a non-demo reading
@@ -7427,6 +7426,7 @@ void GoatTimerBody(void)
    GoatNoTickTimer(); // B49b (F4): exits without a tick (live trading charts only)
    GoatStatusFlush(); // B49b (LAG-A): the feed-age status file (at most every GOAT_STATUS_WRITE_MS; live trading charts only)
    GoatTimingFlush(); // B49b (LAG-T): one timing line a minute
+   GoatWarmRecover(); // B58 warm: once a second, a cold handle goes back into its slot when BarsCalculated shows data (an empty list: nothing)
    if(g_GoatStudioReadOnlyMonitor)
    {
       if(g_GoatStudioWorkerDiagnosticPending)
@@ -8683,9 +8683,9 @@ bool GoatEmaBuffersReady(const int shift)
 // so each root's CopyBuffer fails at once, without touching the series, and the root takes the failed-copy path it already
 // has (GoatSignalBufferReady: NEUTRAL, or B49b's reuse of the values it holds; GoatBrkATR: 0; GoatSingleOpen: refused,
 // "no ATR on the closed bar"; GetSize: GoatAtrUnavailable while ATR_Buf is empty). Once a second OnTimer asks each cold
-// handle BarsCalculated, which reads no series (probe pass 5); when that is above 0 the handle goes back into its slot,
-// with one log line, and the roots copy it as before. Never in the tester, never with the switch off: the list stays
-// empty, no slot changes, and OnInit, OnTimer and every root copy are B57's.
+// handle BarsCalculated (probe pass 5: no wait with the main thread held, 4 us at most, above 0 with no copy). Above 0,
+// the handle goes back into its slot, with one log line, and the roots copy it as before. Never in the tester, never with
+// the switch off: the list stays empty, no slot changes, and OnInit, OnTimer and every root copy are B57's.
 #define GOAT_WARM_POLL_MS 30000
 int    g_GoatWarmColdHandle[];   // the handles OnInit could not warm, out of their slots
 int    g_GoatWarmColdSlot[];     // the slot each one goes back into (GoatWarmSlotSet)

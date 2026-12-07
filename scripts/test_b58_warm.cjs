@@ -283,9 +283,15 @@ ok();
  const makes=ls.map((l,j)=>[j,code(l)]).filter(([j,c])=>j>init&&j<A&&/\b(ATR_MA_handle|ATR_handle|RSI_handle|EMA_handles\[i\]|ADX_handle|BB_handle|MACD_handle|RSI2_handle)\s*=\s*i\w+\s*\(/.test(c)&&fnAt(ls,j)==='OnInit').map(([j])=>j);
  assert.equal(makes.length,10,'OnInit makes the handles on ten lines (ATR twice for each path, six signals)');
  assert.ok(makes.every(j=>j<k),'every handle is made before the warm-up');
- assert.deepEqual([ls[k3-1].trim(),ls[k3+1].trim()],['GoatCidGuardHeartbeat(); // B47: the claim heartbeat (every GOAT_CID_CLAIM_HEARTBEAT_MS; live trading charts only)',
-  'Seq_Buy.PersistFlush(); Seq_Sell.PersistFlush(); // B49a (F1-lite): the restart record\'s realized P/L (at most every GOAT_SQ_FLUSH_MS)'],
-  'the timer body: after the activation-only return and the CID heartbeat, before the trading duties');
+ // After the B49b timing line, before the Studio monitor's branch: test_restart_adopt pins the heartbeat right before the
+ // restart-record flush and test_b49b_f1 the flush right before the state flush, so the line goes after the trading duties.
+ assert.deepEqual([ls[k3-1].trim(),ls[k3+1].trim()],['GoatTimingFlush(); // B49b (LAG-T): one timing line a minute','if(g_GoatStudioReadOnlyMonitor)'],
+  'the timer body: after the activation-only return and the trading duties, before the Studio monitor\'s branch');
+ const timerStart=ls.indexOf('void GoatTimerBody(void)'),returns=[];
+ for(let j=timerStart;j<k3;j++)if(/\breturn\b/.test(code(ls[j])))returns.push(code(ls[j]).trim());
+ assert.ok(timerStart>0&&timerStart<k3,'the recovery line is in GoatTimerBody');
+ assert.deepEqual(returns,['return;'],'one return before it, the activation-only one: every other timer pass reaches the recovery');
+ assert.ok(code(ls[ls.slice(0,k3).lastIndexOf('    return;')-1]).trim()==='GOATDeviceActivationTimer();','and that return is the activation-only one');
  assert.equal(code(unitIn(ls,0,ls.length-1,'void OnTimer(void)')).replace(/\s+/g,'').includes('GoatTimerBody();'),true,'OnTimer runs the timer body (once a second, EventSetTimer(1))');
  assert.equal(code(ls[k3]).trim(),'GoatWarmRecover();','unconditional: an empty list returns at once (section 3)');
  for(const [headless,tester,want] of [[false,0,false],[false,1,false],[true,1,false],[true,0,true]]){

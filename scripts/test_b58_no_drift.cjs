@@ -451,9 +451,9 @@ checks++;
  const outside=addedAt['GOAT V1.49.mq5'].filter(k=>(k<a||k>b)&&/B58 warm/.test(ls[k]));
  assert.deepEqual(outside.map(k=>[ls[k-1],ls[k]]),[['// B49b:end signal-handles',
   '   GoatWarmColdClear(); if(GoatChartHeadless() && !MQLInfoInteger(MQL_TESTER)) GoatWarmHandles(); // B58 warm: on a live headless chart the first copy of every handle the roots read is paid here, not in OnTick/OnTimer (GOAT-EA#396 PR 3)'],
-  ['   GoatCidGuardHeartbeat(); // B47: the claim heartbeat (every GOAT_CID_CLAIM_HEARTBEAT_MS; live trading charts only)',
+  ['   GoatTimingFlush(); // B49b (LAG-T): one timing line a minute',
   '   GoatWarmRecover(); // B58 warm: once a second, a cold handle goes back into its slot when BarsCalculated shows data (an empty list: nothing)']],
-  'outside the block: the OnInit line right after the B49b signal-handle checks, the timer body\'s line right after the CID heartbeat');
+  'outside the block: the OnInit line right after the B49b signal-handle checks, the timer body\'s line right after the B49b timing line');
  const blockAt=[];for(let k=a;k<=b;k++)blockAt.push(k);
  assert.deepEqual(addedAt['GOAT V1.49.mq5'].filter(k=>(k>=a&&k<=b)||/B58 warm/.test(ls[k])),[...outside,...blockAt].sort((x,y)=>x-y),'every block line is added: the block and the call are warm\'s change');
  for(const f of CHANGED.filter(f=>f!=='GOAT V1.49.mq5')) assert.ok(!addedLines[f].some(l=>/B58( |:begin |:end )warm/.test(l)),f+': no warm change');

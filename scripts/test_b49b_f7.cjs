@@ -60,6 +60,7 @@ function moneyContext(sym,fix){
   SYMBOL_POINT:'point',SYMBOL_TRADE_TICK_VALUE:'tv',SYMBOL_TRADE_TICK_SIZE:'ts',SYMBOL_TRADE_CONTRACT_SIZE:'contract',SYMBOL_BID:'bid',SYMBOL_ASK:'ask',
   SYMBOL_TRADE_CALC_MODE:'calc',SYMBOL_CALC_MODE_FOREX:'fx',SYMBOL_CALC_MODE_FOREX_NO_LEVERAGE:'fxnl',SYMBOL_CURRENCY_BASE:'base',SYMBOL_CURRENCY_PROFIT:'quote',
   ACCOUNT_CURRENCY:'acc',AccountInfoString:()=>'USD',MathIsValidNumber:Number.isFinite,
+  GoatChartHeadless:()=>false, // B58: the fallback warning names the currency with the switch off, as B57 (scripts/test_headless_status_only.cjs runs it on)
   SymbolInfoDouble:(s,k)=>k==='contract'?100000:k==='ask'?sym.bid:sym[k],SymbolInfoInteger:(s,k)=>sym[k],SymInfoStr:(s,k)=>sym[k],
   ConvertCurrencyAmount:(amount,from,to)=>from==='JPY'&&to==='USD'?amount/150:0,
   DoubleToString:(v,d)=>Number(v).toFixed(d),Print:(...a)=>c.logs.push(a.join(''))};

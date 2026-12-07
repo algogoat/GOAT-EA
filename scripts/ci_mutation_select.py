@@ -193,7 +193,9 @@ STEP_SEEDS = {
     # B47: the CID guard (B46 + B47) in the EA entrypoint; ~3 s, on shard 1.
     'test_cid_guard_mutations': (
         'scripts/test_cid_guard_mutations.cjs', 'scripts/test_cid_guard.cjs', 'GOAT V1.49.mq5',
-        'GOAT_Inputs_Definitions.mqh'),
+        'GOAT_Inputs_Definitions.mqh',
+        # B58 chart-reads: the step's mutants and tests also cover the direction guard.
+        'GOAT_DirectionGuard.mqh', 'GOAT_DirectionGuardCore.mqh'),
     'test_hunt_board_count_mutations': (
         'scripts/test_hunt_board_count_mutations.py', 'controller/test_hunt_board_count.py',
         'controller/hunt_board_count.py'),

@@ -21,9 +21,9 @@ const js=t=>t.replace(/\/\/.*$/gm,'').replace(/^#ifdef GOAT_PANEL_FAIL_INJECT\n.
  .replace(/\b(?:bool|int|string) (?=\w+=)/g,'let ').replace(/for\(int /g,'for(let ');
 
 // 1) Three tries with a short backoff, a partial panel removed without ExpertRemove, then headless.
-function panel(failures){
+function panel(failures,headless=false){
  const calls=[],sleeps=[],phases=[],prints=[];let made=0;
- const c={EA_Name_generated:'GOAT V1.49',REASON_INITFAILED:8,REASON_PROGRAM:0,ChartID:()=>7,ResetLastError:()=>{},GetLastError:()=>4102,
+ const c={GoatChartHeadless:()=>headless,EA_Name_generated:'GOAT V1.49',REASON_INITFAILED:8,REASON_PROGRAM:0,ChartID:()=>7,ResetLastError:()=>{},GetLastError:()=>4102,
   IntegerToString:String,Sleep:n=>sleeps.push(n),Print:(...a)=>prints.push(a.join('')),GoatDeploymentPhase:(p,t,d,e)=>phases.push([p,d??'',e??0]),
   PanelDialog:{Create:(chart,name)=>{assert.equal(name,'GOAT V1.49');calls.push('create');return ++made>failures;},Destroy:r=>calls.push('destroy:'+r)}};
  vm.createContext(c);
@@ -37,18 +37,24 @@ function panel(failures){
  assert.ok(r.prints.at(-1).includes('panel_unavailable'));ok();}
 {const r=panel(1);assert.deepEqual([r.result,r.calls,r.sleeps],[true,['create','destroy:8','create'],[250]]);ok();}
 {const r=panel(0);assert.deepEqual([r.result,r.calls,r.sleeps,r.phases],[true,['create'],[],[]]);ok();}
+// B58 headless (Claude-Mac goatai#2943 7470056613): a headless chart creates no panel: false at once, with no try, no sleep,
+// no phase and no print (OnInit's panel_unavailable path, B44 item 9).
+{const r=panel(0,true);assert.deepEqual([r.result,r.calls,r.sleeps,r.phases,r.prints],[false,[],[],[],[]]);ok();}
 // 2) OnInit keeps the chart: no INIT_FAILED and no Alert for the panel any more; Run only on a real panel.
 {assert.ok(!main.includes('Alert("Panel GUI creation Failed'));
  assert.match(main,/if\(MAGIC1==0\) \{\n[^\n]*\n       g_GoatPanelUnavailable=!GoatPanelCreate\(EA_Name_generated,x1,y1,x2,y2\);\n       if\(!g_GoatPanelUnavailable\) \{Sleep\(100\); PanelDialog\.Run\(\); Sleep\(100\);\}\n      \}/);
  assert.match(main,/#ifdef GOAT_PANEL_FAIL_INJECT\n      bool panel_made=false;/);
  assert.ok(!/#define GOAT_PANEL_FAIL_INJECT/.test(main),'never defined in a release build');ok();}
 // 3) Headless: SetEdit draws nothing, the news list is skipped, panel chart events and maximize are skipped.
-{const touched=[];const c={FastSpeed_Flag:false,g_GoatPanelUnavailable:true,clrNONE:-1,GetFontName:x=>x};vm.createContext(c);
+{const touched=[];let headless=false;const c={GoatChartHeadless:()=>headless,FastSpeed_Flag:false,g_GoatPanelUnavailable:true,clrNONE:-1,GetFontName:x=>x};vm.createContext(c);
  const setEdit=vm.runInContext('(function(edit1,text,ctext=-1,Fsize=0,cback=-1,cborder=-1,font=0){'+js(unit('bool SetEdit(CEdit &edit1,string text,color ctext=clrNONE,int Fsize=0,color cback=clrNONE,color cborder=clrNONE,ENUM_FONT font=0)'))+'})',c);
  const edit=new Proxy({},{get:(_,k)=>(...a)=>touched.push(k)});
  assert.equal(setEdit(edit,'x',1,2,3,4,5),false);assert.deepEqual(touched,[]);
  c.g_GoatPanelUnavailable=false;assert.equal(setEdit(edit,'x',1),true);assert.deepEqual(touched,['Text','Color']);
- assert.match(unit('void NewsDisplayFunction(bool active,color clrtext)'),/^\s*if\(Mode_News==News_Disabled \|\| g_GoatPanelUnavailable\) return;/);
+ // B58 headless: no panel, so SetEdit touches nothing even when the panel flag says available.
+ headless=true;touched.length=0;assert.equal(setEdit(edit,'x',1),false);assert.deepEqual(touched,[]);headless=false;
+ // B58 headless: its first line returns on a headless chart (no panel list); B44 item 9's line follows, unchanged.
+ assert.match(unit('void NewsDisplayFunction(bool active,color clrtext)'),/^\s*if\(GoatChartHeadless\(\)\) return; \/\/ B58 headless: no panel list\r?\n\s*if\(Mode_News==News_Disabled \|\| g_GoatPanelUnavailable\) return;/);
  const events=main.slice(main.indexOf('void OnChartEvent('),main.indexOf('void OnChartEvent(')+4000);
  assert.match(events,/else if\(!g_GoatPanelUnavailable\)[^\n]*\n      \{\n       PanelDialog\.HandleChartEvent/);
  assert.match(events,/Mode_Operation!=Operation_Dash && !g_GoatPanelUnavailable\) PanelDialog\.maximizeWindow\(\);/);

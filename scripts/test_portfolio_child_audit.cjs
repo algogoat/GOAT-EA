@@ -164,7 +164,17 @@ assert.equal(api.GoatChildAuditMaps(original+'Sequence_Export_Model=1\n',0,50,2,
  assert.equal(api.GoatChildAuditMaps(original+'Sequence_Export_Account_Rows=true\n',0,50,2,b58+b54+b55+tail,expert),true,'a SET naming the default, and its child');passed++;
  assert.equal(api.GoatChildAuditMaps(original+'Sequence_Export_Account_Rows=false\n',0,50,2,b58+b54+b55+tail,expert),false,'a SET with rows off, a child at the default');passed++;
  assert.equal(api.GoatChildAuditMaps(original+'Sequence_Export_Account_Rows=false\n',0,50,2,b58.replace('Account_Rows=true','Account_Rows=false')+b54+b55+tail,expert),true,'a SET with rows off, and its child');passed++;
- assert.equal(api.GoatChildAuditMaps(original+'Sequence_Export_Account_Rows=true\n',0,50,2,child+b54+b55+tail,expert),false,'a SET naming it, a B57 child without the input');passed++;}
+ assert.equal(api.GoatChildAuditMaps(original+'Sequence_Export_Account_Rows=true\n',0,50,2,child+b54+b55+tail,expert),false,'a SET naming it, a B57 child without the input');passed++;
+ // B58 headless (Claude-Mac goatai#2943 7470056613): Chart_Headless, the chart's own display switch (the last input), which
+ // WriteSet never writes and the live install sets on each chart. A child that carries it is taken at the value it holds
+ // (true, false, 1 or 0) whether or not the SET names it; any other text is refused; a child without it maps as before.
+ for(const v of ['true','false','1','0']){
+  assert.equal(api.GoatChildAuditMaps(original,0,50,2,b58+b54+b55+'Chart_Headless='+v+'\n'+tail,expert),true,'B49a SET, B58 child with Chart_Headless='+v);passed++;
+  assert.equal(api.GoatChildAuditMaps(original+'Chart_Headless=false\n',0,50,2,b58+b54+b55+'Chart_Headless='+v+'\n'+tail,expert),true,'a SET naming it at false, a child at '+v);passed++;}
+ for(const v of ['True','yes','','2','true||false||0||true||N']){
+  assert.equal(api.GoatChildAuditMaps(original,0,50,2,b58+b54+b55+'Chart_Headless='+v+'\n'+tail,expert),false,'B49a SET, child with Chart_Headless='+JSON.stringify(v)+': refused');passed++;}
+ assert.equal(api.GoatChildAuditMaps(original,0,50,2,b58+b54.replace('BRK_Bars=20','BRK_Bars=55')+b55+'Chart_Headless=true\n'+tail,expert),false,'the switch never hides another difference');passed++;
+ assert.equal(api.GoatChildAuditMaps(original+'Chart_Headless=false\n',0,50,2,b58+b54+b55+tail,expert),false,'a SET naming it, a child without the input');passed++;}
 // The merged line (B50 + B51 with B49b): a child carries B50's, B49b's and B51's inputs, in the header's order (each
 // written only when it differs from its default); a SET without them maps only to a child holding every default.
 {const b50='Engine_Mode=0\nSingle_SL_ATR=0.0\nSingle_TP_ATR=0\nSingle_TP_R=0.00\nSingle_Exit_Opposite=false\nSingle_Time_Stop_Bars=0\n'

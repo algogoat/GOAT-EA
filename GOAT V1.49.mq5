@@ -19,7 +19,7 @@
 // file): in deploy mode it is a Print plus a deployment journal line, anywhere else it is the same Alert as before.
 void GoatDeployNotice(const string goat_notice_text);
 #define Alert(goat_alert_text) GoatDeployNotice(goat_alert_text)
-#define   GOAT_BUILD_ID "V1.49-BETA17-57"
+#define   GOAT_BUILD_ID "V1.49-BETA17-58"
 #define GOAT_CANCEL_ORIGIN_V149
 #define GOAT_CONFIG_REPORT_START_V149
 // FU35: bounded idle confirmation before CANCELLED_RECONCILE, and the
@@ -34,7 +34,7 @@ void GoatDeployNotice(const string goat_notice_text);
 sinput bool Dashboard_Resume_Saved=false; // Resume saved dashboard without startup prompts
 input long GOAT_FitnessRunNonce=0;         // Internal: per-run tester fitness key, set by OnTesterInit
 long g_goat_fitness_nonce=0;
-#define   GOAT_BUILD_MARKER "B57"
+#define   GOAT_BUILD_MARKER "B58"
 //----------------------------------------------------------------------------------------------------------------------------------------------------
 #property copyright        "GOATedge.ai"
 #property link             "https://www.goatedge.ai"//"https://www.Biiionic.com"
@@ -423,6 +423,51 @@ void GoatCidGuardClaim(const string cidg_terminal,const bool cidg_force)
    g_GoatCidGuardClaimed=true;
    g_GoatCidGuardClaimedMs=cidg_now;
   }
+// B58:begin chart-reads
+// B58 (GOAT-EA#394; Claude-Mac goatai#2943 7469552948 item 1): no call that waits on the terminal's main thread is
+// reachable from the trading roots. The 09 stop of 2026-12-06 (B57, MT5 6380) was ChartGetString on another chart, from
+// this guard's walk or the direction guard's owner check (T2 probe 12-07: the exact chain). A chart now shows that it is
+// live through its own temporary GlobalVariable GOAT.LIVE.<chart id>, stamped with TimeGMT() at most once a second by
+// the timer heartbeat and by the guard's own evaluation. A GV set or get does not wait on the main thread (T2 probe).
+// Live = a stamp no older than GOAT_CID_CLAIM_STALE_SEC and no further ahead than GOAT_CID_CLAIM_FUTURE_SEC, the claim
+// file's own bounds. A chart that stops (hung, or its EA ended without OnDeinit) stops stamping and is not live after
+// that bound; OnDeinit deletes the stamp when the EA really leaves the chart, so a removed EA is not live at once, as
+// CHART_EXPERT_NAME was "". Live charts only: the tester, batch and dashboard charts never stamp (no backtest change).
+#define GOAT_LIVE_STAMPS                              // GOAT_DirectionGuard.mqh: its owner check reads no chart either
+#define GOAT_LIVE_STAMP_MS          1000      // a live chart re-stamps at most this often
+bool g_GoatLiveStamped=false;
+uint g_GoatLiveStampedMs=0;
+string GoatLiveStampName(const long live_chart)
+  {
+   return "GOAT.LIVE."+IntegerToString(live_chart);
+  }
+void GoatLiveStampTouch(void)
+  {
+   uint live_now=GetTickCount();
+   if(g_GoatLiveStamped && live_now-g_GoatLiveStampedMs<GOAT_LIVE_STAMP_MS) return;
+   string live_name=GoatLiveStampName(ChartID());
+   if(!GlobalVariableCheck(live_name) && !GlobalVariableTemp(live_name)) return; // no temporary GV, no write: Set would create a persistent one
+   if(GlobalVariableSet(live_name,(double)TimeGMT())==0) return;
+   g_GoatLiveStamped=true;
+   g_GoatLiveStampedMs=live_now;
+  }
+bool GoatLiveStampFresh(const long live_chart)
+  {
+   string live_name=GoatLiveStampName(live_chart);
+   double live_stamp=0.0;
+   if(!GlobalVariableGet(live_name,live_stamp)) return false;
+   long live_age=(long)TimeGMT()-(long)live_stamp;
+   return(live_age>=-GOAT_CID_CLAIM_FUTURE_SEC && live_age<=GOAT_CID_CLAIM_STALE_SEC);
+  }
+// OnDeinit: the EA leaves this chart (removed, chart closed, template, ExpertRemove, init failed, terminal closing), so
+// its stamp goes now. A re-init on the same chart (inputs, period, recompile, account) keeps it; the heartbeat re-stamps.
+void GoatLiveStampClear(const int live_reason)
+  {
+   if(live_reason==REASON_PARAMETERS || live_reason==REASON_CHARTCHANGE || live_reason==REASON_RECOMPILE || live_reason==REASON_ACCOUNT) return;
+   GlobalVariableDel(GoatLiveStampName(ChartID()));
+   g_GoatLiveStamped=false;
+  }
+// B58:end chart-reads
 // The truncated ids (as CID records store them) of this terminal's open charts that run an EA.
 void GoatCidGuardLiveCharts(long &cidg_live[])
   {
@@ -431,7 +476,7 @@ void GoatCidGuardLiveCharts(long &cidg_live[])
    for(long cidg_c=ChartFirst();cidg_c>=0 && cidg_walked<GOAT_CID_CHART_WALK_MAX;cidg_c=ChartNext(cidg_c))
    {
       cidg_walked++;
-      if(ChartGetString(cidg_c,CHART_EXPERT_NAME)=="") continue;
+      if(!GoatLiveStampFresh(cidg_c)) continue; // B58 chart-reads: a fresh liveness stamp, not ChartGetString (GOAT-EA#394)
       GoatCidGuardAdd(cidg_live,GoatTruncateCidValue(cidg_c));
    }
   }
@@ -456,6 +501,7 @@ string GoatCidGuardEvaluate(string &cidg_detail)
    if(Mode_Operation==Operation_Batch || Mode_Operation==Operation_Dash || MAGIC1<=0) return "";
    long cidg_chart=GoatTruncateCidValue(ChartID());
    if(cidg_chart<=0) return "";
+   GoatLiveStampTouch(); // B58 chart-reads: this chart is stamped before it reads the others
    string cidg_terminal=GoatChildMagicSalt();
    string cidg_own=GoatChildGVName(MAGIC1,Symbol(),GOAT_GV_FIELD_CID);
    if(!GlobalVariableCheck(cidg_own))
@@ -600,6 +646,7 @@ void GoatCidGuardHeartbeat(void)
   {
    if(MQLInfoInteger(MQL_TESTER) || MQLInfoInteger(MQL_OPTIMIZATION) || MQLInfoInteger(MQL_FORWARD)) return;
    if(Mode_Operation==Operation_Batch || Mode_Operation==Operation_Dash || MAGIC1<=0) return;
+   GoatLiveStampTouch(); // B58 chart-reads: the liveness stamp (at most once a second)
    GoatCidGuardClaim(GoatChildMagicSalt(),false);
    GoatCidDailyTouch(); // B49a (B48): the daily CID record touch
   }
@@ -923,11 +970,13 @@ class SEQUENCE
      ArrayResize(LotsRaw,0,Max_Seq_Trades); ArrayResize(LotsNorm,0,Max_Seq_Trades); ArrayResize(LotsCum,0,Max_Seq_Trades); ArrayResize(Distances,0,Max_Seq_Trades);
      //if(DLF==100) Lots_Exponent2=Lots_Exponent; else Lots_Exponent2=DLF;
      //FirstTradeEquity=0.0;
+     if(!GoatChartHeadless()) { // B58 headless: a headless chart drew no sequence lines, so it cleans none up
      ObjectsDeleteAll(0,Desc);
      if(ObjectFind(0,Desc+" LockLine")>=0)   HLineDelete(0,Desc+" LockLine");
      if(ObjectFind(0,Desc+" TSL_Level")>=0)  HLineDelete(0,Desc+" TSL_Level");
      if(ObjectFind(0,Desc+" TPLine")>=0)     HLineDelete(0,Desc+" TPLine");
      if(ObjectFind(0,Desc+" SLLine")>=0)     HLineDelete(0,Desc+" SLLine");
+     } // B58 headless
      Print(Desc+" Sequence Ended"+" ("+desc+")");
      }
     }
@@ -1102,7 +1151,7 @@ class SEQUENCE
       {
          lastFallbackWarn = fallbackKey;
          Print("PriceValuePerPointPerLot WARNING: using final fallback 1.0 for sym=",_Symbol,
-               " account=",AccountInfoString(ACCOUNT_CURRENCY),
+               (GoatChartHeadless() ? "" : " account="+AccountInfoString(ACCOUNT_CURRENCY)), // B58 headless
                " tickValue=",DoubleToString(tv,6),
                " tickSize=",DoubleToString(ts,6));
       }
@@ -2660,7 +2709,7 @@ class SEQUENCE
        TradeLevels[Level_Count-1].ticket      = 0;             // virtual tag
        if(Mode_Lots_Prog==Lots_Prog_PeakSmart && hadPriorLevel) {Level_Retrace=prevLevel; Retrace_Triggered=false;}
        UpdateLockTPSL(Trades_Count);                           // refresh Lock/TP/SL
-       HLineCreate(0,Desc_lvl,0,Level_New,(dir==OP_BUY)?clrBlue:C'225,68,29',STYLE_DOT,1,true,false,false,0);
+       GoatHLineCreate(0,Desc_lvl,0,Level_New,(dir==OP_BUY)?clrBlue:C'225,68,29',STYLE_DOT,1,true,false,false,0); // B58 headless
        Print(Desc_lvl,": Price=",DoubleToString(Level_New,Digits())," Partial‑Closed Lot=",DoubleToString(lotsToCut,2));
        return true;
       }
@@ -2731,7 +2780,7 @@ class SEQUENCE
         if(Mode_Lots_Prog==Lots_Prog_CumPartial && hadPriorLevel && !Retrace_Triggered) Level_Retrace = prevLevel;
         //Sleep(1000);
         UpdateLockTPSL(Trades_Count);
-        HLineCreate(0,Desc_lvl,0,Level_New,(dir==OP_BUY)?clrBlue:C'225,68,29',STYLE_DOT,1,true,false,false,0);
+        GoatHLineCreate(0,Desc_lvl,0,Level_New,(dir==OP_BUY)?clrBlue:C'225,68,29',STYLE_DOT,1,true,false,false,0); // B58 headless
         Print(Desc_lvl,": Price=",DoubleToString(Level_New,Digits())," Lots=",DoubleToString(Lots_Order,2),"/",DoubleToString(MathMax(Lots_Calc,Lots_Delayed),2)," Filled");
         return true;
        }
@@ -2758,7 +2807,7 @@ class SEQUENCE
       if(Mode_Lots_Prog==Lots_Prog_PeakSmart && hadPriorLevel) {Level_Retrace=prevLevel; Retrace_Triggered=false;}
       if(Mode_Lots_Prog==Lots_Prog_CumPartial && hadPriorLevel && !Retrace_Triggered) Level_Retrace = prevLevel;
       UpdateLockTPSL();
-      HLineCreate(0,Desc_lvl,0,Level_New,(dir==OP_BUY)?clrBlue:C'225,68,29',STYLE_DOT,1,true,false,false,0);
+      GoatHLineCreate(0,Desc_lvl,0,Level_New,(dir==OP_BUY)?clrBlue:C'225,68,29',STYLE_DOT,1,true,false,false,0); // B58 headless
       Print(Desc_lvl,": Price=",DoubleToString(Level_New,_Digits)," Lots=",DoubleToString(Lots_Calc,2),(Virtual?" Virtual":" Delayed"));
       return true;
      }
@@ -2807,7 +2856,7 @@ class SEQUENCE
     if(LotsTotal <= 0.0)   return;      // nothing active → early exit
     Level_Entry /= LotsTotal;
 
-    HLineCreate(0,Desc+" CumulativePrice",0,Level_Entry,clrAqua,STYLE_DASHDOT,1,false,false,false,0);
+    GoatHLineCreate(0,Desc+" CumulativePrice",0,Level_Entry,clrAqua,STYLE_DASHDOT,1,false,false,false,0); // B58 headless
     //------------
     if(Size_Lock!=0)
     {
@@ -2823,7 +2872,7 @@ class SEQUENCE
          Level_Lock=smartLock;
      }
      //Print("Level_Entry="+DoubleToString(Level_Entry,_Digits)+" Lock="+Level_Lock+" SizeLock="+DoubleToString(Size_Lock*Lock_Factor,2));
-     HLineCreate(0,Desc+" LockLine",0,Level_Lock,(dir==OP_BUY)?clrBlue:C'225,68,29',STYLE_SOLID,1,false,false,false,0);
+     GoatHLineCreate(0,Desc+" LockLine",0,Level_Lock,(dir==OP_BUY)?clrBlue:C'225,68,29',STYLE_SOLID,1,false,false,false,0); // B58 headless
     }
     else
     {
@@ -2838,8 +2887,8 @@ class SEQUENCE
      else if(dir==OP_SELL) Level_TP = Level_Entry - Size_TP;
      Level_TP   = NormalizeDouble(Level_TP,_Digits);
      if(!Virtual && (!Traded||Mode_Operation==Operation_Standard))
-                                               HLineCreate(0,Desc+" TPLine",0,Level_TP,(dir==OP_BUY)?clrBlue:C'225,68,29',STYLE_DASH,1,false,false,false,0);
-     else {if(ObjectFind(0,Desc+" TPLine")>=0) HLineDelete(0,Desc+" TPLine");}
+                                               GoatHLineCreate(0,Desc+" TPLine",0,Level_TP,(dir==OP_BUY)?clrBlue:C'225,68,29',STYLE_DASH,1,false,false,false,0); // B58 headless
+     else if(!GoatChartHeadless()) {if(ObjectFind(0,Desc+" TPLine")>=0) HLineDelete(0,Desc+" TPLine");} // B58 headless
     }
     else
     {
@@ -2854,8 +2903,8 @@ class SEQUENCE
      else if(dir==OP_SELL) Level_SL = Level_Entry + Size_SL;
      Level_SL   = NormalizeDouble(Level_SL,_Digits);
      if(!Virtual && (!Traded||Mode_Operation==Operation_Standard))
-                                               HLineCreate(0,Desc+" SLLine",0,Level_SL,(dir==OP_BUY)?clrBlue:C'225,68,29',STYLE_DASHDOT,1,false,false,false,0);
-     else {if(ObjectFind(0,Desc+" SLLine")>=0) HLineDelete(0,Desc+" SLLine");}
+                                               GoatHLineCreate(0,Desc+" SLLine",0,Level_SL,(dir==OP_BUY)?clrBlue:C'225,68,29',STYLE_DASHDOT,1,false,false,false,0); // B58 headless
+     else if(!GoatChartHeadless()) {if(ObjectFind(0,Desc+" SLLine")>=0) HLineDelete(0,Desc+" SLLine");} // B58 headless
     }
     //------------
     if(BiasRescueActive)
@@ -2865,18 +2914,18 @@ class SEQUENCE
      if(Size_Lock!=0)
      {
       Level_Lock=BiasRescueBEPrice;
-      HLineCreate(0,Desc+" LockLine",0,Level_Lock,(dir==OP_BUY)?clrBlue:C'225,68,29',STYLE_SOLID,1,false,false,false,0);
+      GoatHLineCreate(0,Desc+" LockLine",0,Level_Lock,(dir==OP_BUY)?clrBlue:C'225,68,29',STYLE_SOLID,1,false,false,false,0); // B58 headless
      }
      else
      {
       Level_TP=BiasRescueBEPrice;
       if(!Virtual && (!Traded||Mode_Operation==Operation_Standard))
-                                                  HLineCreate(0,Desc+" TPLine",0,Level_TP,(dir==OP_BUY)?clrBlue:C'225,68,29',STYLE_DASH,1,false,false,false,0);
+                                                  GoatHLineCreate(0,Desc+" TPLine",0,Level_TP,(dir==OP_BUY)?clrBlue:C'225,68,29',STYLE_DASH,1,false,false,false,0); // B58 headless
      }
 
      double normalSL=(Size_SL!=0) ? Level_SL : 0.0;
      Level_SL=EffectiveBiasRescueSL(normalSL);
-     HLineCreate(0,Desc+" SLLine",0,Level_SL,(dir==OP_BUY)?clrBlue:C'225,68,29',STYLE_DASHDOT,1,false,false,false,0);
+     GoatHLineCreate(0,Desc+" SLLine",0,Level_SL,(dir==OP_BUY)?clrBlue:C'225,68,29',STYLE_DASHDOT,1,false,false,false,0); // B58 headless
     }
     //------------
     if(Traded)
@@ -2917,7 +2966,7 @@ class SEQUENCE
     if(LotsTotal <= 0.0) {Alert("ERROR: LotsTotal==0 in UpdateLock()"); return;}
     Level_Lock /= LotsTotal; Level_Lock = NormalizeDouble(Level_Lock,_Digits);
 
-    HLineCreate(0,Desc+" LockLine",0,Level_Lock,(dir==OP_BUY)?clrBlue:C'225,68,29',STYLE_SOLID,1,false,false,false,0);
+    GoatHLineCreate(0,Desc+" LockLine",0,Level_Lock,(dir==OP_BUY)?clrBlue:C'225,68,29',STYLE_SOLID,1,false,false,false,0); // B58 headless
    }
 //----------------------
    void TrailingStoploss()
@@ -2995,7 +3044,7 @@ class SEQUENCE
       }
      }
     }
-    if((!Traded||Mode_Operation==Operation_Standard) && Level_TSL!=0) HLineCreate(0,Desc+" TSL_Level",0,Level_TSL,(dir==OP_BUY)?clrBlue:C'225,68,29',STYLE_DASHDOT,1,false,false,false,0);
+    if((!Traded||Mode_Operation==Operation_Standard) && Level_TSL!=0) GoatHLineCreate(0,Desc+" TSL_Level",0,Level_TSL,(dir==OP_BUY)?clrBlue:C'225,68,29',STYLE_DASHDOT,1,false,false,false,0); // B58 headless
     GoatPerformanceRecord(g_PerfTrailingUS,g_PerfTrailingCalls,profile_started);
    }
 //------------------------------------------------------------------
@@ -3485,6 +3534,8 @@ bool IsVersionExpired()
 void ShowPrompt(string heading,string sub_heading,string sub_heading2,string text="")
   {
    if(FastSpeed_Flag) return;
+   if(GoatChartHeadless()) GoatHeadlessPrompt(heading); // B58 headless: status only, the heading goes to the Experts log, once per change
+   if(GoatChartHeadless()) return; // B58 headless: no prompt objects and no chart reads on a headless chart
    Sleep(20);
    int chartWidth  = (int)ChartGetInteger(ChartID(), CHART_WIDTH_IN_PIXELS);
    int chartHeight = (int)ChartGetInteger(ChartID(), CHART_HEIGHT_IN_PIXELS);
@@ -3550,6 +3601,7 @@ void ShowPrompt(string heading,string sub_heading,string sub_heading2,string tex
 //+------------------------------------------------------------------+
 void HidePrompt()
   {
+   if(GoatChartHeadless()) return; // B58 headless: it showed no prompt
    ObjectDelete(ChartID(), "Prompt_Rect");   Sleep(10);
    ObjectDelete(ChartID(), "Prompt_Logo");   Sleep(10);
    ObjectDelete(ChartID(), "Prompt_Title");  Sleep(10);
@@ -3568,6 +3620,7 @@ void DashboardBusSendStatus(const string status)
   {
    if(Mode_Operation==Operation_Batch || Mode_Operation==Operation_Dash) return;
    if(MQLInfoInteger(MQL_OPTIMIZATION) || MQLInfoInteger(MQL_FORWARD))   return;
+   if(GoatChartHeadless()) return; // B58 headless: no status event to the dashboard chart; heartbeat, P&L, trades and command acks still travel by GlobalVariables
    if(!GlobalVariableCheck("Dashboard_ChartID"))                         return;
 
    long dashboard_cid=(long)GlobalVariableGet("Dashboard_ChartID");
@@ -3939,6 +3992,41 @@ input bool BlindExport=false; // Exporter: rank exports on fit+FWD only (BOOS/FO
 // B45 (GOAT-EA#227 review item 2): the window is measured on the equity less the BOOS P/L, so every return and the
 // ARF denominator start from the equity the test started with, not from one that holds BOOS results. PL and the
 // drawdowns are differences, so the shift leaves them unchanged. Measurement only: no trading decision reads it.
+// B58:begin headless
+// B58 (Claude-Mac goatai#2943 7470056613; GOAT-EA#394): the headless live switch, appended last for SET compatibility;
+// its default (false) is B57. On a trading chart it turns off everything the chart itself draws or asks: the panel (the
+// chart runs as panel_unavailable, B44 item 9), the news list, the sequence and news lines, the entry arrows, the prompts
+// (only each new heading goes to the Experts log) and the status events sent to the dashboard chart. Trading is unchanged.
+// The dashboard and Optimization Studio charts ignore it. WriteSet never writes it; the runners pin it to its default
+// unless a test asks for it; the live install sets it on each chart. Both inputs are fixed for the life of the chart.
+sinput bool Chart_Headless=false; // Headless live chart: no panel, lines, prompts or dashboard status (trading unchanged)
+bool GoatChartHeadless(void)
+  {
+   return Chart_Headless && Mode_Operation!=Operation_Dash && Mode_Operation!=Operation_Batch;
+  }
+string g_GoatHeadlessPromptLast=""; // status only (Claude-Mac goatai#2943 7473989594): never a code, link or account in a log
+void GoatHeadlessPrompt(const string heading)
+  {
+   string status=(StringFind(heading,"Connection code")>=0 ? "activation required: see the panel or the activation flow" : heading);
+   if(status==g_GoatHeadlessPromptLast) return;
+   g_GoatHeadlessPromptLast=status;
+   Print("GOAT prompt (headless): "+status);
+  }
+bool GoatHLineCreate(const long chart_ID,const string name,const int sub_window,double price,const color clr,
+                     const ENUM_LINE_STYLE style,const int width,const bool back,const bool selection,const bool hidden,
+                     const long z_order)
+  {
+   if(GoatChartHeadless()) return false;
+   return HLineCreate(chart_ID,name,sub_window,price,clr,style,width,back,selection,hidden,z_order);
+  }
+bool GoatVLineCreate(const long chart_ID,const string name,const int sub_window,datetime time,const color clr,
+                     const ENUM_LINE_STYLE style,const int width,const bool back,const bool selection,const bool hidden,
+                     const long z_order)
+  {
+   if(GoatChartHeadless()) return false;
+   return VLineCreate(chart_ID,name,sub_window,time,clr,style,width,back,selection,hidden,z_order);
+  }
+// B58:end headless
 bool   g_GoatBlindExport=false;
 bool   g_GoatRankOpened=false,g_GoatRankFinished=false,g_GoatRankHavePre=false,g_GoatRankHaveBase=false;
 double g_GoatRankOpen=0.0,g_GoatRankClose=0.0,g_GoatRankPeak=0.0,g_GoatRankEpisode=0.0,g_GoatRankMark=0.0,g_GoatRankMaxDD=0.0;
@@ -4127,6 +4215,7 @@ bool GoatReadRankedLine(const string rank_text,double &rank_pl,double &rank_sr,d
 bool g_GoatPanelUnavailable=false;
 bool GoatPanelCreate(const string panel_name,const int panel_x1,const int panel_y1,const int panel_x2,const int panel_y2)
   {
+   if(GoatChartHeadless()) return false; // B58 headless: no panel; the chart runs as panel_unavailable (B44 item 9), without the retries, prints or phase
    for(int panel_try=1;panel_try<=3;panel_try++)
      {
       ResetLastError();
@@ -4242,11 +4331,11 @@ void GoatStateFlush(const bool force=false)
    FolderCreate("GOAT",FILE_COMMON); FolderCreate("GOAT\\State",FILE_COMMON); FolderCreate("GOAT\\State\\"+login,FILE_COMMON); // each level, as the CID claim
    if(GoatStateWrite(GoatStatePath(),text))
      {
-      if(g_GoatStateFailed) Print("GOAT state: ",GoatStatePath()," written again; adds resume unless the chart is manage-only");
+      if(g_GoatStateFailed) Print("GOAT state: ",(GoatChartHeadless() ? "magic "+IntegerToString(MAGIC1)+" "+_Symbol : GoatStatePath())," written again; adds resume unless the chart is manage-only"); // B58 headless
       g_GoatStateLast=text; g_GoatStateFailed=false;
       return;
      }
-   if(!g_GoatStateFailed) Alert("GOAT state file not written ("+GoatStatePath()+", error "+IntegerToString(g_GoatStateWriteError)+"). Adds are frozen until a write succeeds; closes, stops and MLPS continue.");
+   if(!g_GoatStateFailed) Alert("GOAT state file not written ("+(GoatChartHeadless() ? "magic "+IntegerToString(MAGIC1)+" "+_Symbol : GoatStatePath())+", error "+IntegerToString(g_GoatStateWriteError)+"). Adds are frozen until a write succeeds; closes, stops and MLPS continue."); // B58 headless
    g_GoatStateFailed=true;
   }
 // The file's key=value lines; false (said) when it is missing, unreadable, or another version, login, magic or symbol's.
@@ -4255,7 +4344,7 @@ bool GoatStateRead(string &keys[],string &values[])
    ArrayResize(keys,0); ArrayResize(values,0);
    if(!FileIsExist(GoatStatePath(),FILE_COMMON)) return false;
    string body;
-   if(!GoatSetupRead(GoatStatePath(),body)) {Print("GOAT state: ",GoatStatePath()," unreadable; ignored (B49a behaviour)"); return false;}
+   if(!GoatSetupRead(GoatStatePath(),body)) {Print("GOAT state: ",(GoatChartHeadless() ? "magic "+IntegerToString(MAGIC1)+" "+_Symbol : GoatStatePath())," unreadable; ignored (B49a behaviour)"); return false;} // B58 headless
    string state_lines[];
    int n=StringSplit(body,'\n',state_lines);
    for(int i=0; i<n; i++)
@@ -4270,7 +4359,7 @@ bool GoatStateRead(string &keys[],string &values[])
    if(GoatStateValue(keys,values,"version")!=IntegerToString(GOAT_STATE_VERSION) || GoatStateValue(keys,values,"login")!=IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN))
       || GoatStateValue(keys,values,"magic")!=IntegerToString(MAGIC1) || GoatStateValue(keys,values,"symbol")!=_Symbol)
      {
-      Print("GOAT state: ",GoatStatePath()," is another version, login, magic or symbol's; ignored (B49a behaviour)");
+      Print("GOAT state: ",(GoatChartHeadless() ? "magic "+IntegerToString(MAGIC1)+" "+_Symbol : GoatStatePath())," is another version, login, magic or symbol's; ignored (B49a behaviour)"); // B58 headless
       ArrayResize(keys,0); ArrayResize(values,0);
       return false;
      }
@@ -4415,6 +4504,7 @@ int OnInit()
    GoatNoTickForget(); // B49b (F4): a re-init (symbol, timeframe, inputs) keeps the EA's globals, never its last tick
    g_GoatManageOnly=GOAT_MANAGE_NONE; g_GoatLicenceRetriedMs=0; // B49b (F1): manage-only is re-derived below from the licence and expiry, never carried over a re-init
    g_GoatFeedInitDone=false; // B49b (LAG-A): its own OnTick() call below is not a real tick
+   GoatWarmColdClear(); // B58 warm: the previous init's cold handles are released before this init makes any handle (MT5 hands back the same handle for an identical indicator: Codex goatai#2943 7477916053 item 1)
    g_GoatStudioReadOnlyMonitor=Studio_ReadOnlyMonitor;
    g_GoatStudioMonitorRunPath=Studio_MonitorRunPath;
    if(Studio_ReadOnlyMonitor && Studio_MonitorRunPath!="" &&
@@ -4425,6 +4515,7 @@ int OnInit()
    g_PerformanceProfileTester=(MQLInfoInteger(MQL_TESTER)!=0);
    Print("================"+Server+"-"+EA_Name+" ("+Symbol()+") Initialization Start"+"================");
    Print("GOAT_BUILD_ID="+GOAT_BUILD_ID+" PATH="+MQLInfoString(MQL_PROGRAM_PATH));
+   if(GoatChartHeadless()) Print("GOAT headless: on (Chart_Headless): no panel, lines, prompts or dashboard status on this chart; trading unchanged"); // B58 headless
  //string summary = GenerateOptimizationSummary(Key+"\\"+EA_Name+"-"+Server+"\\GOAT Batch Queue."+Key, Key+"\\"+EA_Name+"-"+Server+"\\log."+Key);
  //int ret=MessageBox("Batch Summary:\n\n"+summary+"\n\nDo you want to open logs?","Batch Complete...",MB_OKCANCEL);
    ulong lastMScount=GetMicrosecondCount();
@@ -5183,6 +5274,7 @@ int OnInit()
    if(MACD_Mode!= Trade_Disabled && MACD_handle == INVALID_HANDLE) {Print("iCustom MACD failed. err=",GetLastError()," path=",MACD_Path); return(INIT_FAILED);}
    if(RSI2_Mode!= RSI_Disabled && RSI2_handle == INVALID_HANDLE) {Print("iRSI (RSI2) failed. err=",GetLastError()); return(INIT_FAILED);}
 // B49b:end signal-handles
+   if(GoatChartHeadless() && !MQLInfoInteger(MQL_TESTER)) GoatWarmHandles(); else ArrayResize(g_GoatWarmSource,0); // B58 warm: on a live headless chart the first copy of every handle the roots read is paid here, not in OnTick/OnTimer (GOAT-EA#396 PR 3); elsewhere no cache is bound, so the next live headless init frees every one (GoatWarmBind)
 //-------------------------------------------------------------------------
    RSI_Sig=EMA_Sig=ADX_Sig=BB_Sig=MACD_Sig=RSI2_Sig=OP_NULL;
 //-------------------------------------------------------------------------
@@ -5303,6 +5395,7 @@ void OnDeinit(const int reason)
   {
    GoatTraceClose(reason);
    GoatDirectionGuardDeinit();
+   GoatLiveStampClear(reason); // B58 chart-reads: the stamp goes when the EA leaves the chart
    Seq_Buy.PersistFlush(true); Seq_Sell.PersistFlush(true); // B49a (F1-lite): the restart record is current when the chart stops
    GoatStateFlush(true); // B49b (F1): and the state file
    if(g_GoatStudioReadOnlyMonitor)
@@ -6535,6 +6628,7 @@ int RunAndStoreSet(int rowInd,string mode,bool reportMode,ExportRecord &expArr[]
         "\nSequence_Export_Model="+strT.Model+"\n"+mode;
    mode="Sequence_Export_Account_Rows=true\n"+mode; // B58 account-rows: named, so an export never inherits a hold-up's false from the terminal's tester inputs (GOAT-EA#250)
    string exports[];
+   mode="Chart_Headless=false\n"+mode; // B58 headless: named, so an export run never inherits a comparison's true from the terminal's tester inputs (GOAT-EA#250)
 
    if(!StartTester(rowInd,mode,reportMode,startAttempts)) {LogOrPrint(reportMode,"❌ Failed to Configure and/or Start the Strategy Tester after "+IntegerToString(startAttempts)+" start attempt(s). Skipping...",Key,EA_Name,Server); return -1;}
 
@@ -7333,6 +7427,7 @@ void GoatTimerBody(void)
    GoatNoTickTimer(); // B49b (F4): exits without a tick (live trading charts only)
    GoatStatusFlush(); // B49b (LAG-A): the feed-age status file (at most every GOAT_STATUS_WRITE_MS; live trading charts only)
    GoatTimingFlush(); // B49b (LAG-T): one timing line a minute
+   GoatWarmRecover(); // B58 warm: once a second, a cold handle goes back into its slot when GoatWarmReady shows every bar its roots read calculated (an empty list: nothing)
    if(g_GoatStudioReadOnlyMonitor)
    {
       if(g_GoatStudioWorkerDiagnosticPending)
@@ -7514,6 +7609,7 @@ void OnChartEvent(const int id,         // event ID
     DashboardBusProcessCommands();
     return;
    }
+   if(GoatChartHeadless()) return; // B58 headless: no panel and no chart objects, so no panel or object events (dashboard commands above still run)
    if(!FastSpeed_Flag)
    {
          if(Mode_Operation==Operation_Batch) TesterDialog.ChartEvent(id,lparam,dparam,sparam);
@@ -7567,7 +7663,7 @@ void InitializeFlags()
 void DrawBiasExitLine(const string side)
   {
    if(!FastSpeed_Flag)
-      VLineCreate(0,Key+"_STOPOUT_BIAS_"+side+"_"+TimeToString(TimeCurrent(),TIME_DATE)+" "+TimeToString(TimeCurrent(),TIME_MINUTES),0,iTime(NULL,Period(),0),clrOrangeRed,STYLE_DASH,2,false,false,false,0);
+      GoatVLineCreate(0,Key+"_STOPOUT_BIAS_"+side+"_"+TimeToString(TimeCurrent(),TIME_DATE)+" "+TimeToString(TimeCurrent(),TIME_MINUTES),0,iTime(NULL,Period(),0),clrOrangeRed,STYLE_DASH,2,false,false,false,0); // B58 headless
   }
 //----------------------------------------------------------------------------------------------------------------------------------------------------
 void HandleBiasExitBuy(const int buys)
@@ -7799,7 +7895,7 @@ void GoatTickBody()
      } }
      //if(!ObjectFind(0,(string)BackTestNewsStructArray[backtestnewsindex].Time))
      //VLineCreate(0,(string)BackTestNewsStructArray[backtestnewsindex].Time,0,BackTestNewsStructArray[backtestnewsindex].Time,C'80,0,0',STYLE_SOLID,3,false,false,false,0);
-     if(!FastSpeed_Flag && DrawVLines)// && MQLInfoInteger(MQL_VISUAL_MODE))
+     if(!GoatChartHeadless() && !FastSpeed_Flag && DrawVLines)// && MQLInfoInteger(MQL_VISUAL_MODE)) // B58 headless
      {
       if(IsNewBar2(Period()) && ObjectGetInteger(0,IntegerToString(lines_news,4,'N'),OBJPROP_TIME) != iTime(NULL,Period(),0))
       {// this printing of news window region continuous lines
@@ -7837,7 +7933,7 @@ void GoatTickBody()
      if(Mode_News==News_Only) Sequence_New_News = false;
      else                    {Sequence_New_News = true; Sequence_Pause_News = false;}
 
-     if(!FastSpeed_Flag && DrawVLines && InActive && !(stm_cur.hour==0&&stm_cur.min<=15) && !(stm_cur.hour==23&&stm_cur.min>=45)) // MQLInfoInteger(MQL_VISUAL_MODE)
+     if(!GoatChartHeadless() && !FastSpeed_Flag && DrawVLines && InActive && !(stm_cur.hour==0&&stm_cur.min<=15) && !(stm_cur.hour==23&&stm_cur.min>=45)) // MQLInfoInteger(MQL_VISUAL_MODE) // B58 headless
      {
       // if news lines are not printed then we can draw inactive lines if inactive time
       if(IsNewBar2(Period()) && ObjectGetInteger(0,IntegerToString(lines,4,'L'),OBJPROP_TIME) != iTime(NULL,Period(),0))
@@ -8009,7 +8105,7 @@ void GoatTickBody()
      if(Seq_Buy.BiasRescueActive)  Sequence_New_Bias_B = false;
      if(Seq_Sell.BiasRescueActive) Sequence_New_Bias_S = false;
      }
-     if(!FastSpeed_Flag && DrawVLines)// && MQLInfoInteger(MQL_VISUAL_MODE))
+     if(!GoatChartHeadless() && !FastSpeed_Flag && DrawVLines)// && MQLInfoInteger(MQL_VISUAL_MODE)) // B58 headless
      {
       if(IsNewBar2(Period()) && ObjectGetInteger(0,IntegerToString(lines_bias,4,'B'),OBJPROP_TIME) != iTime(NULL,Period(),0))
       {// no specific bias bar in bias case but the general bias color coded lines -100 all red to 100 all green
@@ -8268,7 +8364,7 @@ void GoatTickBody()
       LastStopoutTime = TimeCurrent();
       Seq_Buy.End_Sequence ("Day/Weekend Close"); Seq_Buy_Virtual.End_Sequence ("Day/Weekend Close");
       Seq_Sell.End_Sequence("Day/Weekend Close"); Seq_Sell_Virtual.End_Sequence("Day/Weekend Close");
-      if(!FastSpeed_Flag) VLineCreate(0,Key+"_STOPOUT_"+TimeToString(TimeCurrent(),TIME_DATE)+" "+TimeToString(TimeCurrent(),TIME_MINUTES),0,iTime(NULL,Period(),0),clrDarkOrange,STYLE_SOLID,3,false,false,false,0);
+      if(!FastSpeed_Flag) GoatVLineCreate(0,Key+"_STOPOUT_"+TimeToString(TimeCurrent(),TIME_DATE)+" "+TimeToString(TimeCurrent(),TIME_MINUTES),0,iTime(NULL,Period(),0),clrDarkOrange,STYLE_SOLID,3,false,false,false,0); // B58 headless
      }
      if(Trades==0 && LastStopoutTime!=0 && (TimeCurrent()>(LastStopoutTime+Mode_Restart*60*60)) ) StopOut_Flag = false;
     }
@@ -8576,6 +8672,210 @@ bool GoatEmaBuffersReady(const int shift)
    return true;
   }
 // B49b:end signal-ready
+// B58:begin warm
+// B58 PR 3 (GOAT-EA#396 rows 3, 9, 31, 33, 34; Claude-Mac goatai#2943 7475662419). The first CopyBuffer of a handle whose
+// series is not built yet waits inside MT5, in a timed poll on the EA thread, until the indicator has data: probe pass 4b
+// measured 49.8 s on a cold MN1 series, in OnTimer. On a live headless chart OnInit copies every handle the roots read
+// once, so that wait is paid there. In probe pass 4c each OnInit copy returned data on its first call (3.9 s at most), and
+// the next copy took 2-7 us. The copies go into a local array, so no buffer the roots read changes. A handle that is not
+// ready after its first copy is copied again every 100 ms, for up to GOAT_WARM_POLL_MS in all.
+// Ready (GoatWarmReady; Codex goatai#2943 7477916053 item 2, Claude-Mac 7477928356), in this order: BarsCalculated is
+// above 0 (nothing else is asked of a handle without data); every bar of its series is calculated (BarsCalculated >= Bars),
+// so every index a root can ask is calculated, GoatBrkATR's time-derived one included (it copies only an index below Bars:
+// GoatBrkBarAt's, or the bar after it when that one was still forming, if the series holds it; Codex 7480711956 item 2);
+// the series holds the deepest bar the other roots read (GoatWarmDepth); and every buffer the roots read from the
+// handle copies in full, from the current bar to that deepest one.
+// A handle not ready by the bound is cold (Codex goatai#2943 7476340361: no root may copy it to find out it is still not
+// ready). It is logged by name, kept on the cold list, and its global (the slot the roots read) is set to INVALID_HANDLE,
+// so each root's CopyBuffer fails at once, without touching the series, and the root takes the failed-copy path it already
+// has (GoatSignalBufferReady: NEUTRAL, or B49b's reuse of the values it holds from the same indicator; GoatBrkATR: 0;
+// GoatSingleOpen: refused, "no ATR on the closed bar"; GetSize: GoatAtrUnavailable while ATR_Buf is empty). Once a second
+// OnTimer asks each cold handle GoatWarmReady (probe pass 5: BarsCalculated never waits with the main thread held, 4 us at
+// most; passes 6 and 6c: nor do Bars, the readiness copies or a copy of the deepest bar, on built series of every kind: no
+// call reached 100 ms in six 700 ms holds). Ready, the handle goes back into its slot, with one log line, and the roots copy
+// it as before.
+// A live re-init keeps EA globals, the roots' caches too (Codex 7477916053 item 3): GoatWarmBind frees a slot's cache when
+// the indicator behind it changed (symbol, timeframe, inputs, made or not; a PERIOD_CURRENT timeframe is the chart's own
+// period, GoatWarmTfKey, Codex 7480711956 item 1), so a failed copy never reuses another
+// indicator's values; an unchanged indicator keeps them (B49b's reuse). The cold list is released at the top of OnInit,
+// before any handle is made (item 1: MT5 hands back the same handle for an identical indicator; probe pass 6 found it counts
+// references (after one release the other request's handle kept calculating), so either order keeps this init's handles;
+// releasing first does not rely on that count).
+// Never in the tester, never with the switch off: the list stays empty, no slot or cache changes, and OnInit, OnTimer and
+// every root copy are B57's.
+#define GOAT_WARM_POLL_MS 30000
+int    g_GoatWarmColdHandle[];   // the handles OnInit could not warm, out of their slots
+int    g_GoatWarmColdSlot[];     // the slot each one goes back into (GoatWarmSlotSet)
+string g_GoatWarmColdName[];     // its name, for the log
+string g_GoatWarmSource[];       // per slot, the indicator whose values its cache holds (GoatWarmSource); kept over a re-init
+void GoatWarmAdd(int &handles[],int &slots[],string &names[],const int handle,const int slot,const string name)
+  {
+   int k=ArraySize(handles);
+   ArrayResize(handles,k+1); ArrayResize(slots,k+1); ArrayResize(names,k+1);
+   handles[k]=handle; slots[k]=slot; names[k]=name;
+  }
+bool GoatWarmCopy(const int handle,const int buffer)
+  {
+   double v[];
+   return CopyBuffer(handle,buffer,0,1,v)>0;
+  }
+// The global a root reads for each slot: 0 ATR_MA_handle, 1 RSI_handle, 2 ADX_handle, 3 BB_handle, 4 MACD_handle,
+// 5 RSI2_handle, 10+i EMA_handles[i].
+void GoatWarmSlotSet(const int slot,const int handle)
+  {
+   if(slot==0) ATR_MA_handle=handle;
+   if(slot==1) RSI_handle=handle;
+   if(slot==2) ADX_handle=handle;
+   if(slot==3) BB_handle=handle;
+   if(slot==4) MACD_handle=handle;
+   if(slot==5) RSI2_handle=handle;
+   if(slot>=10 && slot-10<ArraySize(EMA_handles)) EMA_handles[slot-10]=handle;
+  }
+// What the roots read from each slot (Shift_Sig is 1 on every signal path): its timeframe; its buffers (ADX: main, +DI,
+// -DI; BB: base, upper, lower; MACD: buffer 1; the others: 0); and how many bars, from the current one, reach the deepest
+// they read: RSI, RSI2 and BB shift 1 count 2 (3); ADX, MACD and each EMA shift 1 count 1 (2); ATR bars 0 and 1 in GetSize
+// and GoatSingleOpen (2), and GoatBrkATR's time-derived index, below Bars, which BarsCalculated >= Bars covers.
+ENUM_TIMEFRAMES GoatWarmTf(const int slot)
+  {
+   if(slot==0) return ATR_TF;
+   if(slot==1) return RSI_TF;
+   if(slot==2) return ADX_TF;
+   if(slot==3) return BB_TF;
+   if(slot==4) return MACD_TF;
+   if(slot==5) return RSI2_TF;
+   return EMA_TF;
+  }
+int GoatWarmBuffer(const int slot,const int k)
+  {
+   if(slot==2) return (k==0 ? MAIN_LINE : (k==1 ? PLUSDI_LINE : (k==2 ? MINUSDI_LINE : -1)));
+   if(slot==3) return (k==0 ? BASE_LINE : (k==1 ? UPPER_BAND : (k==2 ? LOWER_BAND : -1)));
+   if(k>0) return -1;
+   return (slot==4 ? 1 : 0);
+  }
+int GoatWarmDepth(const int slot)
+  {
+   return ((slot==1 || slot==3 || slot==5) ? 3 : 2);
+  }
+// The bars calculated when the handle is ready, else 0.
+int GoatWarmReady(const int handle,const int slot)
+  {
+   int calc=BarsCalculated(handle);
+   if(calc<=0) return 0;
+   int bars=Bars(_Symbol,GoatWarmTf(slot)),depth=GoatWarmDepth(slot);
+   if(calc<bars || bars<depth) return 0;
+   for(int k=0;GoatWarmBuffer(slot,k)>=0;k++)
+     {
+      double v[];
+      if(CopyBuffer(handle,GoatWarmBuffer(slot,k),0,depth,v)!=depth) return 0;
+     }
+   return calc;
+  }
+void GoatWarmColdRemove(const int i)
+  {
+   int n=ArraySize(g_GoatWarmColdHandle);
+   for(int j=i;j<n-1;j++) {g_GoatWarmColdHandle[j]=g_GoatWarmColdHandle[j+1]; g_GoatWarmColdSlot[j]=g_GoatWarmColdSlot[j+1]; g_GoatWarmColdName[j]=g_GoatWarmColdName[j+1];}
+   ArrayResize(g_GoatWarmColdHandle,n-1); ArrayResize(g_GoatWarmColdSlot,n-1); ArrayResize(g_GoatWarmColdName,n-1);
+  }
+// Every OnInit, whatever the chart, before it makes any handle: a live re-init keeps EA globals, so the previous init's cold
+// handles are released and the list emptied.
+void GoatWarmColdClear()
+  {
+   for(int i=0;i<ArraySize(g_GoatWarmColdHandle);i++) IndicatorRelease(g_GoatWarmColdHandle[i]);
+   ArrayResize(g_GoatWarmColdHandle,0); ArrayResize(g_GoatWarmColdSlot,0); ArrayResize(g_GoatWarmColdName,0);
+  }
+// The timeframe a slot's indicator runs on, for its key: PERIOD_CURRENT (TF_Cur) is the chart's own period, so on the same
+// symbol a chart period change is a new indicator and frees the cache; a fixed timeframe keys as itself, so its reuse is
+// kept when only the chart period changes (Codex goatai#2943 7480711956 item 1).
+string GoatWarmTfKey(const ENUM_TIMEFRAMES tf)
+  {
+   return (string)(tf==PERIOD_CURRENT ? Period() : tf);
+  }
+// The indicator behind each slot in this init, from the arguments OnInit makes it with; "" when OnInit does not make it.
+string GoatWarmSource(const int slot)
+  {
+   string s=_Symbol+"|";
+   if(slot==0) return (((Grid_Size<0||LP_Size_<0||SL_Pips_<0||TP_Pips_<0||TSL_Size_<0||Grid_Min_<0||Grid_Max_<0) || Engine_Mode==Engine_Single || BRK_Start_Seq) ? s+"ATR|"+GoatWarmTfKey(ATR_TF)+"|"+(string)ATR_Period+"|"+(string)ATR_Method : "");
+   if(slot==1) return (RSI_Mode !=RSI_Disabled   ? s+"RSI|"+GoatWarmTfKey(RSI_TF)+"|"+(string)RSI_Period+"|"+(string)RSI_Price : "");
+   if(slot==2) return (ADX_Mode !=Trade_Disabled ? s+"ADX|"+GoatWarmTfKey(ADX_TF)+"|"+(string)ADX_Period : "");
+   if(slot==3) return (BB_Mode  !=BB_Disabled    ? s+"BB|"+GoatWarmTfKey(BB_TF)+"|"+(string)BB_Period+"|"+(string)BB_Deviation+"|"+(string)BB_Price : "");
+   if(slot==4) return (MACD_Mode!=Trade_Disabled ? s+"MACD|"+GoatWarmTfKey(MACD_TF)+"|"+MACD_Path+"|"+(string)MACD_Fast+"|"+(string)MACD_Slow+"|"+(string)MACD_Signal+"|"+(string)MACD_Price+"|"+(string)MACD_Deviations+"|"+(string)MACD_Mode_Trend : "");
+   if(slot==5) return (RSI2_Mode!=RSI_Disabled   ? s+"RSI2|"+GoatWarmTfKey(RSI2_TF)+"|"+(string)RSI2_Period+"|"+(string)RSI2_Price : "");
+   return (EMA_Mode!=Trade_Disabled ? s+"EMA|"+GoatWarmTfKey(EMA_TF)+"|"+(string)EMA_Period+"|"+(string)EMA_Exponent+"|"+(string)(slot-10)+"|"+(string)EMA_Method+"|"+(string)EMA_Price : "");
+  }
+// The cache each slot's roots copy into and reuse after a failed copy.
+void GoatWarmCacheFree(const int slot)
+  {
+   if(slot==0) ArrayResize(ATR_Buf,0);
+   if(slot==1) ArrayResize(RSI_Buf,0);
+   if(slot==2) {ArrayResize(ADX_Main_Buf,0); ArrayResize(ADX_PLS_Buf,0); ArrayResize(ADX_MNS_Buf,0);}
+   if(slot==3) {ArrayResize(BB_Mi_Buf,0); ArrayResize(BB_Hi_Buf,0); ArrayResize(BB_Lo_Buf,0);}
+   if(slot==4) ArrayResize(MACD_Clr_Buf,0);
+   if(slot==5) ArrayResize(RSI2_Buf,0);
+   if(slot>=10 && slot-10<ArraySize(EMAs)) ArrayResize(EMAs[slot-10].Buf,0);
+  }
+// Every live headless OnInit, before the warm-up: a slot whose indicator is not the one its cache was filled from loses
+// the cache; an unchanged one keeps it.
+void GoatWarmBind()
+  {
+   int n=10+ArraySize(EMA_handles);
+   ArrayResize(g_GoatWarmSource,n);
+   for(int s=0;s<n;s++)
+     {
+      if(s>5 && s<10) continue;
+      string src=GoatWarmSource(s);
+      if(src==g_GoatWarmSource[s]) continue;
+      GoatWarmCacheFree(s);
+      g_GoatWarmSource[s]=src;
+     }
+  }
+int GoatWarmHandles()
+  {
+   GoatWarmBind();
+   int handles[],slots[]; string names[];
+   // ATR_MA_handle exists only when OnInit made it: for the grid's ATR sizes, the single-trade engine or a breakout sequence.
+   if((Grid_Size<0||LP_Size_<0||SL_Pips_<0||TP_Pips_<0||TSL_Size_<0||Grid_Min_<0||Grid_Max_<0) || Engine_Mode==Engine_Single || BRK_Start_Seq)
+      GoatWarmAdd(handles,slots,names,ATR_MA_handle,0,"ATR");
+   if(RSI_Mode !=RSI_Disabled)   GoatWarmAdd(handles,slots,names,RSI_handle,1,"RSI");
+   if(EMA_Mode !=Trade_Disabled) for(int i=0;i<EMA_Count;i++) GoatWarmAdd(handles,slots,names,EMA_handles[i],10+i,"EMA "+IntegerToString(i+1));
+   if(ADX_Mode !=Trade_Disabled) GoatWarmAdd(handles,slots,names,ADX_handle,2,"ADX");
+   if(BB_Mode  !=BB_Disabled)    GoatWarmAdd(handles,slots,names,BB_handle,3,"BB");
+   if(MACD_Mode!=Trade_Disabled) GoatWarmAdd(handles,slots,names,MACD_handle,4,"MACD");
+   if(RSI2_Mode!=RSI_Disabled)   GoatWarmAdd(handles,slots,names,RSI2_handle,5,"RSI2");
+   int n=ArraySize(handles),open=0;
+   bool read[];
+   ArrayResize(read,n);
+   uint t0=GetTickCount();
+   for(int i=0;i<n;i++) {read[i]=GoatWarmCopy(handles[i],GoatWarmBuffer(slots[i],0)) && GoatWarmReady(handles[i],slots[i])>0; if(!read[i]) open++;}
+   uint p0=GetTickCount();
+   while(open>0 && GetTickCount()-p0<GOAT_WARM_POLL_MS && !IsStopped())
+     {
+      Sleep(100);
+      for(int i=0;i<n;i++) if(!read[i] && GoatWarmCopy(handles[i],GoatWarmBuffer(slots[i],0)) && GoatWarmReady(handles[i],slots[i])>0) {read[i]=true; open--;}
+     }
+   for(int i=0;i<n;i++) if(!read[i])
+     {
+      Print("GOAT warm-up: ",names[i]," is not ready after ",IntegerToString(GOAT_WARM_POLL_MS/1000)," s; no root copies it until every bar it reads is calculated (until then its signal is NEUTRAL, or the ATR size is unavailable)");
+      int k=ArraySize(g_GoatWarmColdHandle);
+      ArrayResize(g_GoatWarmColdHandle,k+1); ArrayResize(g_GoatWarmColdSlot,k+1); ArrayResize(g_GoatWarmColdName,k+1);
+      g_GoatWarmColdHandle[k]=handles[i]; g_GoatWarmColdSlot[k]=slots[i]; g_GoatWarmColdName[k]=names[i];
+      GoatWarmSlotSet(slots[i],INVALID_HANDLE);
+     }
+   Print("GOAT warm-up: ",IntegerToString(n-open)," of ",IntegerToString(n)," indicator handles read in OnInit, ",IntegerToString(GetTickCount()-t0)," ms");
+   return open;
+  }
+// OnTimer, once a second: a cold handle that is ready goes back into its slot.
+void GoatWarmRecover()
+  {
+   for(int i=ArraySize(g_GoatWarmColdHandle)-1;i>=0;i--)
+     {
+      int calc=GoatWarmReady(g_GoatWarmColdHandle[i],g_GoatWarmColdSlot[i]);
+      if(calc<=0) continue;
+      GoatWarmSlotSet(g_GoatWarmColdSlot[i],g_GoatWarmColdHandle[i]);
+      Print("GOAT warm-up: ",g_GoatWarmColdName[i]," is ready now (",IntegerToString(calc)," bars calculated, every one its series holds); the roots read it again");
+      GoatWarmColdRemove(i);
+     }
+  }
+// B58:end warm
 // B54:begin brk-signal
 // B54 (docs/b54/BREAKOUT_ENTRIES_SPEC.md 3.2-3.5): entry A, the N-bar / prior-day breakout. UpdateCurrentSignals computes
 // BRK_Sig once per new BRK_TF_ bar from the closed trigger bar s (= Shift_Sig = 1) and holds it for that bar: the forming
@@ -8616,6 +8916,7 @@ double GoatBrkATR(const datetime t)
    int k=GoatBrkBarAt(ATR_TF,t-1);
    if(k<0) return 0.0;
    if(iTime(_Symbol,ATR_TF,k)+PeriodSeconds(ATR_TF)>t) k++;   // that bar was still forming at t
+   if(k>=Bars(_Symbol,ATR_TF)) return 0.0; // B58 warm: no earlier closed ATR_TF bar in the series, so no copy past its oldest bar (Codex goatai#2943 7480711956 item 2)
    double b[];
    if(CopyBuffer(ATR_MA_handle,0,k,1,b)!=1) return 0.0;
    return (b[0]>0.0 && b[0]!=EMPTY_VALUE) ? b[0] : 0.0;
@@ -9453,7 +9754,7 @@ bool GoatSingleOpen(SEQUENCE &s,double price)
    if(Ledger_Mode==Ledger_PositionJoin && LastOrderTicket>0) {s.LedgerAddPosition((ulong)LastOrderTicket); s.AccumulateSequenceDealPL((ulong)LastDealTicket);} // B49a (F2): join the position, book its entry commission
    if(LastOrderTicket>0) {if(s.PersistStartMsc==0) s.PersistStart((ulong)LastOrderTicket); else s.PersistLevels();} // B49a (F1-lite): the restart record
    s.UpdateLockTPSL(s.Trades_Count);
-   HLineCreate(0,b50_desc,0,price,(s.dir==OP_BUY)?clrBlue:C'225,68,29',STYLE_DOT,1,true,false,false,0);
+   GoatHLineCreate(0,b50_desc,0,price,(s.dir==OP_BUY)?clrBlue:C'225,68,29',STYLE_DOT,1,true,false,false,0); // B58 headless
    Print(b50_desc,": Price=",DoubleToString(price,_Digits)," Lots=",DoubleToString(Lots_Order,2)," SL=",DoubleToString(s.Size_SL,_Digits),
          " TP=",DoubleToString(s.Size_TP,_Digits)," Single Filled");
    GoatSingleRefusal(b50_side,0,"","");
@@ -10022,8 +10323,8 @@ bool GoatSingleAccountWatch()
    string b51_why="";
    int    b51_state=GoatSingleAccountState(b51_why);
    if(b51_state!=b51_last)
-      Print("Single-trade engine: account state ",IntegerToString(b51_state)," (1 demo, 0 unknown, -1 not demo): mode=",IntegerToString(AccountInfoInteger(ACCOUNT_TRADE_MODE)),
-            " login=",IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN))," balance=",DoubleToString(AccountInfoDouble(ACCOUNT_BALANCE),2)," allowed=",IntegerToString(AccountInfoInteger(ACCOUNT_TRADE_ALLOWED)),
+      Print("Single-trade engine: account state ",IntegerToString(b51_state)," (1 demo, 0 unknown, -1 not demo)",(GoatChartHeadless() ? "" : ": mode="+IntegerToString(AccountInfoInteger(ACCOUNT_TRADE_MODE))), // B58 headless
+            (GoatChartHeadless() ? "" : " login="+IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN))+" balance="+DoubleToString(AccountInfoDouble(ACCOUNT_BALANCE),2)+" allowed="+IntegerToString(AccountInfoInteger(ACCOUNT_TRADE_ALLOWED))), // B58 headless
             " connected=",IntegerToString(TerminalInfoInteger(TERMINAL_CONNECTED))," ",b51_why);
    b51_last=b51_state;
    if(b51_state==GOAT_ACCOUNT_NOT_DEMO) {GoatSingleAccountRemove(b51_why); return true;}
@@ -10271,7 +10572,7 @@ int OpenPosition(int OP,int magic,double lots,double Level_SL,double Size_SL,dou
 
    if(OP == POSITION_TYPE_BUY)
    {
-    if(ArrowDraw){
+    if(!GoatChartHeadless() && ArrowDraw){ // B58 headless
      ArrowCreate(0,IntegerToString(arrows++,3,'U'),0,0,bid,233,ANCHOR_TOP,clrBlue,STYLE_DOT,1,false,false,true,0);
      if(ObjectFind(0,IntegerToString(arrows-99,3,'U')) >= 0) ArrowDelete(0,IntegerToString(arrows-99,3,'U'));}
 
@@ -10325,7 +10626,7 @@ int OpenPosition(int OP,int magic,double lots,double Level_SL,double Size_SL,dou
 //-------------------------------------------------------------------------
    if(OP == POSITION_TYPE_SELL)
    {
-    if(ArrowDraw){
+    if(!GoatChartHeadless() && ArrowDraw){ // B58 headless
      ArrowCreate(0,IntegerToString(arrows++,3,'D'),0,0,ask,234,ANCHOR_BOTTOM,clrRed,STYLE_DOT,1,false,false,true,0);
      if(ObjectFind(0,IntegerToString(arrows-99,3,'D')) >= 0) ArrowDelete(0,IntegerToString(arrows-99,3,'D'));}
 
@@ -11410,6 +11711,7 @@ bool CPanelDialog::CreateListView(CListView &listV,const string name,int x,int y
 //+------------------------------------------------------------------+
 bool SetEdit(CEdit &edit1,string text,color ctext=clrNONE,int Fsize=0,color cback=clrNONE,color cborder=clrNONE,ENUM_FONT font=0)
   {
+   if(GoatChartHeadless()) return false; // B58 headless: no panel
    if(FastSpeed_Flag || g_GoatPanelUnavailable) return false; // B44 item 9: no panel, nothing to draw
 
    edit1.Text(text);
@@ -11425,6 +11727,7 @@ bool SetEdit(CEdit &edit1,string text,color ctext=clrNONE,int Fsize=0,color cbac
 //+------------------------------------------------------------------+
 void NewsDisplayFunction(bool active,color clrtext)
   {
+   if(GoatChartHeadless()) return; // B58 headless: no panel list
    if(Mode_News==News_Disabled || g_GoatPanelUnavailable) return; // B44 item 9: no panel list to fill
 
    datetime now = TimeCurrent();

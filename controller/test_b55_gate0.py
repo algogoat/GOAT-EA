@@ -32,6 +32,7 @@ import inspect
 import io
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -116,7 +117,7 @@ print(json.dumps(dict(files=files, schema=schema, appended=list(APPENDED_INPUTS)
 
 # B58 (account-rows): runtime pins this tree's code adds after B55 (studio_tester_report.RUNTIME_INPUT_DEFAULTS), each at its
 # default. B54's code never pins them, so tree() takes them out, refusing any other value, before the comparison.
-LATER_RUNTIME_PINS = {'Sequence_Export_Account_Rows': 'true'}
+LATER_RUNTIME_PINS = {'Sequence_Export_Account_Rows': 'true', 'Chart_Headless': 'false'}   # B58 (account-rows, headless)
 
 
 def tree(raw, schema):
@@ -126,6 +127,24 @@ def tree(raw, schema):
         if out['pinned'].pop(name, None) != default:
             raise AssertionError('this tree does not pin ' + name + ' at its default ' + default)
     return out
+
+
+# B58: code inserted before OnInit moves the entrypoint's lines, so an init refusal names its rule at a later line of
+# GOAT V1.49.mq5 than B54's (BRK_BARS_RANGE: B54 5131, this tree 5178). The line is not the outcome; the rule, its
+# fields, alert and code are, and the comparison keeps them. Where each rule sits is pinned apart:
+# test_studio_ea_init_rules (every listed line carries its condition text) and test_b54_init / test_b55_init (the blocks).
+EA_LINE = re.compile(r'(GOAT V1\.49\.mq5):\d+')
+
+
+def unlined(value):
+    """value with every 'GOAT V1.49.mq5:<n>' reference made 'GOAT V1.49.mq5:<line>' (strings inside dicts and lists too)."""
+    if isinstance(value, str):
+        return EA_LINE.sub(r'\1:<line>', value)
+    if isinstance(value, dict):
+        return {key: unlined(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [unlined(item) for item in value]
+    return value
 
 
 def _git(*args):
@@ -203,7 +222,8 @@ class Gate0Tests(unittest.TestCase):
         cls.s55 = json.loads((ROOT / 'controller/contracts/v149/inputs.json').read_text(encoding='utf-8-sig'))
         cls.b54 = b54_baseline(cls.names)
         cls.s54 = cls.b54['schema']
-        cls.cand = {name: tree(cls.raw[name], cls.s55) for name in cls.names}
+        cls.b54['files'] = unlined(cls.b54['files'])   # B58: the EA line is not compared (EA_LINE above)
+        cls.cand = {name: unlined(tree(cls.raw[name], cls.s55)) for name in cls.names}
 
     def test_the_files_are_every_pool_folder_and_b54s_breakout_sets(self):
         self.assertIn('b54-pool', self.manifests, 'the 61 qualified SETs')
@@ -241,7 +261,16 @@ class Gate0Tests(unittest.TestCase):
     def test_this_trees_code_on_b54s_schema_is_b54(self):
         for name in self.names:
             with self.subTest(file=name):
-                self.assertEqual(json.loads(json.dumps(tree(self.raw[name], self.s54))), self.b54['files'][name])
+                self.assertEqual(unlined(json.loads(json.dumps(tree(self.raw[name], self.s54)))), self.b54['files'][name])
+
+    def test_the_line_is_all_that_is_taken_out(self):
+        # B58: unlined changes the EA line number only; another rule, alert or code still differs.
+        a = 'Rule BRK_BARS_RANGE (GOAT V1.49.mq5:5131) fails'
+        self.assertEqual(unlined(a), unlined(a.replace('5131', '5178')))
+        self.assertNotEqual(unlined(a), unlined(a.replace('BRK_BARS_RANGE', 'BRK_WITHOUT_SINGLE')))
+        self.assertEqual(unlined({'x': [a]}), {'x': ['Rule BRK_BARS_RANGE (GOAT V1.49.mq5:<line>) fails']})
+        self.assertTrue(any('GOAT V1.49.mq5:<line>' in json.dumps(self.b54['files'][name]) for name in self.names),
+                        'some refusal names its EA line (the comparison is not vacuous)')
 
     def test_1_to_4_every_file(self):
         for name in self.names:

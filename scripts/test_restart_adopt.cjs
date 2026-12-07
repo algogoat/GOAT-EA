@@ -112,7 +112,7 @@ function sequence(t,{dir=0,virtual=false}={}){
   IntegerToString:v=>String(v),DoubleToString:(v,d)=>Number(v).toFixed(d),MathIsValidNumber:v=>Number.isFinite(v),GetLastError:()=>4501,
   ArraySize:a=>a.length,ArrayResize:(a,n)=>{while(a.length<n)a.push(a.objects?{ticket:0,price_level:0,price_trade:0,lots:0,sl:0,tp:0}:0);a.length=n;return n;},
   Print:(...a)=>t.logs.push(a.join('')),Alert:(...a)=>t.alerts.push(a.join('')),
-  HLineCreate:()=>true,HLineDelete:()=>true,ObjectFind:()=>-1,clrAqua:0,clrBlue:0,STYLE_DASHDOT:0,STYLE_SOLID:0,STYLE_DASH:0,
+  HLineCreate:()=>true,HLineDelete:()=>true,ObjectFind:()=>-1,GoatHLineCreate:()=>true,GoatChartHeadless:()=>false,/* B58 headless: off */clrAqua:0,clrBlue:0,STYLE_DASHDOT:0,STYLE_SOLID:0,STYLE_DASH:0,
   GlobalVariableSet:(k,v)=>{t.writes.push(k);if(t.failWrites.has(k.split('_').pop())||t.failWrites.has('*'))return 0;t.gv.set(k,Number(v));return 1;},
   GlobalVariableGetRef:(k,set)=>{if(!t.gv.has(k))return false;set(t.gv.get(k));return true;},
   GlobalVariableDel:k=>t.gv.delete(k),

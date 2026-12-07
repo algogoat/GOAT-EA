@@ -176,8 +176,9 @@ const midnight=t=>t-t%DAY;
   ['empty ARF',good.replace('ARF:0.456','ARF:')],['empty file','']]) {assert.equal(read(text)[0],false,label);}
  ok();}
 // 5) Wiring.
-{const lastInput=[...main.matchAll(/^\s*(?:input|sinput)\s+\w+\s+(\w+)/gm)].at(-1);
- assert.equal(lastInput[1],'BlindExport','BlindExport is the last input of the entrypoint (after Studio_MonitorRunPath)');
+{const lastInputs=[...main.matchAll(/^\s*(?:input|sinput)\s+\w+\s+(\w+)/gm)].slice(-2).map(m=>m[1]);
+ // B58 headless (scripts/test_b58_no_drift.cjs section 8): Chart_Headless, the live chart's display switch, is appended after it.
+ assert.deepEqual(lastInputs,['BlindExport','Chart_Headless'],'BlindExport is the last input of the entrypoint before B58\'s Chart_Headless (after Studio_MonitorRunPath)');
  assert.match(main,/sinput string Studio_MonitorRunPath="";[^\n]*\n\/\/[^\n]*\ninput bool BlindExport=false;/);
  assert.ok(!/BlindExport/.test(unit(header,'void WriteSet(string desc)')),'WriteSet never writes it');
  assert.ok(!/BlindExport/.test(header),'the input header (contract pin) is unchanged by it');
@@ -262,6 +263,9 @@ try{
  // B58 (account-rows, scripts/test_b58_no_drift.cjs): the line naming Sequence_Export_Account_Rows=true is taken out too.
  assert.equal(store.split('Sequence_Export_Account_Rows').length,2,'RunAndStoreSet names Sequence_Export_Account_Rows once (B58)');
  store=store.replace(/\n[^\n]*mode="Sequence_Export_Account_Rows=true\\n"\+mode;[^\n]*/,'');
+ // B58 headless (scripts/test_b58_no_drift.cjs section 8): the line naming Chart_Headless=false is taken out too.
+ assert.equal(store.split('Chart_Headless').length,2,'RunAndStoreSet names Chart_Headless once (B58 headless)');
+ store=store.replace(/\n[^\n]*mode="Chart_Headless=false\\n"\+mode;[^\n]*/,'');
  const a=store.indexOf('   // B44 item 5: with BlindExport'),b=store.indexOf('   if(profit>0)');
  store=(store.slice(0,a)+store.slice(b)).replace('(BlindExport ? rank_sr  : FetchMetric(exports[0],"SR"))','FetchMetric(exports[0],"SR")')
   .replace('(BlindExport ? rank_arf : FetchMetric(exports[0],"ARF"))','FetchMetric(exports[0],"ARF")')

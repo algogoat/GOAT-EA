@@ -4504,6 +4504,7 @@ int OnInit()
    GoatNoTickForget(); // B49b (F4): a re-init (symbol, timeframe, inputs) keeps the EA's globals, never its last tick
    g_GoatManageOnly=GOAT_MANAGE_NONE; g_GoatLicenceRetriedMs=0; // B49b (F1): manage-only is re-derived below from the licence and expiry, never carried over a re-init
    g_GoatFeedInitDone=false; // B49b (LAG-A): its own OnTick() call below is not a real tick
+   GoatWarmColdClear(); // B58 warm: the previous init's cold handles are released before this init makes any handle (MT5 hands back the same handle for an identical indicator: Codex goatai#2943 7477916053 item 1)
    g_GoatStudioReadOnlyMonitor=Studio_ReadOnlyMonitor;
    g_GoatStudioMonitorRunPath=Studio_MonitorRunPath;
    if(Studio_ReadOnlyMonitor && Studio_MonitorRunPath!="" &&
@@ -5273,6 +5274,7 @@ int OnInit()
    if(MACD_Mode!= Trade_Disabled && MACD_handle == INVALID_HANDLE) {Print("iCustom MACD failed. err=",GetLastError()," path=",MACD_Path); return(INIT_FAILED);}
    if(RSI2_Mode!= RSI_Disabled && RSI2_handle == INVALID_HANDLE) {Print("iRSI (RSI2) failed. err=",GetLastError()); return(INIT_FAILED);}
 // B49b:end signal-handles
+   if(GoatChartHeadless() && !MQLInfoInteger(MQL_TESTER)) GoatWarmHandles(); else ArrayResize(g_GoatWarmSource,0); // B58 warm: on a live headless chart the first copy of every handle the roots read is paid here, not in OnTick/OnTimer (GOAT-EA#396 PR 3); elsewhere no cache is bound, so the next live headless init frees every one (GoatWarmBind)
 //-------------------------------------------------------------------------
    RSI_Sig=EMA_Sig=ADX_Sig=BB_Sig=MACD_Sig=RSI2_Sig=OP_NULL;
 //-------------------------------------------------------------------------
@@ -7425,6 +7427,7 @@ void GoatTimerBody(void)
    GoatNoTickTimer(); // B49b (F4): exits without a tick (live trading charts only)
    GoatStatusFlush(); // B49b (LAG-A): the feed-age status file (at most every GOAT_STATUS_WRITE_MS; live trading charts only)
    GoatTimingFlush(); // B49b (LAG-T): one timing line a minute
+   GoatWarmRecover(); // B58 warm: once a second, a cold handle goes back into its slot when GoatWarmReady shows every bar its roots read calculated (an empty list: nothing)
    if(g_GoatStudioReadOnlyMonitor)
    {
       if(g_GoatStudioWorkerDiagnosticPending)
@@ -8669,6 +8672,210 @@ bool GoatEmaBuffersReady(const int shift)
    return true;
   }
 // B49b:end signal-ready
+// B58:begin warm
+// B58 PR 3 (GOAT-EA#396 rows 3, 9, 31, 33, 34; Claude-Mac goatai#2943 7475662419). The first CopyBuffer of a handle whose
+// series is not built yet waits inside MT5, in a timed poll on the EA thread, until the indicator has data: probe pass 4b
+// measured 49.8 s on a cold MN1 series, in OnTimer. On a live headless chart OnInit copies every handle the roots read
+// once, so that wait is paid there. In probe pass 4c each OnInit copy returned data on its first call (3.9 s at most), and
+// the next copy took 2-7 us. The copies go into a local array, so no buffer the roots read changes. A handle that is not
+// ready after its first copy is copied again every 100 ms, for up to GOAT_WARM_POLL_MS in all.
+// Ready (GoatWarmReady; Codex goatai#2943 7477916053 item 2, Claude-Mac 7477928356), in this order: BarsCalculated is
+// above 0 (nothing else is asked of a handle without data); every bar of its series is calculated (BarsCalculated >= Bars),
+// so every index a root can ask is calculated, GoatBrkATR's time-derived one included (it copies only an index below Bars:
+// GoatBrkBarAt's, or the bar after it when that one was still forming, if the series holds it; Codex 7480711956 item 2);
+// the series holds the deepest bar the other roots read (GoatWarmDepth); and every buffer the roots read from the
+// handle copies in full, from the current bar to that deepest one.
+// A handle not ready by the bound is cold (Codex goatai#2943 7476340361: no root may copy it to find out it is still not
+// ready). It is logged by name, kept on the cold list, and its global (the slot the roots read) is set to INVALID_HANDLE,
+// so each root's CopyBuffer fails at once, without touching the series, and the root takes the failed-copy path it already
+// has (GoatSignalBufferReady: NEUTRAL, or B49b's reuse of the values it holds from the same indicator; GoatBrkATR: 0;
+// GoatSingleOpen: refused, "no ATR on the closed bar"; GetSize: GoatAtrUnavailable while ATR_Buf is empty). Once a second
+// OnTimer asks each cold handle GoatWarmReady (probe pass 5: BarsCalculated never waits with the main thread held, 4 us at
+// most; passes 6 and 6c: nor do Bars, the readiness copies or a copy of the deepest bar, on built series of every kind: no
+// call reached 100 ms in six 700 ms holds). Ready, the handle goes back into its slot, with one log line, and the roots copy
+// it as before.
+// A live re-init keeps EA globals, the roots' caches too (Codex 7477916053 item 3): GoatWarmBind frees a slot's cache when
+// the indicator behind it changed (symbol, timeframe, inputs, made or not; a PERIOD_CURRENT timeframe is the chart's own
+// period, GoatWarmTfKey, Codex 7480711956 item 1), so a failed copy never reuses another
+// indicator's values; an unchanged indicator keeps them (B49b's reuse). The cold list is released at the top of OnInit,
+// before any handle is made (item 1: MT5 hands back the same handle for an identical indicator; probe pass 6 found it counts
+// references (after one release the other request's handle kept calculating), so either order keeps this init's handles;
+// releasing first does not rely on that count).
+// Never in the tester, never with the switch off: the list stays empty, no slot or cache changes, and OnInit, OnTimer and
+// every root copy are B57's.
+#define GOAT_WARM_POLL_MS 30000
+int    g_GoatWarmColdHandle[];   // the handles OnInit could not warm, out of their slots
+int    g_GoatWarmColdSlot[];     // the slot each one goes back into (GoatWarmSlotSet)
+string g_GoatWarmColdName[];     // its name, for the log
+string g_GoatWarmSource[];       // per slot, the indicator whose values its cache holds (GoatWarmSource); kept over a re-init
+void GoatWarmAdd(int &handles[],int &slots[],string &names[],const int handle,const int slot,const string name)
+  {
+   int k=ArraySize(handles);
+   ArrayResize(handles,k+1); ArrayResize(slots,k+1); ArrayResize(names,k+1);
+   handles[k]=handle; slots[k]=slot; names[k]=name;
+  }
+bool GoatWarmCopy(const int handle,const int buffer)
+  {
+   double v[];
+   return CopyBuffer(handle,buffer,0,1,v)>0;
+  }
+// The global a root reads for each slot: 0 ATR_MA_handle, 1 RSI_handle, 2 ADX_handle, 3 BB_handle, 4 MACD_handle,
+// 5 RSI2_handle, 10+i EMA_handles[i].
+void GoatWarmSlotSet(const int slot,const int handle)
+  {
+   if(slot==0) ATR_MA_handle=handle;
+   if(slot==1) RSI_handle=handle;
+   if(slot==2) ADX_handle=handle;
+   if(slot==3) BB_handle=handle;
+   if(slot==4) MACD_handle=handle;
+   if(slot==5) RSI2_handle=handle;
+   if(slot>=10 && slot-10<ArraySize(EMA_handles)) EMA_handles[slot-10]=handle;
+  }
+// What the roots read from each slot (Shift_Sig is 1 on every signal path): its timeframe; its buffers (ADX: main, +DI,
+// -DI; BB: base, upper, lower; MACD: buffer 1; the others: 0); and how many bars, from the current one, reach the deepest
+// they read: RSI, RSI2 and BB shift 1 count 2 (3); ADX, MACD and each EMA shift 1 count 1 (2); ATR bars 0 and 1 in GetSize
+// and GoatSingleOpen (2), and GoatBrkATR's time-derived index, below Bars, which BarsCalculated >= Bars covers.
+ENUM_TIMEFRAMES GoatWarmTf(const int slot)
+  {
+   if(slot==0) return ATR_TF;
+   if(slot==1) return RSI_TF;
+   if(slot==2) return ADX_TF;
+   if(slot==3) return BB_TF;
+   if(slot==4) return MACD_TF;
+   if(slot==5) return RSI2_TF;
+   return EMA_TF;
+  }
+int GoatWarmBuffer(const int slot,const int k)
+  {
+   if(slot==2) return (k==0 ? MAIN_LINE : (k==1 ? PLUSDI_LINE : (k==2 ? MINUSDI_LINE : -1)));
+   if(slot==3) return (k==0 ? BASE_LINE : (k==1 ? UPPER_BAND : (k==2 ? LOWER_BAND : -1)));
+   if(k>0) return -1;
+   return (slot==4 ? 1 : 0);
+  }
+int GoatWarmDepth(const int slot)
+  {
+   return ((slot==1 || slot==3 || slot==5) ? 3 : 2);
+  }
+// The bars calculated when the handle is ready, else 0.
+int GoatWarmReady(const int handle,const int slot)
+  {
+   int calc=BarsCalculated(handle);
+   if(calc<=0) return 0;
+   int bars=Bars(_Symbol,GoatWarmTf(slot)),depth=GoatWarmDepth(slot);
+   if(calc<bars || bars<depth) return 0;
+   for(int k=0;GoatWarmBuffer(slot,k)>=0;k++)
+     {
+      double v[];
+      if(CopyBuffer(handle,GoatWarmBuffer(slot,k),0,depth,v)!=depth) return 0;
+     }
+   return calc;
+  }
+void GoatWarmColdRemove(const int i)
+  {
+   int n=ArraySize(g_GoatWarmColdHandle);
+   for(int j=i;j<n-1;j++) {g_GoatWarmColdHandle[j]=g_GoatWarmColdHandle[j+1]; g_GoatWarmColdSlot[j]=g_GoatWarmColdSlot[j+1]; g_GoatWarmColdName[j]=g_GoatWarmColdName[j+1];}
+   ArrayResize(g_GoatWarmColdHandle,n-1); ArrayResize(g_GoatWarmColdSlot,n-1); ArrayResize(g_GoatWarmColdName,n-1);
+  }
+// Every OnInit, whatever the chart, before it makes any handle: a live re-init keeps EA globals, so the previous init's cold
+// handles are released and the list emptied.
+void GoatWarmColdClear()
+  {
+   for(int i=0;i<ArraySize(g_GoatWarmColdHandle);i++) IndicatorRelease(g_GoatWarmColdHandle[i]);
+   ArrayResize(g_GoatWarmColdHandle,0); ArrayResize(g_GoatWarmColdSlot,0); ArrayResize(g_GoatWarmColdName,0);
+  }
+// The timeframe a slot's indicator runs on, for its key: PERIOD_CURRENT (TF_Cur) is the chart's own period, so on the same
+// symbol a chart period change is a new indicator and frees the cache; a fixed timeframe keys as itself, so its reuse is
+// kept when only the chart period changes (Codex goatai#2943 7480711956 item 1).
+string GoatWarmTfKey(const ENUM_TIMEFRAMES tf)
+  {
+   return (string)(tf==PERIOD_CURRENT ? Period() : tf);
+  }
+// The indicator behind each slot in this init, from the arguments OnInit makes it with; "" when OnInit does not make it.
+string GoatWarmSource(const int slot)
+  {
+   string s=_Symbol+"|";
+   if(slot==0) return (((Grid_Size<0||LP_Size_<0||SL_Pips_<0||TP_Pips_<0||TSL_Size_<0||Grid_Min_<0||Grid_Max_<0) || Engine_Mode==Engine_Single || BRK_Start_Seq) ? s+"ATR|"+GoatWarmTfKey(ATR_TF)+"|"+(string)ATR_Period+"|"+(string)ATR_Method : "");
+   if(slot==1) return (RSI_Mode !=RSI_Disabled   ? s+"RSI|"+GoatWarmTfKey(RSI_TF)+"|"+(string)RSI_Period+"|"+(string)RSI_Price : "");
+   if(slot==2) return (ADX_Mode !=Trade_Disabled ? s+"ADX|"+GoatWarmTfKey(ADX_TF)+"|"+(string)ADX_Period : "");
+   if(slot==3) return (BB_Mode  !=BB_Disabled    ? s+"BB|"+GoatWarmTfKey(BB_TF)+"|"+(string)BB_Period+"|"+(string)BB_Deviation+"|"+(string)BB_Price : "");
+   if(slot==4) return (MACD_Mode!=Trade_Disabled ? s+"MACD|"+GoatWarmTfKey(MACD_TF)+"|"+MACD_Path+"|"+(string)MACD_Fast+"|"+(string)MACD_Slow+"|"+(string)MACD_Signal+"|"+(string)MACD_Price+"|"+(string)MACD_Deviations+"|"+(string)MACD_Mode_Trend : "");
+   if(slot==5) return (RSI2_Mode!=RSI_Disabled   ? s+"RSI2|"+GoatWarmTfKey(RSI2_TF)+"|"+(string)RSI2_Period+"|"+(string)RSI2_Price : "");
+   return (EMA_Mode!=Trade_Disabled ? s+"EMA|"+GoatWarmTfKey(EMA_TF)+"|"+(string)EMA_Period+"|"+(string)EMA_Exponent+"|"+(string)(slot-10)+"|"+(string)EMA_Method+"|"+(string)EMA_Price : "");
+  }
+// The cache each slot's roots copy into and reuse after a failed copy.
+void GoatWarmCacheFree(const int slot)
+  {
+   if(slot==0) ArrayResize(ATR_Buf,0);
+   if(slot==1) ArrayResize(RSI_Buf,0);
+   if(slot==2) {ArrayResize(ADX_Main_Buf,0); ArrayResize(ADX_PLS_Buf,0); ArrayResize(ADX_MNS_Buf,0);}
+   if(slot==3) {ArrayResize(BB_Mi_Buf,0); ArrayResize(BB_Hi_Buf,0); ArrayResize(BB_Lo_Buf,0);}
+   if(slot==4) ArrayResize(MACD_Clr_Buf,0);
+   if(slot==5) ArrayResize(RSI2_Buf,0);
+   if(slot>=10 && slot-10<ArraySize(EMAs)) ArrayResize(EMAs[slot-10].Buf,0);
+  }
+// Every live headless OnInit, before the warm-up: a slot whose indicator is not the one its cache was filled from loses
+// the cache; an unchanged one keeps it.
+void GoatWarmBind()
+  {
+   int n=10+ArraySize(EMA_handles);
+   ArrayResize(g_GoatWarmSource,n);
+   for(int s=0;s<n;s++)
+     {
+      if(s>5 && s<10) continue;
+      string src=GoatWarmSource(s);
+      if(src==g_GoatWarmSource[s]) continue;
+      GoatWarmCacheFree(s);
+      g_GoatWarmSource[s]=src;
+     }
+  }
+int GoatWarmHandles()
+  {
+   GoatWarmBind();
+   int handles[],slots[]; string names[];
+   // ATR_MA_handle exists only when OnInit made it: for the grid's ATR sizes, the single-trade engine or a breakout sequence.
+   if((Grid_Size<0||LP_Size_<0||SL_Pips_<0||TP_Pips_<0||TSL_Size_<0||Grid_Min_<0||Grid_Max_<0) || Engine_Mode==Engine_Single || BRK_Start_Seq)
+      GoatWarmAdd(handles,slots,names,ATR_MA_handle,0,"ATR");
+   if(RSI_Mode !=RSI_Disabled)   GoatWarmAdd(handles,slots,names,RSI_handle,1,"RSI");
+   if(EMA_Mode !=Trade_Disabled) for(int i=0;i<EMA_Count;i++) GoatWarmAdd(handles,slots,names,EMA_handles[i],10+i,"EMA "+IntegerToString(i+1));
+   if(ADX_Mode !=Trade_Disabled) GoatWarmAdd(handles,slots,names,ADX_handle,2,"ADX");
+   if(BB_Mode  !=BB_Disabled)    GoatWarmAdd(handles,slots,names,BB_handle,3,"BB");
+   if(MACD_Mode!=Trade_Disabled) GoatWarmAdd(handles,slots,names,MACD_handle,4,"MACD");
+   if(RSI2_Mode!=RSI_Disabled)   GoatWarmAdd(handles,slots,names,RSI2_handle,5,"RSI2");
+   int n=ArraySize(handles),open=0;
+   bool read[];
+   ArrayResize(read,n);
+   uint t0=GetTickCount();
+   for(int i=0;i<n;i++) {read[i]=GoatWarmCopy(handles[i],GoatWarmBuffer(slots[i],0)) && GoatWarmReady(handles[i],slots[i])>0; if(!read[i]) open++;}
+   uint p0=GetTickCount();
+   while(open>0 && GetTickCount()-p0<GOAT_WARM_POLL_MS && !IsStopped())
+     {
+      Sleep(100);
+      for(int i=0;i<n;i++) if(!read[i] && GoatWarmCopy(handles[i],GoatWarmBuffer(slots[i],0)) && GoatWarmReady(handles[i],slots[i])>0) {read[i]=true; open--;}
+     }
+   for(int i=0;i<n;i++) if(!read[i])
+     {
+      Print("GOAT warm-up: ",names[i]," is not ready after ",IntegerToString(GOAT_WARM_POLL_MS/1000)," s; no root copies it until every bar it reads is calculated (until then its signal is NEUTRAL, or the ATR size is unavailable)");
+      int k=ArraySize(g_GoatWarmColdHandle);
+      ArrayResize(g_GoatWarmColdHandle,k+1); ArrayResize(g_GoatWarmColdSlot,k+1); ArrayResize(g_GoatWarmColdName,k+1);
+      g_GoatWarmColdHandle[k]=handles[i]; g_GoatWarmColdSlot[k]=slots[i]; g_GoatWarmColdName[k]=names[i];
+      GoatWarmSlotSet(slots[i],INVALID_HANDLE);
+     }
+   Print("GOAT warm-up: ",IntegerToString(n-open)," of ",IntegerToString(n)," indicator handles read in OnInit, ",IntegerToString(GetTickCount()-t0)," ms");
+   return open;
+  }
+// OnTimer, once a second: a cold handle that is ready goes back into its slot.
+void GoatWarmRecover()
+  {
+   for(int i=ArraySize(g_GoatWarmColdHandle)-1;i>=0;i--)
+     {
+      int calc=GoatWarmReady(g_GoatWarmColdHandle[i],g_GoatWarmColdSlot[i]);
+      if(calc<=0) continue;
+      GoatWarmSlotSet(g_GoatWarmColdSlot[i],g_GoatWarmColdHandle[i]);
+      Print("GOAT warm-up: ",g_GoatWarmColdName[i]," is ready now (",IntegerToString(calc)," bars calculated, every one its series holds); the roots read it again");
+      GoatWarmColdRemove(i);
+     }
+  }
+// B58:end warm
 // B54:begin brk-signal
 // B54 (docs/b54/BREAKOUT_ENTRIES_SPEC.md 3.2-3.5): entry A, the N-bar / prior-day breakout. UpdateCurrentSignals computes
 // BRK_Sig once per new BRK_TF_ bar from the closed trigger bar s (= Shift_Sig = 1) and holds it for that bar: the forming
@@ -8709,6 +8916,7 @@ double GoatBrkATR(const datetime t)
    int k=GoatBrkBarAt(ATR_TF,t-1);
    if(k<0) return 0.0;
    if(iTime(_Symbol,ATR_TF,k)+PeriodSeconds(ATR_TF)>t) k++;   // that bar was still forming at t
+   if(k>=Bars(_Symbol,ATR_TF)) return 0.0; // B58 warm: no earlier closed ATR_TF bar in the series, so no copy past its oldest bar (Codex goatai#2943 7480711956 item 2)
    double b[];
    if(CopyBuffer(ATR_MA_handle,0,k,1,b)!=1) return 0.0;
    return (b[0]>0.0 && b[0]!=EMPTY_VALUE) ? b[0] : 0.0;

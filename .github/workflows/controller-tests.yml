@@ -46,7 +46,7 @@ concurrency:
 #           test_portfolio_child_audit, test_portfolio_child_binding, test_dashboard_deploy_paths,
 #           test_profile_writer_goldens, test_child_magic_unique, test_ai_wire_retry, test_child_snapshot_stream,
 #           test_ai_gate_log, test_blind_export, test_trace_marks_downsample, test_license_init_retry,
-#           test_panel_headless, test_headless_status_only, test_alert_guard, test_cid_guard, test_dash_ack_once,
+#           test_panel_headless, test_headless_status_only, test_b58_warm, test_alert_guard, test_cid_guard, test_dash_ack_once,
 #           test_dash_policy_touch
 #     python: test_goat_deployment_liveness, test_candidate_compile_receipt
 #
@@ -308,6 +308,8 @@ jobs:
         run: node scripts/test_panel_headless.cjs
       - name: B58 headless status only, no activation code, link or account detail in a log (goatai#2943 7473989594)
         run: node scripts/test_headless_status_only.cjs
+      - name: B58 warm-up, a live headless chart copies every handle the roots read in OnInit; tester and switch off unchanged (GOAT-EA#396 PR 3)
+        run: node scripts/test_b58_warm.cjs
       - name: B44 every Alert( in the compile closure is inside the deploy-notice redirection (include order)
         run: node scripts/test_alert_guard.cjs
       - name: B46/B47 CID guard (orphan_suspected, cid_duplicate; live-chart mappings, claim heartbeat, unreadable claim, add freeze), management continues (goatai#2350)

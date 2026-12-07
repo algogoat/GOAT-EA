@@ -5273,7 +5273,7 @@ int OnInit()
    if(MACD_Mode!= Trade_Disabled && MACD_handle == INVALID_HANDLE) {Print("iCustom MACD failed. err=",GetLastError()," path=",MACD_Path); return(INIT_FAILED);}
    if(RSI2_Mode!= RSI_Disabled && RSI2_handle == INVALID_HANDLE) {Print("iRSI (RSI2) failed. err=",GetLastError()); return(INIT_FAILED);}
 // B49b:end signal-handles
-   if(GoatChartHeadless() && !MQLInfoInteger(MQL_TESTER)) GoatWarmHandles(); // B58 warm: on a live headless chart the first copy of every handle the roots read is paid here, not in OnTick/OnTimer (GOAT-EA#396 PR 3)
+   GoatWarmColdClear(); if(GoatChartHeadless() && !MQLInfoInteger(MQL_TESTER)) GoatWarmHandles(); // B58 warm: on a live headless chart the first copy of every handle the roots read is paid here, not in OnTick/OnTimer (GOAT-EA#396 PR 3)
 //-------------------------------------------------------------------------
    RSI_Sig=EMA_Sig=ADX_Sig=BB_Sig=MACD_Sig=RSI2_Sig=OP_NULL;
 //-------------------------------------------------------------------------
@@ -7419,6 +7419,7 @@ void GoatTimerBody(void)
     return;
    }
    GoatCidGuardHeartbeat(); // B47: the claim heartbeat (every GOAT_CID_CLAIM_HEARTBEAT_MS; live trading charts only)
+   GoatWarmRecover(); // B58 warm: once a second, a cold handle goes back into its slot when BarsCalculated shows data (an empty list: nothing)
    Seq_Buy.PersistFlush(); Seq_Sell.PersistFlush(); // B49a (F1-lite): the restart record's realized P/L (at most every GOAT_SQ_FLUSH_MS)
    GoatStateFlush(); GoatManageOnlyTimer(); // B49b (F1): the state file when it changed; manage-only's licence retry and its end
    GoatSingleAccountWatch(); // B51 (section 8.4): every second, so a silent feed cannot hide a dropout or a non-demo reading
@@ -8676,33 +8677,67 @@ bool GoatEmaBuffersReady(const int shift)
 // measured 49.8 s on a cold MN1 series, in OnTimer. On a live headless chart OnInit copies every handle the roots read
 // once, so that wait is paid there. In probe pass 4c each OnInit copy returned data on its first call (3.9 s at most), and
 // the next copy took 2-7 us. The copies go into a local array, so no buffer the roots read changes. A handle without data
-// after its first copy is copied again every 100 ms, for up to GOAT_WARM_POLL_MS in all. One still without data is logged by
-// name, and the roots keep their own not-ready paths (GoatSignalReady: the signal is NEUTRAL; GetSize: GoatAtrUnavailable).
-// Never in the tester, never with the switch off: both keep B57's OnInit.
+// after its first copy is copied again every 100 ms, for up to GOAT_WARM_POLL_MS in all.
+// A handle still without data is cold (Codex goatai#2943 7476340361: no root may copy it to find out it is still not
+// ready). It is logged by name, kept on the cold list, and its global (the slot the roots read) is set to INVALID_HANDLE,
+// so each root's CopyBuffer fails at once, without touching the series, and the root takes the failed-copy path it already
+// has (GoatSignalBufferReady: NEUTRAL, or B49b's reuse of the values it holds; GoatBrkATR: 0; GoatSingleOpen: refused,
+// "no ATR on the closed bar"; GetSize: GoatAtrUnavailable while ATR_Buf is empty). Once a second OnTimer asks each cold
+// handle BarsCalculated, which reads no series (probe pass 5); when that is above 0 the handle goes back into its slot,
+// with one log line, and the roots copy it as before. Never in the tester, never with the switch off: the list stays
+// empty, no slot changes, and OnInit, OnTimer and every root copy are B57's.
 #define GOAT_WARM_POLL_MS 30000
-void GoatWarmAdd(int &handles[],int &buffers[],string &names[],const int handle,const int buffer,const string name)
+int    g_GoatWarmColdHandle[];   // the handles OnInit could not warm, out of their slots
+int    g_GoatWarmColdSlot[];     // the slot each one goes back into (GoatWarmSlotSet)
+string g_GoatWarmColdName[];     // its name, for the log
+void GoatWarmAdd(int &handles[],int &buffers[],int &slots[],string &names[],const int handle,const int buffer,const int slot,const string name)
   {
    int k=ArraySize(handles);
-   ArrayResize(handles,k+1); ArrayResize(buffers,k+1); ArrayResize(names,k+1);
-   handles[k]=handle; buffers[k]=buffer; names[k]=name;
+   ArrayResize(handles,k+1); ArrayResize(buffers,k+1); ArrayResize(slots,k+1); ArrayResize(names,k+1);
+   handles[k]=handle; buffers[k]=buffer; slots[k]=slot; names[k]=name;
   }
 bool GoatWarmCopy(const int handle,const int buffer)
   {
    double v[];
    return CopyBuffer(handle,buffer,0,1,v)>0;
   }
+// The global a root reads for each slot: 0 ATR_MA_handle, 1 RSI_handle, 2 ADX_handle, 3 BB_handle, 4 MACD_handle,
+// 5 RSI2_handle, 10+i EMA_handles[i].
+void GoatWarmSlotSet(const int slot,const int handle)
+  {
+   if(slot==0) ATR_MA_handle=handle;
+   if(slot==1) RSI_handle=handle;
+   if(slot==2) ADX_handle=handle;
+   if(slot==3) BB_handle=handle;
+   if(slot==4) MACD_handle=handle;
+   if(slot==5) RSI2_handle=handle;
+   if(slot>=10 && slot-10<ArraySize(EMA_handles)) EMA_handles[slot-10]=handle;
+  }
+void GoatWarmColdRemove(const int i)
+  {
+   int n=ArraySize(g_GoatWarmColdHandle);
+   for(int j=i;j<n-1;j++) {g_GoatWarmColdHandle[j]=g_GoatWarmColdHandle[j+1]; g_GoatWarmColdSlot[j]=g_GoatWarmColdSlot[j+1]; g_GoatWarmColdName[j]=g_GoatWarmColdName[j+1];}
+   ArrayResize(g_GoatWarmColdHandle,n-1); ArrayResize(g_GoatWarmColdSlot,n-1); ArrayResize(g_GoatWarmColdName,n-1);
+  }
+// Every OnInit, whatever the chart: a live re-init keeps EA globals, so cold handles of the previous init are released and
+// the list emptied before this init's handles (made above, in their slots) are warmed.
+void GoatWarmColdClear()
+  {
+   for(int i=0;i<ArraySize(g_GoatWarmColdHandle);i++) IndicatorRelease(g_GoatWarmColdHandle[i]);
+   ArrayResize(g_GoatWarmColdHandle,0); ArrayResize(g_GoatWarmColdSlot,0); ArrayResize(g_GoatWarmColdName,0);
+  }
 int GoatWarmHandles()
   {
-   int handles[],buffers[]; string names[];
+   int handles[],buffers[],slots[]; string names[];
    // ATR_MA_handle exists only when OnInit made it: for the grid's ATR sizes, the single-trade engine or a breakout sequence.
    if((Grid_Size<0||LP_Size_<0||SL_Pips_<0||TP_Pips_<0||TSL_Size_<0||Grid_Min_<0||Grid_Max_<0) || Engine_Mode==Engine_Single || BRK_Start_Seq)
-      GoatWarmAdd(handles,buffers,names,ATR_MA_handle,0,"ATR");
-   if(RSI_Mode !=RSI_Disabled)   GoatWarmAdd(handles,buffers,names,RSI_handle,0,"RSI");
-   if(EMA_Mode !=Trade_Disabled) for(int i=0;i<EMA_Count;i++) GoatWarmAdd(handles,buffers,names,EMA_handles[i],0,"EMA "+IntegerToString(i+1));
-   if(ADX_Mode !=Trade_Disabled) GoatWarmAdd(handles,buffers,names,ADX_handle,MAIN_LINE,"ADX");
-   if(BB_Mode  !=BB_Disabled)    GoatWarmAdd(handles,buffers,names,BB_handle,BASE_LINE,"BB");
-   if(MACD_Mode!=Trade_Disabled) GoatWarmAdd(handles,buffers,names,MACD_handle,1,"MACD");
-   if(RSI2_Mode!=RSI_Disabled)   GoatWarmAdd(handles,buffers,names,RSI2_handle,0,"RSI2");
+      GoatWarmAdd(handles,buffers,slots,names,ATR_MA_handle,0,0,"ATR");
+   if(RSI_Mode !=RSI_Disabled)   GoatWarmAdd(handles,buffers,slots,names,RSI_handle,0,1,"RSI");
+   if(EMA_Mode !=Trade_Disabled) for(int i=0;i<EMA_Count;i++) GoatWarmAdd(handles,buffers,slots,names,EMA_handles[i],0,10+i,"EMA "+IntegerToString(i+1));
+   if(ADX_Mode !=Trade_Disabled) GoatWarmAdd(handles,buffers,slots,names,ADX_handle,MAIN_LINE,2,"ADX");
+   if(BB_Mode  !=BB_Disabled)    GoatWarmAdd(handles,buffers,slots,names,BB_handle,BASE_LINE,3,"BB");
+   if(MACD_Mode!=Trade_Disabled) GoatWarmAdd(handles,buffers,slots,names,MACD_handle,1,4,"MACD");
+   if(RSI2_Mode!=RSI_Disabled)   GoatWarmAdd(handles,buffers,slots,names,RSI2_handle,0,5,"RSI2");
    int n=ArraySize(handles),open=0;
    bool read[];
    ArrayResize(read,n);
@@ -8715,9 +8750,27 @@ int GoatWarmHandles()
       for(int i=0;i<n;i++) if(!read[i] && GoatWarmCopy(handles[i],buffers[i])) {read[i]=true; open--;}
      }
    for(int i=0;i<n;i++) if(!read[i])
-      Print("GOAT warm-up: ",names[i]," has no data after ",IntegerToString(GOAT_WARM_POLL_MS/1000)," s; the roots read it as before (not ready: its signal is NEUTRAL, or the ATR size is unavailable)");
+     {
+      Print("GOAT warm-up: ",names[i]," has no data after ",IntegerToString(GOAT_WARM_POLL_MS/1000)," s; no root copies it until BarsCalculated shows data (until then its signal is NEUTRAL, or the ATR size is unavailable)");
+      int k=ArraySize(g_GoatWarmColdHandle);
+      ArrayResize(g_GoatWarmColdHandle,k+1); ArrayResize(g_GoatWarmColdSlot,k+1); ArrayResize(g_GoatWarmColdName,k+1);
+      g_GoatWarmColdHandle[k]=handles[i]; g_GoatWarmColdSlot[k]=slots[i]; g_GoatWarmColdName[k]=names[i];
+      GoatWarmSlotSet(slots[i],INVALID_HANDLE);
+     }
    Print("GOAT warm-up: ",IntegerToString(n-open)," of ",IntegerToString(n)," indicator handles read in OnInit, ",IntegerToString(GetTickCount()-t0)," ms");
    return open;
+  }
+// OnTimer, once a second: a cold handle whose indicator has calculated goes back into its slot.
+void GoatWarmRecover()
+  {
+   for(int i=ArraySize(g_GoatWarmColdHandle)-1;i>=0;i--)
+     {
+      int bars=BarsCalculated(g_GoatWarmColdHandle[i]);
+      if(bars<=0) continue;
+      GoatWarmSlotSet(g_GoatWarmColdSlot[i],g_GoatWarmColdHandle[i]);
+      Print("GOAT warm-up: ",g_GoatWarmColdName[i]," has data now (",IntegerToString(bars)," bars calculated); the roots read it again");
+      GoatWarmColdRemove(i);
+     }
   }
 // B58:end warm
 // B54:begin brk-signal

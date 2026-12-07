@@ -27,7 +27,9 @@
 // (scripts/test_no_chart_queue_reads.cjs with the headless guards). Trading is unchanged; its shape is section 8 below.
 // The fourth item is warm (GOAT-EA#396 PR 3; Claude-Mac goatai#2943 7475662419): on a live headless chart OnInit copies every
 // indicator handle the roots read once, so the first copy's wait for an unbuilt series lands in OnInit, not in OnTick or
-// OnTimer. Never in the tester, never with the switch off. Its behaviour is scripts/test_b58_warm.cjs; its shape is section 9.
+// OnTimer; a handle still without data after 30 s is cold (its slot holds INVALID_HANDLE, Codex 7476340361) until
+// BarsCalculated, asked once a second in the timer body, shows data. Never in the tester, never with the switch off. Its behaviour is
+// scripts/test_b58_warm.cjs; its shape is section 9.
 // VISIBILITY, NOT NEUTRALITY: this guard proves that every B58 change is marked, listed and reviewable. With the switch at its
 // default every output byte is B57's (scripts/test_b58_account_rows.cjs runs the changed functions both ways against B57's;
 // headless at its default false runs every B57 statement: each guard adds a false first term or an early return);
@@ -430,9 +432,10 @@ checks++;
  checks++;}
 
 // 9. warm. Every changed line is marked (section 4); here, what changed. The entrypoint gains one block right after B49b's
-// signal-ready block (one define, three functions) and one marked line in OnInit right after B49b's signal-handle checks;
-// no other file changes for it. Its behaviour (the handles, the gating, the poll and its bound, the logs, the call's gate)
-// is scripts/test_b58_warm.cjs.
+// signal-ready block (one define, the cold list's three globals, seven functions), one marked line in OnInit right after
+// B49b's signal-handle checks and one in GoatTimerBody right after the CID heartbeat; no other file changes for it. Its
+// behaviour (the handles, the gating, the poll and its bound, the logs, the cold slots and their recovery, the calls'
+// gates) is scripts/test_b58_warm.cjs.
 {const lines=f=>bom(read(f).toString('utf8')).split('\r\n');
  const ls=lines('GOAT V1.49.mq5'),a=ls.indexOf('// B58:begin warm'),b=ls.indexOf('// B58:end warm');
  assert.ok(a>0&&b>a&&ls.indexOf('// B58:begin warm',a+1)<0,'one warm block in the entrypoint');
@@ -440,15 +443,20 @@ checks++;
  assert.equal(ls[b+1],'// B54:begin brk-signal','before B54\'s breakout signal');
  const body=ls.slice(a,b+1).filter(l=>!/^\s*\/\//.test(l));
  assert.deepEqual(body.filter(l=>/^#/.test(l)),['#define GOAT_WARM_POLL_MS 30000'],'one define: the poll\'s 30 s bound');
- assert.deepEqual(body.filter(l=>/^[a-z]+ Goat\w+\(.*\)$/.test(l)),['void GoatWarmAdd(int &handles[],int &buffers[],string &names[],const int handle,const int buffer,const string name)',
-  'bool GoatWarmCopy(const int handle,const int buffer)','int GoatWarmHandles()'],'three functions');
+ assert.deepEqual(body.filter(l=>/^[a-z]+ Goat\w+\(.*\)$/.test(l)),['void GoatWarmAdd(int &handles[],int &buffers[],int &slots[],string &names[],const int handle,const int buffer,const int slot,const string name)',
+  'bool GoatWarmCopy(const int handle,const int buffer)','void GoatWarmSlotSet(const int slot,const int handle)','void GoatWarmColdRemove(const int i)',
+  'void GoatWarmColdClear()','int GoatWarmHandles()','void GoatWarmRecover()'],'seven functions');
+ assert.deepEqual(body.filter(l=>/^(int|string)\s+g_/.test(l)).map(l=>l.replace(/\s*\/\/.*$/,'').replace(/\s+/g,' ')),
+  ['int g_GoatWarmColdHandle[];','int g_GoatWarmColdSlot[];','string g_GoatWarmColdName[];'],'three globals: the cold list');
  const outside=addedAt['GOAT V1.49.mq5'].filter(k=>(k<a||k>b)&&/B58 warm/.test(ls[k]));
  assert.deepEqual(outside.map(k=>[ls[k-1],ls[k]]),[['// B49b:end signal-handles',
-  '   if(GoatChartHeadless() && !MQLInfoInteger(MQL_TESTER)) GoatWarmHandles(); // B58 warm: on a live headless chart the first copy of every handle the roots read is paid here, not in OnTick/OnTimer (GOAT-EA#396 PR 3)']],
-  'outside the block: the one call, right after the B49b signal-handle checks');
+  '   GoatWarmColdClear(); if(GoatChartHeadless() && !MQLInfoInteger(MQL_TESTER)) GoatWarmHandles(); // B58 warm: on a live headless chart the first copy of every handle the roots read is paid here, not in OnTick/OnTimer (GOAT-EA#396 PR 3)'],
+  ['   GoatCidGuardHeartbeat(); // B47: the claim heartbeat (every GOAT_CID_CLAIM_HEARTBEAT_MS; live trading charts only)',
+  '   GoatWarmRecover(); // B58 warm: once a second, a cold handle goes back into its slot when BarsCalculated shows data (an empty list: nothing)']],
+  'outside the block: the OnInit line right after the B49b signal-handle checks, the timer body\'s line right after the CID heartbeat');
  const blockAt=[];for(let k=a;k<=b;k++)blockAt.push(k);
  assert.deepEqual(addedAt['GOAT V1.49.mq5'].filter(k=>(k>=a&&k<=b)||/B58 warm/.test(ls[k])),[...outside,...blockAt].sort((x,y)=>x-y),'every block line is added: the block and the call are warm\'s change');
  for(const f of CHANGED.filter(f=>f!=='GOAT V1.49.mq5')) assert.ok(!addedLines[f].some(l=>/B58( |:begin |:end )warm/.test(l)),f+': no warm change');
  checks++;}
 
-console.log('b58_no_drift: '+checks+' checks passed (B57 '+B57_SOURCE.slice(0,8)+', changed: '+CHANGED.join(', ')+(ADDED.length?'; added: '+ADDED.join(', '):'')+'; account-rows: sinput default true, skip keeps ordinal and rows, footers and sampling keys only when off; chart-reads: the CID walk reads the liveness stamp, the owner check of the direction guard reads no chart; headless: sinput default false appended last, '+HEADLESS_REMOVED.length+' B57 lines behind wrappers or the switch, twelve inserted lines; warm: one block and one OnInit call, live headless only; identity V1.49-BETA17-57 B57)');
+console.log('b58_no_drift: '+checks+' checks passed (B57 '+B57_SOURCE.slice(0,8)+', changed: '+CHANGED.join(', ')+(ADDED.length?'; added: '+ADDED.join(', '):'')+'; account-rows: sinput default true, skip keeps ordinal and rows, footers and sampling keys only when off; chart-reads: the CID walk reads the liveness stamp, the owner check of the direction guard reads no chart; headless: sinput default false appended last, '+HEADLESS_REMOVED.length+' B57 lines behind wrappers or the switch, twelve inserted lines; warm: one block, one OnInit line (warms live headless only) and one timer line (recovers cold handles); identity V1.49-BETA17-57 B57)');

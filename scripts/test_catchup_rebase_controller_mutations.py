@@ -167,6 +167,10 @@ MUTATIONS = [
      "        else:       # B60: and so are hourly marks\n            pass"),
     ('an hourly claim said in one place read as minute marks', EVIDENCE,
      "    if not said and not footers:\n        return MARKS_SECONDS_DEFAULT, 0", "    if not said or not footers:\n        return MARKS_SECONDS_DEFAULT, 0"),
+    # Codex 7594005184 / Claude-Mac 7594015076: a package without manifest.json is read for completion.csv's claim first.
+    ('a missing manifest read as minute marks beside hourly footers', EVIDENCE,
+     "    if not (folder / 'manifest.json').is_file():\n        return marks_interval({}, completion)",
+     "    if not (folder / 'manifest.json').is_file():\n        return MARKS_SECONDS_DEFAULT, 0"),
 ]
 
 

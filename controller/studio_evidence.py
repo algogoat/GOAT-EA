@@ -302,15 +302,17 @@ def marks_interval(manifest, completion):
 
 def package_marks_interval(goatseq):
     """B60: ``marks_interval`` of the package in ``goatseq``, from its manifest.json and completion.csv only (marks.csv is
-    never opened). (60, 0) for a folder without manifest.json, which states no interval (as read_capture reads none).
+    never opened). Both are read before any default: (60, 0) only when neither states an interval (a folder with neither
+    file included). A claim in one of them only fails closed, a missing manifest.json beside completion.csv's hourly
+    footers included (Codex 7594005184, Claude-Mac 7594015076: a partial or copied package must not pass as minute marks).
     Fails closed (ValueError) as marks_interval, and on a manifest that is not an object."""
     folder = Path(goatseq)
+    completion = _key_values(folder / 'completion.csv') if (folder / 'completion.csv').is_file() else {}
     if not (folder / 'manifest.json').is_file():
-        return MARKS_SECONDS_DEFAULT, 0
+        return marks_interval({}, completion)
     manifest = read_json_bounded(folder / 'manifest.json')
     if not isinstance(manifest, dict):
         raise ValueError('Unsupported sequence package manifest')
-    completion = _key_values(folder / 'completion.csv') if (folder / 'completion.csv').is_file() else {}
     return marks_interval(manifest, completion)
 
 

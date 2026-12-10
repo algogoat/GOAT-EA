@@ -363,6 +363,33 @@ class MarksIntervalTests(unittest.TestCase):
             with self.subTest(mutate.__name__):
                 self.refused(mutate)
 
+    def test_hourly_footers_beside_a_missing_manifest_are_refused_never_minute_marks(self):
+        # Codex 7594005184, Claude-Mac 7594015076: a partial or copied package with completion.csv's hourly footers and no
+        # manifest.json must not read as minute marks. Both files are read before any default, so the one-sided claim fails.
+        set_path = self.unit('nomanifest')
+        package, skipped = self.hourly(set_path)
+        (package / 'manifest.json').unlink()
+        self.assertIsNone(ev.read_capture(package, None))           # no manifest: read_capture reads no capture, as before
+        with self.assertRaisesRegex(ValueError, r'Sequence package marks interval: the manifest says \{\} and completion.csv'):
+            ev.package_marks_interval(package)
+        # The count alone, or the interval alone, is a claim too.
+        for line in ('marks_seconds,3600\n', 'marks_frames_skipped,%d\n' % skipped):
+            with self.subTest(left=line.strip()):
+                self.units += 1
+                one = self.unit('nomanifest%d' % self.units)
+                kept, count = self.hourly(one)
+                (kept / 'manifest.json').unlink()
+                other = 'marks_frames_skipped,%d\n' % count if line.startswith('marks_seconds') else 'marks_seconds,3600\n'
+                self.edit(kept / 'completion.csv', other, '')
+                with self.assertRaisesRegex(ValueError, 'Sequence package marks interval: the manifest says'):
+                    ev.package_marks_interval(kept)
+        # Neither file states an interval: the legacy default, as before (a folder with neither file included).
+        bare = self.package(self.unit('bare'))
+        (bare / 'manifest.json').unlink()
+        self.assertEqual(ev.package_marks_interval(bare), (60, 0))
+        (bare / 'completion.csv').unlink()
+        self.assertEqual(ev.package_marks_interval(bare), (60, 0))
+
     def test_another_interval_or_count_is_refused(self):
         sampling = lambda **change: (lambda package, skipped: self.sampling(package, **{k: (v(skipped) if callable(v) else v)
                                                                                         for k, v in change.items()}))

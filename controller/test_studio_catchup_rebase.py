@@ -293,6 +293,18 @@ class ReaderTests(unittest.TestCase):
         hourly_marks(both)
         run = rb.read_run(str(package / 'deals.csv'), [], cut)
         self.assertEqual((run['marks'], run['account'], run['missing']), (None, None, [rb.MARKS_HOURLY, rb.ROWS_OMITTED]))
+        # Codex 7594005184, Claude-Mac 7594015076: a partial or copied package that keeps completion.csv's hourly footers but
+        # lost its manifest.json never enters the swap and money rules as minute marks: the one-sided claim is refused, so
+        # marks.csv is unreadable. The other files read as before.
+        copied = make_unit(self.folder / 'copied', rows=daily(*days, 10000, 5), deals=trading(*days, 1, 2.0))
+        package = hourly_marks(copied)[0]
+        (package / 'manifest.json').unlink()
+        run = rb.read_run(str(package / 'deals.csv'), [], cut)
+        self.assertIsNone(run['marks'])
+        self.assertEqual(len(run['missing']), 1, run['missing'])
+        self.assertTrue(run['missing'][0].startswith('marks.csv unreadable (Sequence package marks interval: the manifest says {}'),
+                        run['missing'])
+        self.assertEqual((len(run['deals']), len(list(run['account']))), (10, 5))
 
     def test_b58_no_account_row_before_the_cut_on_either_run_measures_nothing(self):
         old, new = rb.fixture_run({}), rb.fixture_run({})

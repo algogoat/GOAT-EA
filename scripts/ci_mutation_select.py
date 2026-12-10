@@ -167,7 +167,7 @@ STEP_SEEDS = {
         'scripts/test_catchup_rebase_controller_mutations.py', 'controller/test_studio_catchup_rebase.py',
         'controller/test_studio_catchup_verdict.py', 'controller/studio_catchup.py',
         'controller/studio_catchup_rebase.py', 'controller/studio_catchup_verdict.py',
-        'controller/studio_heldout_guard.py'),
+        'controller/studio_heldout_guard.py', 'controller/studio_evidence.py'),   # B60: mutates the marks-interval claim
     'test_lane_final_write_mutations': (
         'scripts/test_lane_final_write_mutations.py', 'controller/demo_agent.py',
         'controller/studio_agent_mailbox.py', 'controller/studio_bridge.py', 'controller/studio_installation.py',

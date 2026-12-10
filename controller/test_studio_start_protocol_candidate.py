@@ -37,6 +37,15 @@ B57_COMMIT = '63b7876c2f28c2ee0543aaa730b0088c94ed802f'   # claude-pc/b57-line a
 B58_COMMIT = 'd237c16c519af973a723c3211ea0cf27cbc25def'   # claude-pc/b57-line after GOAT-EA#398 (the B58 assembly): the compiled tree
 
 
+def _b60_changed():
+    """The files the B60 line changes (scripts/test_b60_no_drift.cjs CHANGED: marks-interval, goatai
+    docs/preregs/loser-backcast-20261203.md section 15 entry 7, and the B60 assembly's identity lines). The tree is B58 plus
+    marked B60 lines in these files, and every other B58 source is byte-identical (proven there, against B58's compiled
+    commit). They carry B60's lines by design, so for B58 and every earlier build each is checked at its own commit."""
+    guard = (ROOT / 'scripts/test_b60_no_drift.cjs').read_text(encoding='utf-8')
+    return set(json.loads('[' + re.search(r"^const CHANGED=\[([^\]]*)\]", guard, re.M)[1].replace("'", '"') + ']'))
+
+
 def _b58_changed():
     """The files the B58 line changes (scripts/test_b58_no_drift.cjs CHANGED: account-rows, goatai
     docs/preregs/loser-backcast-20261203.md section 8 item 6). The tree is B57 plus marked B58 lines in these files, and every
@@ -74,15 +83,19 @@ class StartProtocolCandidateTests(unittest.TestCase):
     def test_forward_b58_candidate_binds_to_exact_source(self):
         # B58 (goatai#2943 7469552948; merges approved 7482523868): B57 plus account-rows (GOAT-EA#387), chart-reads (#395),
         # headless (#396) and warm (#397), its own identity (#398). It supersedes no candidate, and nothing installs it before
-        # the 16x2 deal comparison against B57 with Chart_Headless on and Claude-Mac's ruling. The tree IS B58: every source
-        # hashes to it, its build ID and marker are the tree's, and its compile receipt names the compiled commit, whose sources
-        # are the identity's. It differs from B57 in exactly the files scripts/test_b58_no_drift.cjs marks; the input header is
-        # B57's.
+        # the 16x2 deal comparison against B57 with Chart_Headless on and Claude-Mac's ruling. The tree is B58 plus the B60
+        # line's marked lines (marks-interval, goatai loser-backcast prereg section 15 entry 7): every source hashes to it but
+        # the files the B60 line changes (scripts/test_b60_no_drift.cjs CHANGED), which hash to B58 at its compiled commit; its
+        # build ID and marker are read at that commit (the B60 assembly gives the tree B60's), and its compile receipt names the
+        # compiled commit, whose sources are the identity's. It differs from B57 in exactly the files
+        # scripts/test_b58_no_drift.cjs marks; the input header is B57's.
         b58 = json.loads((CANDIDATE / 'identity.json').read_text(encoding='utf-8'))
         b58_changed = _b58_changed()
         self.assertEqual(b58_changed, {'GOAT V1.49.mq5', 'GOAT_DirectionGuard.mqh', 'GOATPortfolioChildAudit.mqh',
                                        'GOATStudioSettingCompare.mqh', 'GOAT_SequenceExport.mqh', 'GOAT_SequencePackage.mqh'})
-        text = (ROOT / 'GOAT V1.49.mq5').read_text(encoding='utf-8-sig')
+        b60_changed = _b60_changed()
+        self.assertTrue({'GOAT_SequenceExport.mqh', 'GOAT_SequencePackage.mqh', 'GOAT V1.49.mq5'} <= b60_changed)
+        text = _checked_out_blob(B58_COMMIT, 'GOAT V1.49.mq5').decode('utf-8-sig')
         self.assertIn('#define   GOAT_VERSION_LABEL "1.49"', text)
         self.assertIn('#define   GOAT_BUILD_ID "' + b58['build_id'] + '"', text)
         self.assertIn('#define   GOAT_BUILD_MARKER "' + b58['build_marker'] + '"', text)
@@ -92,7 +105,8 @@ class StartProtocolCandidateTests(unittest.TestCase):
         self.assertEqual(b58['consolidates'], ['B58.r', 'B58.c', 'B58.h', 'B58.w'])
         self.assertEqual(list(b58['consolidated_heads']), b58['consolidates'])
         for relative, expected in b58['sources'].items():
-            self.assertEqual(hashlib.sha256((ROOT / relative).read_bytes()).hexdigest(), expected, relative)
+            if relative not in b60_changed:
+                self.assertEqual(hashlib.sha256((ROOT / relative).read_bytes()).hexdigest(), expected, relative)
             self.assertEqual(hashlib.sha256(_checked_out_blob(B58_COMMIT, relative)).hexdigest(), expected, relative + ' (B58 commit)')
         receipt = json.loads((CANDIDATE / 'compile-receipt.json').read_text(encoding='utf-8'))
         self.assertEqual(receipt['source_head'], B58_COMMIT, 'the receipt names the compiled commit, not prose')
@@ -126,7 +140,7 @@ class StartProtocolCandidateTests(unittest.TestCase):
         self.assertEqual(b57['consolidates'], ['B57.h', 'B57.A'])
         self.assertEqual(list(b57['consolidated_heads']), b57['consolidates'])
         for relative, expected in b57['sources'].items():
-            if relative not in b58_changed:
+            if relative not in b58_changed | _b60_changed():
                 self.assertEqual(hashlib.sha256((ROOT / relative).read_bytes()).hexdigest(), expected, relative)
             self.assertEqual(hashlib.sha256(_checked_out_blob(B57_COMMIT, relative)).hexdigest(), expected, relative + ' (B57 commit)')
         receipt = json.loads((RETAINED_B57 / 'compile-receipt.json').read_text(encoding='utf-8'))
@@ -160,7 +174,7 @@ class StartProtocolCandidateTests(unittest.TestCase):
         self.assertEqual(b56['consolidates'], ['B56.s'])
         self.assertEqual(list(b56['consolidated_heads']), b56['consolidates'])
         for relative, expected in b56['sources'].items():
-            if relative not in b57_changed | _b58_changed():
+            if relative not in b57_changed | _b58_changed() | _b60_changed():
                 self.assertEqual(hashlib.sha256((ROOT / relative).read_bytes()).hexdigest(), expected, relative)
             else:
                 self.assertEqual(hashlib.sha256(_checked_out_blob(B56_COMMIT, relative)).hexdigest(), expected, relative + ' (B56 commit)')
@@ -193,7 +207,7 @@ class StartProtocolCandidateTests(unittest.TestCase):
         b56_changed = _b56_changed()
         self.assertTrue({'GOAT_SequenceExport.mqh'} <= b56_changed)
         for relative, expected in b55['sources'].items():
-            if relative not in b56_changed | _b57_changed() | _b58_changed():
+            if relative not in b56_changed | _b57_changed() | _b58_changed() | _b60_changed():
                 self.assertEqual(hashlib.sha256((ROOT / relative).read_bytes()).hexdigest(), expected, relative)
             else:
                 self.assertEqual(hashlib.sha256(_checked_out_blob(B55_COMMIT, relative)).hexdigest(), expected, relative + ' (B55 commit)')
@@ -230,7 +244,7 @@ class StartProtocolCandidateTests(unittest.TestCase):
         b55_changed = set(json.loads('[' + re.search(r"^const CHANGED=\[([^\]]*)\]", b55_guard, re.M)[1].replace("'", '"') + ']'))
         self.assertTrue({'GOAT_Inputs_Definitions.mqh'} <= b55_changed)
         for relative, expected in b54['sources'].items():
-            if relative not in (b55_changed | _b56_changed() | _b58_changed()):
+            if relative not in (b55_changed | _b56_changed() | _b58_changed() | _b60_changed()):
                 self.assertEqual(hashlib.sha256((ROOT / relative).read_bytes()).hexdigest(), expected, relative)
             else:
                 blob = subprocess.run(['git', 'show', 'a8c6766:' + relative], cwd=ROOT, capture_output=True, check=True).stdout
@@ -275,7 +289,7 @@ class StartProtocolCandidateTests(unittest.TestCase):
         b55_guard = (ROOT / 'scripts/test_b55_no_drift.cjs').read_text(encoding='utf-8')
         b55_changed = set(json.loads('[' + re.search(r"^const CHANGED=\[([^\]]*)\]", b55_guard, re.M)[1].replace("'", '"') + ']'))
         for relative, expected in identity['sources'].items():
-            if relative not in (b54_changed | b55_changed | _b56_changed() | _b58_changed()):
+            if relative not in (b54_changed | b55_changed | _b56_changed() | _b58_changed() | _b60_changed()):
                 self.assertEqual(hashlib.sha256((ROOT / relative).read_bytes()).hexdigest(), expected, relative)
             else:
                 blob = subprocess.run(['git', 'show', '216e1622:' + relative], cwd=ROOT, capture_output=True, check=True).stdout

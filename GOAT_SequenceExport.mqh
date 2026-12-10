@@ -31,6 +31,14 @@ long g_trace_marks_changed_at=0;
 // B58 (loser-backcast prereg section 8 item 6): the account rows Sequence_Export_Account_Rows=false kept out of account.csv.
 ulong g_trace_account_rows_omitted=0;
 // B58:end account-rows
+// B60:begin marks-interval
+// B60 (loser-backcast prereg section 15 entry 7; Claude-Mac goatai#3136 7579454537): Sequence_Export_Marks_Seconds (default
+// 60; 3600 is the only other value) writes the "minute" marks frame only on server seconds that are multiples of it. A frame
+// the 60/300 s cadence would write but the input skips writes nothing and adds no bytes, but advances g_trace_ordinal and
+// g_trace_rows exactly as if its rows were written (as B58's account rows do), so every other file's ordinals, the 1M-row
+// marks switch and completion.csv's row count stay those of a 60 s run. Event frames and tester_finished are unchanged.
+ulong g_trace_marks_frames_skipped=0;
+// B60:end marks-interval
 ulong g_trace_pending_ends[];
 long g_trace_pending_end_times[];
 string g_trace_pending_end_reasons[];
@@ -196,7 +204,7 @@ void GoatTraceDrainDeals()
    g_trace_history_count=count;
   }
 
-void GoatTraceMarks(const string reason)
+void GoatTraceMarks(const string reason,const bool skip=false) // B60 marks-interval: skip = advance as if written
   {
    if(!g_trace_enabled) return;
    long stamp=GoatTraceClock();g_trace_last_time=stamp;
@@ -226,6 +234,9 @@ void GoatTraceMarks(const string reason)
       // Sparse output: inactive historical sequences carry their final settlement.
       if(g_trace_sequences[i].virtual_sequence) continue;
       if(!g_trace_sequences[i].logical_active && lots[i]==0.0 && reason=="minute") continue;
+      // B60:begin marks-interval
+      if(skip) {++g_trace_ordinal;g_trace_rows++;continue;}
+      // B60:end marks-interval
       GoatTraceWritten(FileWrite(g_trace_files[4],++g_trace_ordinal,stamp,quoted?quote.time_msc:0,g_trace_sequences[i].id,
          g_trace_sequences[i].direction,g_trace_sequences[i].logical_active,g_trace_sequences[i].ended,lots[i],
          g_trace_sequences[i].profit,g_trace_sequences[i].commission,g_trace_sequences[i].fee,g_trace_sequences[i].swap,
@@ -241,6 +252,11 @@ void GoatTraceMarks(const string reason)
    // and every other file's ordinals stay those of a run with the switch on. The reconciliation check above still runs.
    if(!Sequence_Export_Account_Rows) {++g_trace_ordinal;g_trace_rows++;g_trace_account_rows_omitted++;return;}
    // B58:end account-rows
+   // B60:begin marks-interval
+   // A skipped frame's account row advances as if written too (with account rows off, the B58 line above already did,
+   // and counted it as omitted, as a 60 s run would).
+   if(skip) {++g_trace_ordinal;g_trace_rows++;return;}
+   // B60:end marks-interval
    GoatTraceWritten(FileWrite(g_trace_files[5],++g_trace_ordinal,stamp,quoted?quote.time_msc:0,reason,balance,equity,
       AccountInfoDouble(ACCOUNT_MARGIN),PositionsTotal(),OrdersTotal(),realized,total_floating,
       balance-g_trace_initial_balance-realized,equity-balance-total_floating));
@@ -295,7 +311,12 @@ void GoatTraceTimer()
       Print("GOAT TRACE marks_downsampled: minute marks every ",GOAT_TRACE_MARKS_COARSE_SECONDS," s from server msc ",g_trace_marks_changed_at," (",g_trace_rows," rows)");
      }
    if(now%g_trace_marks_seconds!=0) {GoatTraceFlush();return;}
-   GoatTraceMarks("minute");GoatTraceFlush();
+   // B60:begin marks-interval
+   // 3600 is a multiple of both 60 and 300, so every hour-end frame is also a frame of the 60/300 s cadence.
+   bool skip=(Sequence_Export_Marks_Seconds!=60 && now%Sequence_Export_Marks_Seconds!=0);
+   if(skip) g_trace_marks_frames_skipped++;
+   GoatTraceMarks("minute",skip);GoatTraceFlush();
+   // B60:end marks-interval
   }
 
 bool GoatTraceInit()
@@ -303,6 +324,9 @@ bool GoatTraceInit()
    if(!Sequence_Export_Enabled || Sequence_Export_Id=="" || Mode!="EXPORT" ||
       !MQLInfoInteger(MQL_TESTER) || MQLInfoInteger(MQL_OPTIMIZATION) || MQLInfoInteger(MQL_FORWARD)) return true;
    if(!GoatSeqSafeId(Sequence_Export_Id)) {Print("Invalid sequence export identity");return false;}
+   // B60:begin marks-interval
+   if(Sequence_Export_Marks_Seconds!=60 && Sequence_Export_Marks_Seconds!=3600) {Print("Invalid Sequence_Export_Marks_Seconds (60 or 3600)");return false;}
+   // B60:end marks-interval
    g_trace_path="GOATSequencePending\\"+Sequence_Export_Id+"\\";
    if(FileIsExist(g_trace_path+"run.csv",FILE_COMMON)) {Print("Sequence export namespace already exists; preserved");g_trace_path="";return false;}
    GoatSeqMakePath(StringSubstr(g_trace_path,0,StringLen(g_trace_path)-1));
@@ -468,6 +492,14 @@ bool GoatTraceCompletion(const int reason)
       GOAT_SEQ_FOOTER("account_rows_omitted",g_trace_account_rows_omitted)
      }
    // B58:end account-rows
+   // B60:begin marks-interval
+   // Written only off the default, so a default capture's completion.csv is B58's byte for byte.
+   if(Sequence_Export_Marks_Seconds!=60)
+     {
+      GOAT_SEQ_FOOTER("marks_seconds",Sequence_Export_Marks_Seconds)
+      GOAT_SEQ_FOOTER("marks_frames_skipped",g_trace_marks_frames_skipped)
+     }
+   // B60:end marks-interval
    GOAT_SEQ_FOOTER("native_final_balance",AccountInfoDouble(ACCOUNT_BALANCE))
    GOAT_SEQ_FOOTER("native_final_equity",AccountInfoDouble(ACCOUNT_EQUITY))
    GOAT_SEQ_FOOTER("error",g_trace_error)
@@ -516,6 +548,7 @@ void GoatTracePublish()
       ",\"endServerMsc\":"+(string)g_trace_last_time+"},\"sampling\":{\"intervalMilliseconds\":60000,\"drawdown\":\"sampled\",\"policy\":\"minute-and-event\""+
       (g_trace_marks_changed_at>0 ? ",\"status\":\"marks_downsampled\",\"marksIntervalChangedAt\":"+(string)g_trace_marks_changed_at+
        ",\"intervalMillisecondsAfterChange\":"+(string)(GOAT_TRACE_MARKS_COARSE_SECONDS*1000) : "")+ // B58 account-rows: the sampling block closes on the next line
+      (Sequence_Export_Marks_Seconds==60 ? "" : ",\"marksSeconds\":"+(string)Sequence_Export_Marks_Seconds+",\"marksFramesSkipped\":"+(string)g_trace_marks_frames_skipped)+ // B60 marks-interval
       (Sequence_Export_Account_Rows ? "" : ",\"accountRows\":\"omitted\",\"accountRowsOmitted\":"+(string)g_trace_account_rows_omitted)+"},"+ // B58 account-rows
       "\"exports\":{\"csv\":"+(csv==""?"null":csv)+",\"set\":"+(set==""?"null":set)+"},\"sourceInputs\":"+(source==""?"null":source)+
       ",\"effectiveSet\":"+(effective==""?"null":effective)+",\"effectiveInputs\":"+(actual==""?"null":actual)+

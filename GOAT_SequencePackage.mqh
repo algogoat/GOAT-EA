@@ -11,6 +11,12 @@ sinput int Sequence_Export_Model=4;
 // Sequence_Export_* inputs; its default reproduces B57. WriteSet never writes it, as it writes none of them.
 sinput bool Sequence_Export_Account_Rows=true;
 // B58:end account-rows
+// B60:begin marks-interval
+// B60 (loser-backcast prereg section 15 entry 7): the "minute" marks frame interval in seconds, 60 (B58) or 3600 (the
+// hour-end frame only; skipped frames advance the ordinals as if written). Appended after the B58 input; its default
+// reproduces B58. WriteSet never writes it, as it writes none of the Sequence_Export_* inputs.
+sinput int Sequence_Export_Marks_Seconds=60;
+// B60:end marks-interval
 string g_sequence_export_csv="",g_sequence_export_set="";
 
 bool GoatSeqPathFits(const string path)

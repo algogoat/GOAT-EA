@@ -122,6 +122,29 @@ def omit_account_rows(set_path):
     return package, count
 
 
+def hourly_marks(set_path, skipped=None):
+    """B60: make ``make_unit``'s capture what a capture run with Sequence_Export_Marks_Seconds=3600 says
+    (GOAT_SequenceExport.mqh): the two manifest sampling keys before any B58 account-rows keys, and the two completion.csv
+    footers after any B58 ones, each with the number of minute frames skipped (``skipped``; default 59 per account row,
+    or per omitted row after ``omit_account_rows``). make_unit's account rows sit at 10:00 (hour ends), so its files
+    already hold what an hourly capture of them writes. Returns (package, skipped)."""
+    package = Path(str(set_path)[:-4] + '.goatseq')
+    manifest = json.loads((package / 'manifest.json').read_text(encoding='utf-8'))
+    sampling = manifest.get('sampling') or dict(intervalMilliseconds=60000, drawdown='sampled', policy='minute-and-event')
+    if skipped is None:
+        lines = (package / 'account.csv').read_text(encoding='utf-8').splitlines()
+        skipped = 59 * (sampling.get('accountRowsOmitted') or len([line for line in lines[1:] if line.strip()]))
+    head = {key: value for key, value in sampling.items() if not key.startswith('accountRows')}
+    tail = {key: value for key, value in sampling.items() if key.startswith('accountRows')}
+    manifest['sampling'] = dict(head, marksSeconds=3600, marksFramesSkipped=skipped, **tail)
+    (package / 'manifest.json').write_text(json.dumps(manifest), encoding='utf-8')
+    completion = (package / 'completion.csv').read_text(encoding='utf-8')
+    anchor = next((line + '\n' for line in completion.splitlines() if line.startswith('account_rows_omitted,')), 'key,value\n')
+    (package / 'completion.csv').write_text(completion.replace(anchor, anchor + 'marks_seconds,3600\nmarks_frames_skipped,%d\n' % skipped, 1),
+                                            encoding='utf-8')
+    return package, skipped
+
+
 ORIGINAL_END = date(2026, 9, 24)
 TESTER = dict(FromDate='2026.01.19', ToDate='2026.08.28', ForwardDate='2026.07.17')
 

@@ -115,7 +115,12 @@ const REMOVED={
 // The B58 assembly: B58's build ID and marker replace B57's; the build ID line is the one unmarked change, each B58 line once.
 const IDENTITY_LINES=['#define   GOAT_BUILD_ID "V1.49-BETA17-58"','#define   GOAT_BUILD_MARKER "B58"'];
 const B57_IDENTITY_LINES=['#define   GOAT_BUILD_ID "V1.49-BETA17-57"','#define   GOAT_BUILD_MARKER "B57"'];
-const read=f=>fs.readFileSync(path.join(ROOT,f));
+// B60 line (goatai docs/preregs/loser-backcast-20261203.md section 15 entry 7: marks-interval): this guard now proves B58's own
+// tree, read from its compiled commit (claude-pc/b57-line d237c16c, the compile receipt's source_head, whose sources hash to
+// candidate-builds/beta17-B58/identity.json), and that the working tree descends from it, as test_b57_no_drift.cjs proves
+// B57's. scripts/test_b60_no_drift.cjs proves the working tree against B58, so the chain ... -> B57 -> B58 -> tree is checked.
+const B58_TREE='d237c16c519af973a723c3211ea0cf27cbc25def';
+const read=f=>checkedOut(f,git(['show',B58_TREE+':'+f]));
 const sha=buf=>crypto.createHash('sha256').update(buf).digest('hex');
 const git=args=>execFileSync('git',args,{cwd:ROOT,maxBuffer:64<<20,stdio:['ignore','pipe','ignore']});
 // .mq5/.mqh check out as CRLF (.gitattributes), so a blob hashes as the tree would.
@@ -123,6 +128,7 @@ const checkedOut=(name,data)=>/\.mq[5h]$/.test(name)?Buffer.from(data.toString('
 const bom=text=>text.replace(/^﻿/,'');
 git(['merge-base','--is-ancestor',B57_SOURCE,'HEAD']);   // throws unless the working tree descends from B57
 git(['merge-base','--is-ancestor',B57_IDENTITY_COMMIT,'HEAD']);
+git(['merge-base','--is-ancestor',B58_TREE,'HEAD']);   // B60 line: throws unless the working tree descends from B58's compiled commit
 const b57=JSON.parse(bom(git(['show',B57_IDENTITY_COMMIT+':candidate-builds/beta17-B57/identity.json']).toString('utf8')));
 let checks=0;
 
@@ -174,7 +180,7 @@ const addedLines={},addedAt={};   // per CHANGED file: the added lines' text, an
 for(const f of CHANGED){
  const lines=bom(read(f).toString('utf8')).split(/\r\n/);
  const inBlock=markedBlocks(lines);
- const diff=git(['diff','--no-color','--no-ext-diff','-U0',B57_SOURCE,'--',f]).toString('utf8').split('\n');
+ const diff=git(['diff','--no-color','--no-ext-diff','-U0',B57_SOURCE,B58_TREE,'--',f]).toString('utf8').split('\n');
  let newLine=0,hunk=null;const hunks=[],removedLines=[];
  for(const line of diff){
   const h=line.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/);

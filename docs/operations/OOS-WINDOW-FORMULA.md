@@ -416,7 +416,7 @@ early, for example at the EA's 2,000,000-row cap). Both stay `requalify`.
 
 | Rule | Must hold (re-test vs original) |
 |---|---|
-| `capture` | orders.csv, deals.csv, marks.csv and account.csv of a complete sequence capture on both runs; an account.csv with no row counts as missing (B58: a capture run with `Sequence_Export_Account_Rows=false` writes its header only) |
+| `capture` | orders.csv, deals.csv, marks.csv and account.csv of a complete sequence capture on both runs; an account.csv with no row counts as missing (B58: a capture run with `Sequence_Export_Account_Rows=false` writes its header only); so does a marks.csv of hourly marks (B60: a capture run with `Sequence_Export_Marks_Seconds=3600`, as its manifest and completion.csv say) |
 | `orders` | every order identical, in every column except the capture's `ordinal` (a row counter shared by all capture files) |
 | `deals` | every deal identical on time, type, entry, lots, price **and profit**; magic (run-local) is ignored, swap is judged below |
 | `swap` | \|Δ total swap\| ≤ max(0.025% of the tester **deposit**, 2% of the **original's** \|net P/L\| over the span), i.e. $25 on 100k; the deposit is the one the identity check compares (unknown: not measured); total swap = realized swap + floating swap of positions still open (marks.csv) |
@@ -441,7 +441,12 @@ just after midnight) the account's equity still shows the swap before the charge
 takes the swap difference as of the row's last tick (`quote_server_time_msc`). Account rows that do not
 line up (a different event or minute) fail both money rules. Without account rows (B58: a run whose capture
 left them out, or no row before the cut on either run) the money rules are not measured: they fail and are
-never passed on zero rows.
+never passed on zero rows. The swap and money rules need the minute grid: the swap total at the cut takes each
+sequence's latest mark before it, and the equity rule looks the swap up at a row's last tick between account
+rows. So a run whose capture wrote its marks hourly (B60: `Sequence_Export_Marks_Seconds=3600`, the minute frame
+written on hour ends only, a floating swap up to 59 minutes stale) has its marks.csv never read: the capture
+rule fails and swap, balance and equity are not measured, each naming the hourly marks. An exact reproduction
+reads no marks, so it stays comparable.
 
 **Review flag** (Claude-Mac APPROVE, goatai#1885 6010080246): a re-based re-test whose |final balance
 delta| > 5% of |original net profit| carries `tickHistoryDrift.reviewFlag: true` and a `reviewReason`. A

@@ -4,6 +4,8 @@ Read-only and bounded: nothing here writes, launches or changes MT5 or controlle
 state. Large capture files (account.csv, marks.csv) are never read here: account.csv is
 opened only when its package says the rows were omitted (B58, ``account_rows``) or a
 reader asks whether it holds rows (``account_csv_rows``), and then only its first 4 KiB.
+A package's marks interval (B60, ``marks_interval``) is read from its manifest and
+completion.csv; marks.csv itself is never opened.
 
 An export unit is ``<stem>.set`` with its ``<stem>.csv`` equity curve and, when
 sequence capture was on, a ``<stem>.goatseq`` folder. Kept units live under
@@ -50,6 +52,12 @@ ACCOUNT_ROWS_WRITTEN, ACCOUNT_ROWS_OMITTED = 'written', 'omitted'
 ACCOUNT_HEADER = ('ordinal,server_time_msc,quote_server_time_msc,reason,balance,equity,margin,positions,orders,ledger_realized,'
                   'ledger_floating,balance_residual,equity_residual')     # GoatTraceInit's account.csv header
 ACCOUNT_HEAD_BYTES = 4096
+# B60 (goatai loser-backcast prereg docs/preregs/loser-backcast-20261203.md section 15 entry 7): a capture run with
+# Sequence_Export_Marks_Seconds=3600 writes its periodic "minute" frame (that frame's marks and account rows) only on hour
+# ends and says so twice, in the manifest's sampling block ("marksSeconds":3600, "marksFramesSkipped":<n>) and in
+# completion.csv (marks_seconds,3600; marks_frames_skipped,<n>). Every other capture (every build before B60, and B60 at its
+# default 60) writes the minute frames and says nothing. Event frames, deals.csv and orders.csv are the same either way.
+MARKS_SECONDS_DEFAULT, MARKS_SECONDS_HOURLY = 60, 3600
 
 
 def mt5_date(text):
@@ -273,9 +281,46 @@ def account_rows(folder, manifest, completion):
     return ACCOUNT_ROWS_OMITTED, count
 
 
+def marks_interval(manifest, completion):
+    """B60: (seconds, frames skipped) of a package's periodic marks. (60, 0) when the package says nothing; (3600, n) when
+    its manifest and completion.csv both say 3600 with the same count. Fails closed (ValueError): an interval said in one
+    place only, another interval (60 included: the EA writes nothing at its default), or a count that is not a whole
+    number or differs between the two. Reads no capture file."""
+    sampling = manifest.get('sampling') if isinstance(manifest.get('sampling'), dict) else {}
+    said = {key: sampling[key] for key in ('marksSeconds', 'marksFramesSkipped') if key in sampling}
+    footers = {key: completion[key] for key in ('marks_seconds', 'marks_frames_skipped') if key in completion}
+    if not said and not footers:
+        return MARKS_SECONDS_DEFAULT, 0
+    seconds, count = said.get('marksSeconds'), said.get('marksFramesSkipped')
+    if type(seconds) is not int or seconds != MARKS_SECONDS_HOURLY or footers.get('marks_seconds') != str(seconds) \
+            or type(count) is not int or count < 0 or footers.get('marks_frames_skipped') != str(count):
+        raise ValueError('Sequence package marks interval: the manifest says %s and completion.csv %s; a capture with hourly '
+                         'marks says 3600 with the same count of skipped frames in both' % (json.dumps(said, sort_keys=True)[:160],
+                                                                                            json.dumps(footers, sort_keys=True)[:160]))
+    return seconds, count
+
+
+def package_marks_interval(goatseq):
+    """B60: ``marks_interval`` of the package in ``goatseq``, from its manifest.json and completion.csv only (marks.csv is
+    never opened). Both are read before any default: (60, 0) only when neither states an interval (a folder with neither
+    file included). A claim in one of them only fails closed, a missing manifest.json beside completion.csv's hourly
+    footers included (Codex 7594005184, Claude-Mac 7594015076: a partial or copied package must not pass as minute marks).
+    Fails closed (ValueError) as marks_interval, and on a manifest that is not an object."""
+    folder = Path(goatseq)
+    completion = _key_values(folder / 'completion.csv') if (folder / 'completion.csv').is_file() else {}
+    if not (folder / 'manifest.json').is_file():
+        return marks_interval({}, completion)
+    manifest = read_json_bounded(folder / 'manifest.json')
+    if not isinstance(manifest, dict):
+        raise ValueError('Unsupported sequence package manifest')
+    return marks_interval(manifest, completion)
+
+
 def read_capture(goatseq, set_sha256):
     """Small facts from a .goatseq package: manifest, run.csv and completion.csv only (and, when the package says its
-    account rows were omitted, account.csv's header: ``account_rows``; only then the result names them)."""
+    account rows were omitted, account.csv's header: ``account_rows``; only then the result names them). B60: a package
+    that says its marks were written hourly names ``marks_seconds`` and ``marks_frames_skipped`` (``marks_interval``); a
+    default capture's facts are unchanged."""
     folder = Path(goatseq)
     manifest_path = folder / 'manifest.json'
     if not manifest_path.is_file():
@@ -297,6 +342,12 @@ def read_capture(goatseq, set_sha256):
         if complete:
             raise
         rows, omitted = None, None   # an incomplete capture keeps its own reason; no reader takes its account rows
+    try:
+        marks, skipped = marks_interval(manifest, completion)
+    except ValueError:
+        if complete:
+            raise
+        marks, skipped = None, None  # B60: the same; no reader takes an incomplete capture's marks
     return dict(path=str(manifest_path), manifest_sha256=hashlib.sha256(_read(manifest_path, MAX_SMALL_JSON)).hexdigest(),
                 status=manifest.get('status'), reason=manifest.get('reason') or completion.get('error') or '',
                 complete=complete, run_id=manifest.get('runId'), asset=manifest.get('asset'), build_id=manifest.get('buildId'),
@@ -305,6 +356,7 @@ def read_capture(goatseq, set_sha256):
                 requested_start_msc=requested['startServerMsc'], requested_end_msc=requested['endServerMsc'],
                 observed_start_msc=observed['startServerMsc'], observed_end_msc=observed['endServerMsc'],
                 set_binding_matches=exported.get('sha256') == set_sha256, account=run.get('account'),
+                **(dict(marks_seconds=marks, marks_frames_skipped=skipped) if marks == MARKS_SECONDS_HOURLY else {}),
                 **(dict(account_rows=rows, account_rows_omitted=omitted) if rows == ACCOUNT_ROWS_OMITTED else {}))
 
 

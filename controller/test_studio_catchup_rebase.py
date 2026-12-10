@@ -270,6 +270,42 @@ class ReaderTests(unittest.TestCase):
         self.assertTrue(run['missing'][0].startswith('account.csv unreadable (Sequence package account rows: the manifest says'),
                         run['missing'])
 
+    # B60: a capture run with Sequence_Export_Marks_Seconds=3600 writes its minute frame (marks, account rows) on hour ends only.
+    def test_b60_hourly_marks_are_named_never_read_and_an_unproven_claim_is_unreadable(self):
+        from test_studio_catchup_verdict import daily, hourly_marks, make_unit, omit_account_rows, trading
+        days = (date(2026, 1, 5), date(2026, 1, 9))
+        unit = make_unit(self.folder / 'unit', rows=daily(*days, 10000, 5), deals=trading(*days, 1, 2.0))
+        package, skipped = hourly_marks(unit)
+        cut = msc(datetime(2026, 1, 10))
+        run = rb.read_run(str(package / 'deals.csv'), [], cut)
+        self.assertEqual((run['marks'], run['missing'], skipped), (None, [rb.MARKS_HOURLY], 5 * 59))
+        self.assertEqual((len(run['deals']), len(list(run['account']))), (10, 5))      # the other files read as before
+        # Said in the manifest only: the package's claim is refused, so marks.csv is unreadable, never measured.
+        (package / 'completion.csv').write_text('key,value\ncapture_status,complete-awaiting-external-reconciliation\n', encoding='utf-8')
+        run = rb.read_run(str(package / 'deals.csv'), [], cut)
+        self.assertIsNone(run['marks'])
+        self.assertEqual(len(run['missing']), 1)
+        self.assertTrue(run['missing'][0].startswith('marks.csv unreadable (Sequence package marks interval: the manifest says'),
+                        run['missing'])
+        # With its account rows omitted too, both are named, marks first (the capture files' order).
+        both = make_unit(self.folder / 'both', rows=daily(*days, 10000, 5), deals=trading(*days, 1, 2.0))
+        package = omit_account_rows(both)[0]
+        hourly_marks(both)
+        run = rb.read_run(str(package / 'deals.csv'), [], cut)
+        self.assertEqual((run['marks'], run['account'], run['missing']), (None, None, [rb.MARKS_HOURLY, rb.ROWS_OMITTED]))
+        # Codex 7594005184, Claude-Mac 7594015076: a partial or copied package that keeps completion.csv's hourly footers but
+        # lost its manifest.json never enters the swap and money rules as minute marks: the one-sided claim is refused, so
+        # marks.csv is unreadable. The other files read as before.
+        copied = make_unit(self.folder / 'copied', rows=daily(*days, 10000, 5), deals=trading(*days, 1, 2.0))
+        package = hourly_marks(copied)[0]
+        (package / 'manifest.json').unlink()
+        run = rb.read_run(str(package / 'deals.csv'), [], cut)
+        self.assertIsNone(run['marks'])
+        self.assertEqual(len(run['missing']), 1, run['missing'])
+        self.assertTrue(run['missing'][0].startswith('marks.csv unreadable (Sequence package marks interval: the manifest says {}'),
+                        run['missing'])
+        self.assertEqual((len(run['deals']), len(list(run['account']))), (10, 5))
+
     def test_b58_no_account_row_before_the_cut_on_either_run_measures_nothing(self):
         old, new = rb.fixture_run({}), rb.fixture_run({})
         cut = rb._msc(old['rows'][-1][0])
@@ -370,6 +406,41 @@ class EvaluateTests(unittest.TestCase):
         # An exact reproduction reads no account row: both captures without them stay comparable.
         exact = Scenario(self.root / 'exact')
         omit_account_rows(exact.original); omit_account_rows(exact.retest)
+        self.assertEqual(exact.evaluate()['comparison'], 'comparable')
+
+    def test_b60_hourly_marks_are_not_measured_never_passed(self):
+        """The swap and money rules need the minute grid (studio_catchup_rebase docstring, B60): a capture whose package says
+        its marks are hourly fails the capture rule and leaves swap, balance and equity not measured, named as such."""
+        from test_studio_catchup_verdict import hourly_marks, omit_account_rows
+        scenario = Scenario(self.root, swap_from=(50, -3))    # re-based with minute marks (above)
+        hourly_marks(scenario.retest)
+        result = scenario.evaluate()
+        rules = {row['rule']: row for row in result['rebase']['rules']}
+        self.assertEqual((result['comparison'], result['firstFailingRule']), ('requalify', 'capture'))
+        self.assertEqual(result['rebase']['failed'], ['capture', 'swap', 'balance', 'equity'])
+        for name in ('swap', 'balance', 'equity'):
+            with self.subTest(rule=name):
+                self.assertEqual((rules[name]['ok'], rules[name]['detail']), (False, 'not measured (re-test %s)' % rb.MARKS_HOURLY))
+        self.assertIn('re-test ' + rb.MARKS_HOURLY, rules['capture']['detail'])
+        self.assertTrue(rules['orders']['ok'] and rules['deals']['ok'] and rules['max_dd']['ok'])
+        # Both runs hourly: still not measured (a floating swap can be up to 59 minutes stale in both).
+        hourly = Scenario(self.root / 'hourly', swap_from=(50, -3))
+        hourly_marks(hourly.original); hourly_marks(hourly.retest)
+        result = hourly.evaluate()
+        self.assertEqual((result['comparison'], result['rebase']['failed']), ('requalify', ['capture', 'swap', 'balance', 'equity']))
+        self.assertEqual({row['rule']: row for row in result['rebase']['rules']}['swap']['detail'],
+                         'not measured (original %s)' % rb.MARKS_HOURLY)
+        # B60 with B58: account rows omitted as well. The marks are named first on every rule they stop.
+        both = Scenario(self.root / 'both', swap_from=(50, -3))
+        omit_account_rows(both.retest); hourly_marks(both.retest)
+        result = both.evaluate()
+        rules = {row['rule']: row for row in result['rebase']['rules']}
+        self.assertEqual(result['rebase']['failed'], ['capture', 'swap', 'balance', 'equity'])
+        self.assertEqual(rules['balance']['detail'], 'not measured (re-test %s)' % rb.MARKS_HOURLY)
+        self.assertIn('re-test ' + rb.MARKS_HOURLY + '; re-test ' + rb.ROWS_OMITTED, rules['capture']['detail'])
+        # An exact reproduction reads no marks: both captures with hourly marks stay comparable.
+        exact = Scenario(self.root / 'exact')
+        hourly_marks(exact.original); hourly_marks(exact.retest)
         self.assertEqual(exact.evaluate()['comparison'], 'comparable')
 
     def test_identity_mismatch_stays_not_comparable_even_without_reproduction(self):

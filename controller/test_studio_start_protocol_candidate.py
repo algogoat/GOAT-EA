@@ -1,4 +1,4 @@
-"""Keep the forward B58 candidate (B57 plus account-rows, chart-reads, headless and warm), the retained B57 (B56 plus handle-reset and the BRK_Start_Seq start path), B56 (B55 plus swap-spec), B55 (demo candidate for the dashboard fixes), B54 (research only), B53 (the experiments' final build), B52 (superseded, never installed), B51, B50, B49a, B47, B46, B45, B44, B43, B41, B40, B39, B38, EX33, SM32, SM31 and SP30 ones, distinct from release artifacts."""
+"""Keep the forward B58 candidate (B57 plus account-rows, chart-reads, headless and warm), the research B60 (B58 plus marks-interval, for the loss backcast), the retained B57 (B56 plus handle-reset and the BRK_Start_Seq start path), B56 (B55 plus swap-spec), B55 (demo candidate for the dashboard fixes), B54 (research only), B53 (the experiments' final build), B52 (superseded, never installed), B51, B50, B49a, B47, B46, B45, B44, B43, B41, B40, B39, B38, EX33, SM32, SM31 and SP30 ones, distinct from release artifacts."""
 import hashlib
 import json
 from pathlib import Path
@@ -8,6 +8,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
 CANDIDATE = ROOT / 'candidate-builds/beta17-B58'
+RESEARCH_B60 = ROOT / 'candidate-builds/beta17-B60'
 RETAINED_B57 = ROOT / 'candidate-builds/beta17-B57'
 RETAINED_B56 = ROOT / 'candidate-builds/beta17-B56'
 RETAINED_B55 = ROOT / 'candidate-builds/beta17-B55'
@@ -35,6 +36,16 @@ B55_COMMIT = '41396df479fd7fb1a9095d74a11735e48b8ee8b0'
 B56_COMMIT = '5a07056fce93b00656d5a45d7fe36d543660032d'
 B57_COMMIT = '63b7876c2f28c2ee0543aaa730b0088c94ed802f'   # claude-pc/b57-line after GOAT-EA#368 (the B57 assembly): the compiled tree
 B58_COMMIT = 'd237c16c519af973a723c3211ea0cf27cbc25def'   # claude-pc/b57-line after GOAT-EA#398 (the B58 assembly): the compiled tree
+B60_COMMIT = 'c6cad38c82e74cc8ae7c49ac501746d5b0b33803'   # claude-pc/b60-hourly-marks after GOAT-EA#403's controller fix: the compiled tree
+
+
+def _b60_changed():
+    """The files the B60 line changes (scripts/test_b60_no_drift.cjs CHANGED: marks-interval, goatai
+    docs/preregs/loser-backcast-20261203.md section 15 entry 7, and the B60 assembly's identity lines). The tree is B58 plus
+    marked B60 lines in these files, and every other B58 source is byte-identical (proven there, against B58's compiled
+    commit). They carry B60's lines by design, so for B58 and every earlier build each is checked at its own commit."""
+    guard = (ROOT / 'scripts/test_b60_no_drift.cjs').read_text(encoding='utf-8')
+    return set(json.loads('[' + re.search(r"^const CHANGED=\[([^\]]*)\]", guard, re.M)[1].replace("'", '"') + ']'))
 
 
 def _b58_changed():
@@ -74,15 +85,19 @@ class StartProtocolCandidateTests(unittest.TestCase):
     def test_forward_b58_candidate_binds_to_exact_source(self):
         # B58 (goatai#2943 7469552948; merges approved 7482523868): B57 plus account-rows (GOAT-EA#387), chart-reads (#395),
         # headless (#396) and warm (#397), its own identity (#398). It supersedes no candidate, and nothing installs it before
-        # the 16x2 deal comparison against B57 with Chart_Headless on and Claude-Mac's ruling. The tree IS B58: every source
-        # hashes to it, its build ID and marker are the tree's, and its compile receipt names the compiled commit, whose sources
-        # are the identity's. It differs from B57 in exactly the files scripts/test_b58_no_drift.cjs marks; the input header is
-        # B57's.
+        # the 16x2 deal comparison against B57 with Chart_Headless on and Claude-Mac's ruling. The tree is B58 plus the B60
+        # line's marked lines (marks-interval, goatai loser-backcast prereg section 15 entry 7): every source hashes to it but
+        # the files the B60 line changes (scripts/test_b60_no_drift.cjs CHANGED), which hash to B58 at its compiled commit; its
+        # build ID and marker are read at that commit (the B60 assembly gives the tree B60's), and its compile receipt names the
+        # compiled commit, whose sources are the identity's. It differs from B57 in exactly the files
+        # scripts/test_b58_no_drift.cjs marks; the input header is B57's.
         b58 = json.loads((CANDIDATE / 'identity.json').read_text(encoding='utf-8'))
         b58_changed = _b58_changed()
         self.assertEqual(b58_changed, {'GOAT V1.49.mq5', 'GOAT_DirectionGuard.mqh', 'GOATPortfolioChildAudit.mqh',
                                        'GOATStudioSettingCompare.mqh', 'GOAT_SequenceExport.mqh', 'GOAT_SequencePackage.mqh'})
-        text = (ROOT / 'GOAT V1.49.mq5').read_text(encoding='utf-8-sig')
+        b60_changed = _b60_changed()
+        self.assertTrue({'GOAT_SequenceExport.mqh', 'GOAT_SequencePackage.mqh', 'GOAT V1.49.mq5'} <= b60_changed)
+        text = _checked_out_blob(B58_COMMIT, 'GOAT V1.49.mq5').decode('utf-8-sig')
         self.assertIn('#define   GOAT_VERSION_LABEL "1.49"', text)
         self.assertIn('#define   GOAT_BUILD_ID "' + b58['build_id'] + '"', text)
         self.assertIn('#define   GOAT_BUILD_MARKER "' + b58['build_marker'] + '"', text)
@@ -92,7 +107,8 @@ class StartProtocolCandidateTests(unittest.TestCase):
         self.assertEqual(b58['consolidates'], ['B58.r', 'B58.c', 'B58.h', 'B58.w'])
         self.assertEqual(list(b58['consolidated_heads']), b58['consolidates'])
         for relative, expected in b58['sources'].items():
-            self.assertEqual(hashlib.sha256((ROOT / relative).read_bytes()).hexdigest(), expected, relative)
+            if relative not in b60_changed:
+                self.assertEqual(hashlib.sha256((ROOT / relative).read_bytes()).hexdigest(), expected, relative)
             self.assertEqual(hashlib.sha256(_checked_out_blob(B58_COMMIT, relative)).hexdigest(), expected, relative + ' (B58 commit)')
         receipt = json.loads((CANDIDATE / 'compile-receipt.json').read_text(encoding='utf-8'))
         self.assertEqual(receipt['source_head'], B58_COMMIT, 'the receipt names the compiled commit, not prose')
@@ -104,6 +120,45 @@ class StartProtocolCandidateTests(unittest.TestCase):
         self.assertFalse(b58['native_qualified'])
         self.assertFalse(b58['customer_delivery'])
         serialized = json.dumps(b58)
+        for host in ('C:\\', 'G:\\', 'AppData'):
+            self.assertNotIn(host, serialized)
+
+    def test_research_b60_candidate_binds_to_exact_source(self):
+        # B60 (goatai#3136 7579454537; EA second read 7593959734; controller clearance 7594637481): B58 plus marks-interval
+        # (GOAT-EA#403), with its own identity in the same PR. A research build for the loss backcast: B58 stays the forward
+        # demo candidate, and nothing runs B60 before Claude-Mac's admission and gate 4 on T3. The tree IS B60: every source
+        # hashes to it and to the compiled commit, its build ID and marker are the tree's, and its compile receipt names that
+        # commit. It differs from B58 in exactly the files scripts/test_b60_no_drift.cjs marks; the input header is B58's. It
+        # is the first build compiled on MetaEditor 6380 (B58 and earlier: 6230), and the receipt says so.
+        b60 = json.loads((RESEARCH_B60 / 'identity.json').read_text(encoding='utf-8'))
+        b60_changed = _b60_changed()
+        self.assertEqual(b60_changed, {'GOAT V1.49.mq5', 'GOATPortfolioChildAudit.mqh', 'GOATStudioSettingCompare.mqh',
+                                       'GOAT_SequenceExport.mqh', 'GOAT_SequencePackage.mqh'})
+        text = (ROOT / 'GOAT V1.49.mq5').read_text(encoding='utf-8-sig')
+        self.assertIn('#define   GOAT_VERSION_LABEL "1.49"', text)
+        self.assertIn('#define   GOAT_BUILD_ID "' + b60['build_id'] + '"', text)
+        self.assertIn('#define   GOAT_BUILD_MARKER "' + b60['build_marker'] + '"', text)
+        self.assertEqual((b60['build_id'], b60['build_marker']), ('V1.49-BETA17-60', 'B60'))
+        self.assertIsNone(b60['supersedes_candidate'])
+        self.assertEqual(b60['source_base'], B58_COMMIT, 'B60 is built on B58\'s compiled commit')
+        self.assertEqual(b60['consolidates'], ['B60.m'])
+        self.assertEqual(list(b60['consolidated_heads']), b60['consolidates'])
+        for relative, expected in b60['sources'].items():
+            self.assertEqual(hashlib.sha256((ROOT / relative).read_bytes()).hexdigest(), expected, relative)
+            self.assertEqual(hashlib.sha256(_checked_out_blob(B60_COMMIT, relative)).hexdigest(), expected, relative + ' (B60 commit)')
+        receipt = json.loads((RESEARCH_B60 / 'compile-receipt.json').read_text(encoding='utf-8'))
+        self.assertEqual(receipt['source_head'], B60_COMMIT, 'the receipt names the compiled commit, not prose')
+        self.assertIn('MetaEditor 5.0.0.6380', receipt['compiler_mode'])
+        self.assertEqual(receipt['output']['sha256'], b60['binary']['sha256'])
+        self.assertEqual(hashlib.sha256((RESEARCH_B60 / b60['binary']['name']).read_bytes()).hexdigest(), b60['binary']['sha256'])
+        b58 = json.loads((CANDIDATE / 'identity.json').read_text(encoding='utf-8'))
+        self.assertEqual(list(b60['sources']), list(b58['sources']), 'same compile closure as B58')
+        self.assertEqual(sorted(name for name in b60['sources'] if b60['sources'][name] != b58['sources'][name]), sorted(b60_changed),
+                         'B60 differs from B58 in exactly the files scripts/test_b60_no_drift.cjs marks')
+        self.assertEqual(b60['sources']['GOAT_Inputs_Definitions.mqh'], b58['sources']['GOAT_Inputs_Definitions.mqh'], 'B58\'s input header')
+        self.assertFalse(b60['native_qualified'])
+        self.assertFalse(b60['customer_delivery'])
+        serialized = json.dumps(b60)
         for host in ('C:\\', 'G:\\', 'AppData'):
             self.assertNotIn(host, serialized)
 
@@ -126,7 +181,7 @@ class StartProtocolCandidateTests(unittest.TestCase):
         self.assertEqual(b57['consolidates'], ['B57.h', 'B57.A'])
         self.assertEqual(list(b57['consolidated_heads']), b57['consolidates'])
         for relative, expected in b57['sources'].items():
-            if relative not in b58_changed:
+            if relative not in b58_changed | _b60_changed():
                 self.assertEqual(hashlib.sha256((ROOT / relative).read_bytes()).hexdigest(), expected, relative)
             self.assertEqual(hashlib.sha256(_checked_out_blob(B57_COMMIT, relative)).hexdigest(), expected, relative + ' (B57 commit)')
         receipt = json.loads((RETAINED_B57 / 'compile-receipt.json').read_text(encoding='utf-8'))
@@ -160,7 +215,7 @@ class StartProtocolCandidateTests(unittest.TestCase):
         self.assertEqual(b56['consolidates'], ['B56.s'])
         self.assertEqual(list(b56['consolidated_heads']), b56['consolidates'])
         for relative, expected in b56['sources'].items():
-            if relative not in b57_changed | _b58_changed():
+            if relative not in b57_changed | _b58_changed() | _b60_changed():
                 self.assertEqual(hashlib.sha256((ROOT / relative).read_bytes()).hexdigest(), expected, relative)
             else:
                 self.assertEqual(hashlib.sha256(_checked_out_blob(B56_COMMIT, relative)).hexdigest(), expected, relative + ' (B56 commit)')
@@ -193,7 +248,7 @@ class StartProtocolCandidateTests(unittest.TestCase):
         b56_changed = _b56_changed()
         self.assertTrue({'GOAT_SequenceExport.mqh'} <= b56_changed)
         for relative, expected in b55['sources'].items():
-            if relative not in b56_changed | _b57_changed() | _b58_changed():
+            if relative not in b56_changed | _b57_changed() | _b58_changed() | _b60_changed():
                 self.assertEqual(hashlib.sha256((ROOT / relative).read_bytes()).hexdigest(), expected, relative)
             else:
                 self.assertEqual(hashlib.sha256(_checked_out_blob(B55_COMMIT, relative)).hexdigest(), expected, relative + ' (B55 commit)')
@@ -230,7 +285,7 @@ class StartProtocolCandidateTests(unittest.TestCase):
         b55_changed = set(json.loads('[' + re.search(r"^const CHANGED=\[([^\]]*)\]", b55_guard, re.M)[1].replace("'", '"') + ']'))
         self.assertTrue({'GOAT_Inputs_Definitions.mqh'} <= b55_changed)
         for relative, expected in b54['sources'].items():
-            if relative not in (b55_changed | _b56_changed() | _b58_changed()):
+            if relative not in (b55_changed | _b56_changed() | _b58_changed() | _b60_changed()):
                 self.assertEqual(hashlib.sha256((ROOT / relative).read_bytes()).hexdigest(), expected, relative)
             else:
                 blob = subprocess.run(['git', 'show', 'a8c6766:' + relative], cwd=ROOT, capture_output=True, check=True).stdout
@@ -275,7 +330,7 @@ class StartProtocolCandidateTests(unittest.TestCase):
         b55_guard = (ROOT / 'scripts/test_b55_no_drift.cjs').read_text(encoding='utf-8')
         b55_changed = set(json.loads('[' + re.search(r"^const CHANGED=\[([^\]]*)\]", b55_guard, re.M)[1].replace("'", '"') + ']'))
         for relative, expected in identity['sources'].items():
-            if relative not in (b54_changed | b55_changed | _b56_changed() | _b58_changed()):
+            if relative not in (b54_changed | b55_changed | _b56_changed() | _b58_changed() | _b60_changed()):
                 self.assertEqual(hashlib.sha256((ROOT / relative).read_bytes()).hexdigest(), expected, relative)
             else:
                 blob = subprocess.run(['git', 'show', '216e1622:' + relative], cwd=ROOT, capture_output=True, check=True).stdout

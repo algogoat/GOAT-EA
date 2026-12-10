@@ -15,11 +15,14 @@ function unit(signature){
 }
 const defines=Object.fromEntries([...src.matchAll(/^#define (GOAT_TRACE_MARKS_\w+)\s+(\d+)$/gm)].map(m=>[m[1],Number(m[2])]));
 assert.deepEqual(defines,{GOAT_TRACE_MARKS_DOWNSAMPLE_ROWS:1000000,GOAT_TRACE_MARKS_COARSE_SECONDS:300});
-const js=t=>t.replace(/\/\/.*$/gm,'').replace(/\blong now=/g,'let now=').replace(/\(long\)/g,'');
+// B60 marks-interval: the timer's skip flag is a local too; this test runs the input at its default (60), so nothing is
+// skipped (scripts/test_b60_marks_interval.cjs runs 3600).
+const js=t=>t.replace(/\/\/.*$/gm,'').replace(/\blong now=/g,'let now=').replace(/\bbool skip=/g,'let skip=').replace(/\(long\)/g,'');
 function model(){
  const frames=[],prints=[];
  const c={...defines,g_trace_enabled:true,g_trace_rows:0,g_trace_bytes:0,g_trace_last_frame:-1,g_trace_dirty:false,
   g_trace_marks_seconds:60,g_trace_marks_changed_at:0,g_trace_failed:false,g_trace_error:'',clock:0,
+  Sequence_Export_Marks_Seconds:60,g_trace_marks_frames_skipped:0,
   TimeTradeServer:()=>c.clock,GoatTraceClock:()=>c.clock*1000,Print:(...a)=>prints.push(a.join('')),
   GoatTraceFail:r=>{c.g_trace_failed=true;c.g_trace_error=c.g_trace_error||r;},
   GoatTraceFlush:()=>{},GoatTraceBoundary:()=>{frames.push(['event',c.clock]);c.g_trace_dirty=false;c.GoatTraceWritten(40);c.GoatTraceWritten(40);},

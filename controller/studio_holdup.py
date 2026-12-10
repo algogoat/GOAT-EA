@@ -63,6 +63,17 @@ result from MT5's own single-test report (studio_tester_report), never from EA o
   at prepare, and again before its launch, unless the installed EA is a pinned build that declares the input (B58 on).
   The report must show ``Chart_Headless=true``; the result names ``chart_headless: true`` and its summary says so. A
   headless test is its own test beside a plain one of the same SET and window.
+* **A capture with hourly marks** (B60; goatai loser-backcast prereg docs/preregs/loser-backcast-20261203.md section 15,
+  entry 7). A capture test may add ``capture_marks_seconds: 3600`` (a JSON integer, 60 or 3600, never a boolean; only
+  beside ``capture: true``; 60 or absent is the default capture): its startup config then also sets
+  ``Sequence_Export_Marks_Seconds=3600``, so the EA writes its periodic "minute" frame (marks and account rows) only on
+  hour ends, every skipped frame keeping its ordinal and row count; deals.csv, orders.csv and every event frame are the
+  default capture's. Every other run pins 60. Refused at prepare, and again before its launch, unless the installed EA is
+  a pinned build that declares the input (B60 on). At collection the package must say 3600 in its manifest and
+  completion.csv with one count of skipped frames (studio_evidence.marks_interval), and a default capture's must say
+  nothing; anything else fails the test closed. The result names ``marks_seconds: 3600`` and the count; a default
+  capture's result is unchanged. It combines with ``capture_account_rows: false``. A capture with hourly marks is its own
+  test beside a default capture; the catch-up re-base never measures one (studio_catchup_rebase MARKS_HOURLY).
 
 ``native_launch_qualified: false`` until the owner-lane T3 proof.
 """
@@ -80,8 +91,8 @@ import uuid
 
 from campaign_ledger import sha
 from studio_bridge import write_json
-from studio_evidence import (ACCOUNT_ROWS_OMITTED, ACCOUNT_ROWS_WRITTEN, account_csv_rows, parse_header, parse_stem, read_export,
-                             read_json_bounded, server_msc)
+from studio_evidence import (ACCOUNT_ROWS_OMITTED, ACCOUNT_ROWS_WRITTEN, MARKS_SECONDS_DEFAULT, MARKS_SECONDS_HOURLY,
+                             account_csv_rows, parse_header, parse_stem, read_export, read_json_bounded, server_msc)
 import studio_fast_fail as fast_fail
 from studio_heldout import HeldOutRefused
 from studio_seed import SeedRunner, digest
@@ -96,7 +107,8 @@ RESULT_SCHEMA = 'goat-holdup-result-v1'
 PLAN_KEYS = frozenset(('schema_version', 'job_timeout_seconds', 'tests'))
 TEST_KEYS = frozenset(('set_path', 'set_sha256', 'window', 'tester'))
 TEST_OPTIONAL = frozenset(('symbol', 'period', 'strategy_ref', 'expect_init_refusal', 'capture',
-                           'capture_account_rows', 'chart_headless'))   # B57 (C4); GOAT-EA#340; B58; B58 headless
+                           'capture_account_rows', 'chart_headless',
+                           'capture_marks_seconds'))   # B57 (C4); GOAT-EA#340; B58; B58 headless; B60
 EXPECT_KEY = 'expect_init_refusal'                 # B57 (C4): the plan's boolean, and the member's expected rule
 EXPECT_CODE = 'HOLDUP_EXPECT_INIT_REFUSAL'
 CAPTURE_KEY = 'capture'                            # GOAT-EA#340: the plan's boolean, and the member's capture record
@@ -108,6 +120,9 @@ ACCOUNT_ROWS_FIRST_BUILD = tester_report.RUNTIME_INPUT_FIRST_BUILD[ACCOUNT_ROWS_
 HEADLESS_KEY = 'chart_headless'                    # B58 headless: the plan's boolean; true runs the test with the switch on
 HEADLESS_INPUT = 'Chart_Headless'
 HEADLESS_CODE = 'HOLDUP_CHART_HEADLESS'
+MARKS_KEY = 'capture_marks_seconds'                # B60: the plan's integer (60 or 3600); 3600 writes the capture's minute marks hourly
+MARKS_INPUT = 'Sequence_Export_Marks_Seconds'
+MARKS_FIRST_BUILD = tester_report.RUNTIME_INPUT_FIRST_BUILD[MARKS_INPUT]   # B60: the first build that declares it
 FITTED = ('SAMPLE', 'FWD')                         # the weeks an export was fitted on: never captured by a hold-up
 MAX_SNAPSHOT = 1024 * 1024                         # the export's source-inputs.set, as studio_catchup reads it
 SEQUENCE_COLUMNS = ('sequence_id', 'sequence_direction')
@@ -342,7 +357,20 @@ class HoldupRunner(SeedRunner):
                              'the installed EA is %s%s' % (label, HEADLESS_INPUT, tester_report.RUNTIME_INPUT_FIRST_BUILD[HEADLESS_INPUT],
                                                           build or 'not a pinned GOAT build, so its inputs are not known', after))
 
-    def _capture(self, label, alias, nonce, index, source, raw, exposure, start, end, tester, account_rows=True):
+    def _refuse_without_marks_input(self, label, after=''):
+        """B60: only an EA that declares Sequence_Export_Marks_Seconds can write a capture's minute marks hourly. An older
+        one runs the startup config without it, writes every minute frame and stops a long capture at its 512 MiB bound
+        after hours of tester time, so a test asking for it is refused at prepare, and again before its launch, unless the
+        installed EA is a pinned build from B60 on (the pin rule's own build test, studio_tester_report.declares_runtime_input;
+        an unpinned binary's inputs are not known: refused too)."""
+        declared, build = tester_report.declares_runtime_input(self.c.install, MARKS_INPUT)
+        if declared is not True:   # B60: a pinned build before B60, or one whose build cannot be stated
+            raise ValueError(CAPTURE_CODE + ': %s: capture_marks_seconds %d needs an EA that declares %s (build B%d or later); '
+                             'the installed EA is %s%s' % (label, MARKS_SECONDS_HOURLY, MARKS_INPUT, MARKS_FIRST_BUILD,
+                                                          build or 'not a pinned GOAT build, so its inputs are not known', after))
+
+    def _capture(self, label, alias, nonce, index, source, raw, exposure, start, end, tester, account_rows=True,
+                 marks_seconds=MARKS_SECONDS_DEFAULT):
         """GOAT-EA#340: one capture test's record and source-inputs snapshot, or a refusal before any write.
 
         The window must miss the SET's own SAMPLE and FWD (the weeks it was fitted on), so the SET must carry them (an export
@@ -350,7 +378,8 @@ class HoldupRunner(SeedRunner):
         ``_member``), with no window metadata in ``EA_Desc``: the export's windows do not describe a hold-up window, so the EA
         labels none. MT5 and the EA are not long-path aware, so their capture paths must stay plain (as a catch-up's).
         B58: ``account_rows`` False adds Sequence_Export_Account_Rows=false and records ``account_rows: omitted``; the
-        default capture's record is unchanged."""
+        default capture's record is unchanged. B60: ``marks_seconds`` 3600 adds Sequence_Export_Marks_Seconds=3600 and
+        records ``marks_seconds: 3600``; the default capture's record is unchanged."""
         from studio_catchup import MAX_PATH, OUTPUT_PATH_ROOM, attempt_token
         windows = (exposure or {}).get('windows') or {}
         if not str((exposure or {}).get('basis') or '').startswith('export SET header') or not set(FITTED) <= set(windows):
@@ -383,10 +412,14 @@ class HoldupRunner(SeedRunner):
                       Sequence_Export_Model=str(CAPTURE_MODEL))
         if not account_rows:   # B58: account.csv's header only (GOAT_SequenceExport.mqh); every other run pins true
             inputs[ACCOUNT_ROWS_INPUT] = 'false'
+        if marks_seconds != MARKS_SECONDS_DEFAULT:   # B60: the minute frame on hour ends only (GOAT_SequenceExport.mqh); every other run pins 60
+            inputs[MARKS_INPUT] = str(marks_seconds)
         record = dict(capture_id=capture_id, attempt_token=token, inputs=inputs, window_labels=labels,
                       source_inputs_origin=origin, source_inputs_sha256=hashlib.sha256(snapshot).hexdigest())
         if not account_rows:
             record['account_rows'] = ACCOUNT_ROWS_OMITTED
+        if marks_seconds != MARKS_SECONDS_DEFAULT:
+            record['marks_seconds'] = marks_seconds   # B60
         return record, snapshot
 
     def _freeze(self, root, plan):
@@ -408,7 +441,7 @@ class HoldupRunner(SeedRunner):
             label = 'Test %d' % (index + 1)
             if not isinstance(test, dict) or not TEST_KEYS <= set(test) or set(test) - TEST_KEYS - TEST_OPTIONAL:
                 raise ValueError(label + ' requires set_path, set_sha256, window and tester (optional: symbol, period, strategy_ref, '
-                                 'expect_init_refusal, capture, capture_account_rows, chart_headless)')
+                                 'expect_init_refusal, capture, capture_account_rows, chart_headless, capture_marks_seconds)')
             # B57 (C4): a JSON boolean only (a string, number or null is malformed); false is an ordinary test.
             expect = test.get(EXPECT_KEY, False)
             if type(expect) is not bool:
@@ -428,6 +461,15 @@ class HoldupRunner(SeedRunner):
                 raise ValueError(CAPTURE_CODE + ': ' + label + ': capture_account_rows applies only to a capture test (capture: true)')
             if not account_rows:
                 self._refuse_without_account_rows_input(label)
+            # B60: the capture's marks interval, a JSON integer (a boolean is not one), 60 or 3600 only, and only beside
+            # capture: true; 60 is the default capture.
+            marks_seconds = test.get(MARKS_KEY, MARKS_SECONDS_DEFAULT)
+            if type(marks_seconds) is not int or marks_seconds not in (MARKS_SECONDS_DEFAULT, MARKS_SECONDS_HOURLY):
+                raise ValueError(CAPTURE_CODE + ': ' + label + ': capture_marks_seconds must be 60 or 3600, not ' + repr(marks_seconds)[:60])
+            if MARKS_KEY in test and not capture:
+                raise ValueError(CAPTURE_CODE + ': ' + label + ': capture_marks_seconds applies only to a capture test (capture: true)')
+            if marks_seconds != MARKS_SECONDS_DEFAULT:
+                self._refuse_without_marks_input(label)
             # B58 headless: the live switch, a JSON boolean too and only on a plain test; true sets Chart_Headless=true.
             headless = test.get(HEADLESS_KEY, False)
             if type(headless) is not bool:
@@ -510,7 +552,8 @@ class HoldupRunner(SeedRunner):
             # unchanged.
             identity = sha([variant_id(values), symbol, period, tester['FromDate'], tester['ToDate'], split and split.isoformat(), facts]
                            + (['capture'] if capture else []) + ([] if account_rows else ['account_rows_off'])
-                           + (['chart_headless'] if headless else []))   # B58 headless: its own test; a plain test's identity is unchanged
+                           + (['chart_headless'] if headless else [])   # B58 headless: its own test; a plain test's identity is unchanged
+                           + ([] if marks_seconds == MARKS_SECONDS_DEFAULT else ['marks_seconds_%d' % marks_seconds]))   # B60: so is a default capture's
             if identity in identities:
                 raise ValueError(label + ' repeats another test (same values, symbol, period, window and tester)')
             identities.add(identity)
@@ -519,7 +562,7 @@ class HoldupRunner(SeedRunner):
             run_values, capture_record, snapshot = frozen_values, None, None
             if capture:   # GOAT-EA#340: refused here unless the window misses SAMPLE and FWD; nothing is written yet
                 capture_record, snapshot = self._capture(label, alias, nonce, index, source, raw, exposure, start, end, tester,
-                                                         account_rows)
+                                                         account_rows, marks_seconds)
                 run_values = dict(frozen_values, **capture_record['inputs'])
             if headless:   # B58 headless: set in this test's startup config only; the .set and its sha stay the frozen bytes
                 run_values = dict(run_values, **{HEADLESS_INPUT: 'true'})
@@ -590,6 +633,8 @@ class HoldupRunner(SeedRunner):
                                         source_inputs_origin=capture['source_inputs_origin'])
             if capture.get('account_rows'):   # B58: only a capture without account rows says so
                 preview[CAPTURE_KEY]['account_rows'] = capture['account_rows']
+            if capture.get('marks_seconds'):  # B60: only a capture with hourly marks says so
+                preview[CAPTURE_KEY]['marks_seconds'] = capture['marks_seconds']
         if member.get(HEADLESS_KEY):    # B58 headless
             preview[HEADLESS_KEY] = True
         return preview
@@ -772,6 +817,15 @@ class HoldupRunner(SeedRunner):
             if not written:
                 raise ValueError(CAPTURE_CODE + ': the capture account.csv holds no account rows, and the capture does not say it '
                                  'omitted them')
+        # B60: the marks interval is what the test asked for. An hourly claim was checked by read_export (studio_evidence
+        # marks_interval: manifest and completion.csv both say 3600 with one count); a default capture must say nothing.
+        wanted_marks = capture.get('marks_seconds', MARKS_SECONDS_DEFAULT)
+        found_marks = sequence.get('marks_seconds', MARKS_SECONDS_DEFAULT)
+        if found_marks != wanted_marks:
+            raise ValueError(CAPTURE_CODE + (': the test asked for a capture with hourly marks (capture_marks_seconds 3600), but the '
+                                             'capture does not say it wrote them hourly' if wanted_marks == MARKS_SECONDS_HOURLY else
+                                             ': the capture says it wrote its marks hourly (marks_seconds 3600), but the test did not '
+                                             'ask for that'))
         config = Path(spec['config_path']).read_bytes()
         if hashlib.sha256(config).hexdigest() != spec['config_sha256']:
             raise ValueError('The hold-up startup config changed since it was prepared: ' + spec['config_path'])
@@ -803,7 +857,8 @@ class HoldupRunner(SeedRunner):
         manifest_path = Path(sequence.get('path') or moved.with_name(moved.name[:-4] + '.goatseq') / 'manifest.json')
         deals = manifest_path.parent / 'deals.csv'
         if not sequence.get('complete') or not deals.is_file() or digest(deals) != deals_sha256 \
-                or sequence.get('account_rows', ACCOUNT_ROWS_WRITTEN) != wanted:
+                or sequence.get('account_rows', ACCOUNT_ROWS_WRITTEN) != wanted \
+                or sequence.get('marks_seconds', MARKS_SECONDS_DEFAULT) != wanted_marks:
             raise ValueError(CAPTURE_CODE + ': the moved capture is not the unit that was checked')
         return dict(capture_id=capture['capture_id'], folder=str(folder), set_path=str(moved), set_sha256=digest(moved),
                     manifest_path=str(manifest_path), manifest_sha256=digest(manifest_path), deals_path=str(deals),
@@ -814,14 +869,16 @@ class HoldupRunner(SeedRunner):
                     window_labels=capture['window_labels'], inputs_compared=compared,
                     source_inputs_origin=capture['source_inputs_origin'], source_inputs_sha256=capture['source_inputs_sha256'],
                     **(dict(account_rows=ACCOUNT_ROWS_OMITTED, account_rows_omitted=sequence['account_rows_omitted'])
-                       if wanted == ACCOUNT_ROWS_OMITTED else {}))
+                       if wanted == ACCOUNT_ROWS_OMITTED else {}),
+                    **(dict(marks_seconds=MARKS_SECONDS_HOURLY, marks_frames_skipped=sequence['marks_frames_skipped'])
+                       if wanted_marks == MARKS_SECONDS_HOURLY else {}))   # B60
 
     def _before_start(self, spec):
         """A pre-B38 EA never starts a hold-up member (goatai#2350 6089668580): its evidence could not be attributed to a
         build (studio_installed_build.refuse_pre_b38). Otherwise the seed checks, then a capture test's snapshot
         (GOAT-EA#340). B58: a capture without account rows starts only while the installed EA still declares the input
         (an EA updated or rolled back since prepare), refused before anything is staged. B58 headless: the same for a test
-        with the switch on."""
+        with the switch on. B60: the same for a capture with hourly marks."""
         from studio_installed_build import refuse_pre_b38
         refuse_pre_b38(self.c.install)
         started = super()._before_start(spec)
@@ -829,6 +886,8 @@ class HoldupRunner(SeedRunner):
             self._refuse_without_account_rows_input(spec['alias'], '; nothing was started')
         if spec.get(HEADLESS_KEY):
             self._refuse_without_headless_input(spec['alias'], '; nothing was started')
+        if (spec.get(CAPTURE_KEY) or {}).get('marks_seconds', MARKS_SECONDS_DEFAULT) != MARKS_SECONDS_DEFAULT:
+            self._refuse_without_marks_input(spec['alias'], '; nothing was started')
         if spec.get(CAPTURE_KEY):
             self._stage_capture(spec)
         return started
@@ -920,10 +979,14 @@ class HoldupRunner(SeedRunner):
             omitted = captured.get('account_rows') == ACCOUNT_ROWS_OMITTED   # B58: said only when the test asked for it
             if omitted:
                 summary[CAPTURE_KEY]['account_rows'] = ACCOUNT_ROWS_OMITTED
-            summary['plain'] += ' Sequence capture %s: %d deal row(s) in %d sequence(s)%s%s.' % (
+            hourly = captured.get('marks_seconds') == MARKS_SECONDS_HOURLY   # B60: said only when the test asked for it
+            if hourly:
+                summary[CAPTURE_KEY]['marks_seconds'] = MARKS_SECONDS_HOURLY
+            summary['plain'] += ' Sequence capture %s: %d deal row(s) in %d sequence(s)%s%s%s.' % (
                 captured['capture_id'], captured['deal_rows'], captured['sequence_count'],
                 '' if full else '; MT5 history quality was %s, below 100%% real ticks' % report['history_quality_text'],
-                '; account rows not written, as the test asked (%d omitted)' % captured['account_rows_omitted'] if omitted else '')
+                '; account rows not written, as the test asked (%d omitted)' % captured['account_rows_omitted'] if omitted else '',
+                '; marks written hourly, as the test asked (%d minute frame(s) skipped)' % captured['marks_frames_skipped'] if hourly else '')
             extra[CAPTURE_KEY] = captured
         if spec.get(HEADLESS_KEY):   # B58 headless: said only when the test asked for it
             summary[HEADLESS_KEY] = True

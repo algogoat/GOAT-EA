@@ -45,6 +45,14 @@ so the swap "at that row" is exact: every mark with a smaller ordinal. Account r
 different event or minute) fail both money rules. B58: an account.csv with no row (a capture run with
 Sequence_Export_Account_Rows=false writes its header only) fails the capture rule, and the money rules are not
 measured, never passed on zero rows; so are they when neither run has an account row before the cut.
+B60: every rule that reads marks.csv relies on the minute grid. The swap total at the cut takes each sequence's
+latest mark before it (``read_marks``, ``swap_totals``), and the equity rule looks the cumulative swap up at a
+row's last tick on a step function built at the account-row moments (``money_rows``); with marks and account rows
+written only on hour ends, a floating swap charged at the rollover stays up to 59 minutes stale in both. So a
+capture whose package says its marks are hourly (Sequence_Export_Marks_Seconds=3600, ``MARKS_HOURLY``; read from
+its manifest and completion.csv, studio_evidence.package_marks_interval) fails the capture rule, and the swap,
+balance and equity rules are not measured, named as such; an exact reproduction (deals and the equity CSV)
+does not read marks and is unchanged.
 
 The original span is [original start, cut) where cut is the original's last equity minute: the original
 force-closed its positions there, so that minute is excluded from both runs, as in ``reproduction``.
@@ -102,6 +110,10 @@ NO_LOSS = 'no losing deals'
 # measured: they are never passed on zero rows.
 ROWS_OMITTED = 'account.csv rows omitted by the capture (Sequence_Export_Account_Rows=false)'
 NO_ACCOUNT_ROWS = 'account.csv holds no account rows'
+# B60 (goatai loser-backcast prereg section 15, entry 7): a capture run with Sequence_Export_Marks_Seconds=3600 (its package
+# says so) writes its minute marks and account rows on hour ends only; the swap and money rules need the minute grid, so its
+# marks are not read and those rules are not measured.
+MARKS_HOURLY = 'marks.csv holds hourly marks, not minute marks (Sequence_Export_Marks_Seconds=3600)'
 
 
 def _dec(value):
@@ -339,7 +351,8 @@ def behaviour_check(original, retest, cut_msc, *, deposit=None):
             first=None if ok else dict(original=_num(swap['original']), retest=_num(swap['retest']), delta=_num(delta), bound=_num(bound)),
             original=_num(swap['original']), retest=_num(swap['retest']), delta=_num(delta), limit=_num(bound)))
     else:
-        why = 'marks.csv missing' if swap['delta'] is None else 'deposit or the original net P/L unknown'
+        why = next((m for m in missing if m.endswith(MARKS_HOURLY)), 'marks.csv missing') if swap['delta'] is None \
+            else 'deposit or the original net P/L unknown'   # B60: hourly marks are named as such
         rules.append(_rule('swap', False, 'not measured (%s)' % why, first=dict(reason='not measured: ' + why,
                                                                                deposit=_num(swap['deposit']), delta=_num(swap['delta']))))
     # balance and equity, on the capture's account rows
@@ -369,6 +382,8 @@ def behaviour_check(original, retest, cut_msc, *, deposit=None):
         why = '%s missing' % ('account.csv' if marks else 'marks.csv')
         if marks:   # B58: rows omitted by the capture, or none, are named as such
             why = next((m for m in missing if m.endswith((ROWS_OMITTED, NO_ACCOUNT_ROWS))), why)
+        else:       # B60: and so are hourly marks
+            why = next((m for m in missing if m.endswith(MARKS_HOURLY)), why)
         for name in ('balance', 'equity'):
             rules.append(_rule(name, False, 'not measured (%s)' % why))
     # max_dd, on the export equity CSV
@@ -601,6 +616,13 @@ def read_run(deals_csv, rows, cut_msc):
             run['missing'].append(name + '.csv missing')
             continue
         try:
+            # B60: hourly marks are never read (MARKS_HOURLY); the claim comes from the package's manifest and completion.csv
+            # (studio_evidence.package_marks_interval), and a claim that does not hold makes marks.csv unreadable.
+            if name == 'marks':
+                from studio_evidence import MARKS_SECONDS_DEFAULT, package_marks_interval
+                if package_marks_interval(folder)[0] != MARKS_SECONDS_DEFAULT:
+                    run['missing'].append(MARKS_HOURLY)
+                    continue
             run[name] = readers[name](path, cut_msc) if name in readers else read_account(_bounded(path, MAX_ACCOUNT_CSV))
             # The header and first row read now, so a bad file is a missing capture. B58: and a file with no row is one too
             # (named as omitted when its package says so: studio_evidence.read_capture checks that claim).

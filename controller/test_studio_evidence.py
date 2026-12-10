@@ -255,6 +255,174 @@ class AccountRowsTests(unittest.TestCase):
             ev.account_csv_rows(path)
 
 
+class MarksIntervalTests(unittest.TestCase):
+    """B60 (goatai loser-backcast prereg section 15, entry 7): a capture run with Sequence_Export_Marks_Seconds=3600 writes its
+    minute frame on hour ends only and says so in its manifest (sampling marksSeconds, marksFramesSkipped) and completion.csv
+    (marks_seconds, marks_frames_skipped). The package is read as hourly only when both say 3600 with one count; anything
+    else fails closed. A package that says nothing is a minute capture (60, 0), read as before; marks.csv is never opened."""
+
+    def setUp(self):
+        from datetime import date
+        from test_studio_catchup_verdict import daily, hourly_marks, make_unit, omit_account_rows, trading
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.rows = daily(date(2026, 1, 5), date(2026, 2, 27), 10000, 5)
+        self.unit = lambda name, **kw: make_unit(Path(self.tmp.name) / name, rows=self.rows,
+                                                 deals=trading(date(2026, 1, 5), date(2026, 2, 27), 1, 2.0), **kw)
+        self.hourly, self.omit = hourly_marks, omit_account_rows
+        self.units = 0
+
+    def package(self, set_path):
+        return Path(str(set_path)[:-4] + '.goatseq')
+
+    def edit(self, path, old, new):
+        text = path.read_text(encoding='utf-8')
+        self.assertIn(old, text)
+        path.write_text(text.replace(old, new, 1), encoding='utf-8')
+
+    def sampling(self, package, **change):
+        manifest = json.loads((package / 'manifest.json').read_text(encoding='utf-8'))
+        manifest['sampling'].update(change)
+        for key in [key for key, value in change.items() if value is None]:
+            del manifest['sampling'][key]
+        (package / 'manifest.json').write_text(json.dumps(manifest), encoding='utf-8')
+
+    def test_a_package_that_says_nothing_is_a_minute_capture_read_as_before(self):
+        set_path = self.unit('plain')
+        package = self.package(set_path)
+        before = ev.read_capture(package, None)
+        self.assertNotIn('marks_seconds', before)
+        self.assertNotIn('marks_frames_skipped', before)
+        (package / 'marks.csv').unlink()                       # never opened
+        self.assertEqual(ev.read_capture(package, None), before)
+        self.assertEqual(ev.marks_interval({}, {}), (ev.MARKS_SECONDS_DEFAULT, 0))
+        self.assertEqual(ev.package_marks_interval(package), (60, 0))
+        (package / 'manifest.json').unlink()                   # no manifest states no interval, as read_capture reads none
+        self.assertEqual(ev.package_marks_interval(package), (60, 0))
+
+    def test_hourly_marks_said_in_both_places_are_read(self):
+        set_path = self.unit('hourly')
+        package, skipped = self.hourly(set_path)
+        self.assertEqual(skipped, 59 * len(self.rows))
+        (package / 'marks.csv').unlink()                       # never opened
+        capture = ev.read_capture(package, None)
+        self.assertTrue(capture['complete'])
+        self.assertEqual((capture['marks_seconds'], capture['marks_frames_skipped']), (3600, skipped))
+        self.assertNotIn('account_rows', capture)
+        self.assertEqual(ev.package_marks_interval(package), (3600, skipped))
+        export = ev.read_export(set_path)
+        self.assertEqual((export['problems'], export['evidence_end_source']), ([], 'capture'))
+        self.assertEqual(export['capture']['marks_seconds'], 3600)
+        self.assertEqual(ev.marks_interval(dict(sampling=dict(marksSeconds=3600, marksFramesSkipped=0)),
+                                           dict(marks_seconds='3600', marks_frames_skipped='0')), (3600, 0))
+
+    def test_hourly_marks_combine_with_account_rows_omitted(self):
+        set_path = self.unit('both')
+        package, omitted = self.omit(set_path)
+        _, skipped = self.hourly(set_path)
+        self.assertEqual(skipped, 59 * omitted)
+        manifest = json.loads((package / 'manifest.json').read_text(encoding='utf-8'))
+        self.assertEqual(list(manifest['sampling'])[-4:], ['marksSeconds', 'marksFramesSkipped', 'accountRows', 'accountRowsOmitted'])
+        lines = (package / 'completion.csv').read_text(encoding='utf-8').splitlines()
+        self.assertEqual(lines[1:5], ['account_rows,omitted', 'account_rows_omitted,%d' % omitted, 'marks_seconds,3600',
+                                      'marks_frames_skipped,%d' % skipped])
+        capture = ev.read_capture(package, None)
+        self.assertEqual((capture['account_rows'], capture['account_rows_omitted'], capture['marks_seconds'], capture['marks_frames_skipped']),
+                         ('omitted', omitted, 3600, skipped))
+        # Each claim is checked on its own: a bad marks claim beside a good omission is refused, and the reverse.
+        self.edit(package / 'completion.csv', 'marks_seconds,3600\n', 'marks_seconds,60\n')
+        with self.assertRaisesRegex(ValueError, 'Sequence package marks interval: the manifest says'):
+            ev.read_capture(package, None)
+        self.edit(package / 'completion.csv', 'marks_seconds,60\n', 'marks_seconds,3600\n')
+        self.edit(package / 'completion.csv', 'account_rows,omitted\n', '')
+        with self.assertRaisesRegex(ValueError, 'Sequence package account rows: the manifest says'):
+            ev.read_capture(package, None)
+        self.assertEqual(ev.package_marks_interval(package), (3600, skipped))      # the marks claim alone still holds
+
+    def refused(self, mutate, pattern='Sequence package marks interval: the manifest says'):
+        self.units += 1
+        set_path = self.unit('refused%d' % self.units)
+        package, skipped = self.hourly(set_path)
+        mutate(package, skipped)
+        with self.assertRaisesRegex(ValueError, pattern):
+            ev.read_capture(package, None)
+        with self.assertRaisesRegex(ValueError, pattern):
+            ev.package_marks_interval(package)
+        export = ev.read_export(set_path)
+        self.assertIsNone(export['capture'])
+        self.assertRegex(export['problems'][0], '^Sequence package unreadable: ' + pattern)
+
+    def test_hourly_marks_said_in_one_place_only_are_refused(self):
+        def manifest_only(package, skipped):
+            self.edit(package / 'completion.csv', 'marks_seconds,3600\nmarks_frames_skipped,%d\n' % skipped, '')
+        def completion_only(package, skipped):
+            self.sampling(package, marksSeconds=None, marksFramesSkipped=None)
+        def count_in_manifest_only(package, skipped):
+            self.edit(package / 'completion.csv', 'marks_frames_skipped,%d\n' % skipped, '')
+        for mutate in (manifest_only, completion_only, count_in_manifest_only):
+            with self.subTest(mutate.__name__):
+                self.refused(mutate)
+
+    def test_hourly_footers_beside_a_missing_manifest_are_refused_never_minute_marks(self):
+        # Codex 7594005184, Claude-Mac 7594015076: a partial or copied package with completion.csv's hourly footers and no
+        # manifest.json must not read as minute marks. Both files are read before any default, so the one-sided claim fails.
+        set_path = self.unit('nomanifest')
+        package, skipped = self.hourly(set_path)
+        (package / 'manifest.json').unlink()
+        self.assertIsNone(ev.read_capture(package, None))           # no manifest: read_capture reads no capture, as before
+        with self.assertRaisesRegex(ValueError, r'Sequence package marks interval: the manifest says \{\} and completion.csv'):
+            ev.package_marks_interval(package)
+        # The count alone, or the interval alone, is a claim too.
+        for line in ('marks_seconds,3600\n', 'marks_frames_skipped,%d\n' % skipped):
+            with self.subTest(left=line.strip()):
+                self.units += 1
+                one = self.unit('nomanifest%d' % self.units)
+                kept, count = self.hourly(one)
+                (kept / 'manifest.json').unlink()
+                other = 'marks_frames_skipped,%d\n' % count if line.startswith('marks_seconds') else 'marks_seconds,3600\n'
+                self.edit(kept / 'completion.csv', other, '')
+                with self.assertRaisesRegex(ValueError, 'Sequence package marks interval: the manifest says'):
+                    ev.package_marks_interval(kept)
+        # Neither file states an interval: the legacy default, as before (a folder with neither file included).
+        bare = self.package(self.unit('bare'))
+        (bare / 'manifest.json').unlink()
+        self.assertEqual(ev.package_marks_interval(bare), (60, 0))
+        (bare / 'completion.csv').unlink()
+        self.assertEqual(ev.package_marks_interval(bare), (60, 0))
+
+    def test_another_interval_or_count_is_refused(self):
+        sampling = lambda **change: (lambda package, skipped: self.sampling(package, **{k: (v(skipped) if callable(v) else v)
+                                                                                        for k, v in change.items()}))
+        completion = lambda old, new: (lambda package, skipped: self.edit(package / 'completion.csv', old, new))
+        cases = dict(manifest_60=sampling(marksSeconds=60), manifest_7200=sampling(marksSeconds=7200),
+                     manifest_as_text=sampling(marksSeconds='3600'), manifest_as_float=sampling(marksSeconds=3600.0),
+                     manifest_as_bool=sampling(marksSeconds=True), count_as_text=sampling(marksFramesSkipped=lambda n: str(n)),
+                     count_negative=sampling(marksFramesSkipped=-1), count_as_bool=sampling(marksFramesSkipped=True),
+                     counts_disagree=sampling(marksFramesSkipped=lambda n: n + 1),
+                     completion_60=completion('marks_seconds,3600', 'marks_seconds,60'),
+                     completion_spelled=completion('marks_seconds,3600', 'marks_seconds,3600.0'))
+        for name, mutate in cases.items():
+            with self.subTest(name):
+                self.refused(mutate)
+        # The default said out loud is refused too: the EA writes nothing at 60.
+        said = (dict(sampling=dict(marksSeconds=60, marksFramesSkipped=0)), dict(marks_seconds='60', marks_frames_skipped='0'))
+        with self.assertRaisesRegex(ValueError, 'Sequence package marks interval'):
+            ev.marks_interval(*said)
+        # A count that is not a whole number is refused even where both places spell it alike.
+        for count in (-1, True, '5', 5.0):
+            with self.subTest(count=count), self.assertRaisesRegex(ValueError, 'Sequence package marks interval'):
+                ev.marks_interval(dict(sampling=dict(marksSeconds=3600, marksFramesSkipped=count)),
+                                  dict(marks_seconds='3600', marks_frames_skipped=str(count)))
+
+    def test_an_incomplete_capture_keeps_its_own_reason(self):
+        set_path = self.unit('incomplete', complete=False)
+        package, _ = self.hourly(set_path)
+        self.edit(package / 'completion.csv', 'marks_seconds,3600\n', '')
+        capture = ev.read_capture(package, None)
+        self.assertEqual((capture['complete'], capture['reason']), (False, '2000000 row resource limit exceeded'))
+        self.assertNotIn('marks_seconds', capture)
+
+
 class ScanTests(FixtureCase):
     def test_sources_of_every_shape(self):
         whole = ev.collect_sets([self.root])

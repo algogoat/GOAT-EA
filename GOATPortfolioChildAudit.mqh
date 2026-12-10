@@ -281,6 +281,16 @@ bool GoatChildAuditMaps(const string source,const int mode,const int threshold,c
       {if(!GoatChildAuditAdd(names,values,"Sequence_Export_Account_Rows","true")) return false;b58_found=true;}
    }
    // B58:end account-rows
+   // B60:begin marks-interval
+   // B60 (loser-backcast prereg section 15 entry 7): the same rule for Sequence_Export_Marks_Seconds, which WriteSet never
+   // writes: a child that carries it while the SET does not must hold its default (60).
+   {
+      bool b60_found=false;
+      for(int i=0;i<ArraySize(names);i++) if(names[i]=="Sequence_Export_Marks_Seconds") b60_found=true;
+      for(int j=0;j<ArraySize(actual_names) && !b60_found;j++) if(actual_names[j]=="Sequence_Export_Marks_Seconds")
+      {if(!GoatChildAuditAdd(names,values,"Sequence_Export_Marks_Seconds","60")) return false;b60_found=true;}
+   }
+   // B60:end marks-interval
    // B58:begin headless
    // B58 (Claude-Mac goatai#2943 7470056613): Chart_Headless is the chart's own display switch, which the live install sets
    // on each chart and WriteSet never writes. A child that carries it is taken at the value it holds, true or false (it

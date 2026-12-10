@@ -245,12 +245,15 @@ class ReportTests(unittest.TestCase):
         can be inherited and the package is not refused there. From B58 on, and on any EA whose build cannot be stated (not
         pinned, an activation status that disagrees, an unreadable receipt), the pin is required (fail closed). Every other
         pin is required on every build. studio_holdup's capture_account_rows gate reads the same declares_runtime_input.
-        B58 headless: Chart_Headless is the second such pin, from the same build, under the same rule (and its own gate)."""
+        B58 headless: Chart_Headless is the second such pin, from the same build, under the same rule (and its own gate).
+        B60: Sequence_Export_Marks_Seconds is the third, from B60 (test_b60_...); its pin stays in this test's base, so this
+        test reads the two B58 pins alone, and every pinned build here is before B60, so it is undeclared on each."""
         import json
         from unittest.mock import patch
         import studio_installed_build
         from studio_refusal import Refusal
-        self.assertEqual(tr.RUNTIME_INPUT_FIRST_BUILD, {'Sequence_Export_Account_Rows': 58, 'Chart_Headless': 58})
+        self.assertEqual(tr.RUNTIME_INPUT_FIRST_BUILD, {'Sequence_Export_Account_Rows': 58, 'Chart_Headless': 58,
+                                                        'Sequence_Export_Marks_Seconds': 60})
         self.assertLessEqual(set(tr.RUNTIME_INPUT_FIRST_BUILD), set(tr.RUNTIME_INPUT_DEFAULTS))
         root, sha = Path(self.tmp.name), 'e' * 64
         install = dict(terminal_data_root=str(root / 'terminal'), common_files_root=str(root / 'common'),
@@ -281,7 +284,8 @@ class ReportTests(unittest.TestCase):
             with self.subTest(build=build), patch.dict(studio_installed_build.PINNED_BUILDS, {sha: build} if build else {}):
                 self.assertEqual([tr.declares_runtime_input(install, name) for name in rows], [(declared, build)] * len(rows))
                 undeclared = tr.undeclared_runtime_inputs(install)
-                self.assertEqual(undeclared, frozenset(rows) if declared is False else frozenset())
+                marks = frozenset(['Sequence_Export_Marks_Seconds'] if build else [])      # B60: every pinned build here predates it
+                self.assertEqual(undeclared, (frozenset(rows) if declared is False else frozenset()) | marks)
                 self.assertEqual(tr.unpinned_inputs(configs['head'].read_bytes(), schema, undeclared), [])
                 self.assertEqual(tr.unpinned_inputs(configs['base'].read_bytes(), schema, undeclared), [] if declared is False else rows)
                 self.assertEqual((refused('head', install), refused('base', install), refused('no-blind', install)),
@@ -296,6 +300,63 @@ class ReportTests(unittest.TestCase):
             status.parent.mkdir(parents=True)
             status.write_text(json.dumps(dict(buildId='V1.49-BETA17-58', observedAtUtc=1_800_000_000)), encoding='utf-8')
             self.assertEqual((tr.declares_runtime_input(install, rows[0]), refused('base', install)), ((None, None), rows))
+
+    def test_b60_the_marks_pin_is_required_only_where_the_installed_ea_declares_it(self):
+        """B60 (loser-backcast prereg section 15 entry 7): Sequence_Export_Marks_Seconds is pinned at 60 in every startup config
+        the controller writes, and required of a package only where the installed EA declares it (B60 on, or a build that
+        cannot be stated), as B58's pins. A package from 6b49b6a (every pin but this one) is refused on B60 naming it alone;
+        one from 27cc1f0 (none of the later pins) is refused naming exactly the pins the installed EA declares."""
+        from unittest.mock import patch
+        import studio_installed_build
+        from studio_refusal import Refusal
+        marks, b58 = ['Sequence_Export_Marks_Seconds'], ['Chart_Headless', 'Sequence_Export_Account_Rows']
+        self.assertEqual(tr.RUNTIME_INPUT_DEFAULTS['Sequence_Export_Marks_Seconds'], ('60', dict(type='int')))
+        root, sha = Path(self.tmp.name), 'f' * 64
+        install = dict(terminal_data_root=str(root / 'terminal'), common_files_root=str(root / 'common'),
+                       ea_relative_path='GOAT-EA\\GOAT V1.49.ex5', ea_sha256=sha)
+        schema = dict(inputs={})
+        tables = {}
+        for name, dropped in (('6b49b6a', marks), ('27cc1f0', b58 + marks)):
+            with patch.dict(tr.RUNTIME_INPUT_DEFAULTS):
+                for pin in dropped:
+                    del tr.RUNTIME_INPUT_DEFAULTS[pin]
+                tables[name] = tr.pinned_tester_inputs({}, schema)
+        tables['head'] = tr.pinned_tester_inputs({}, schema)
+        self.assertEqual(tables['head']['Sequence_Export_Marks_Seconds'], '60')                  # plain: a sinput is never optimized
+        configs = {}
+        for name, inputs in tables.items():
+            configs[name] = root / (name + '.ini')
+            configs[name].write_bytes(('[Tester]\r\nModel=4\r\n[TesterInputs]\r\n'
+                                       + ''.join('%s=%s\r\n' % item for item in inputs.items())).encode('utf-16'))
+
+        def refused(name):
+            try:
+                tr.refuse_unpinned_package('b1', [dict(config_path=str(configs[name]))], schema, 'holdup', install)
+            except Refusal as refusal:
+                self.assertEqual(refusal.code, tr.PACKAGE_PREDATES_INPUT_PINNING)
+                return refusal.fields['unpinned_inputs']
+            return None
+
+        every = sorted(b58 + marks)
+        for build, declared, old in ((None, None, every), ('V1.49-START-PROTOCOL-ROUTE-30', False, None), ('V1.49-BETA17-57', False, None),
+                                     ('V1.49-BETA17-58', False, b58), ('V1.49-BETA17-59', False, b58), ('V1.49-BETA17-60', True, every),
+                                     ('V1.49-BETA17-61', True, every)):
+            with self.subTest(build=build), patch.dict(studio_installed_build.PINNED_BUILDS, {sha: build} if build else {}):
+                self.assertEqual(tr.declares_runtime_input(install, marks[0]), (declared, build))
+                self.assertEqual('Sequence_Export_Marks_Seconds' in tr.undeclared_runtime_inputs(install), declared is False)
+                self.assertEqual((refused('head'), refused('6b49b6a'), refused('27cc1f0')),
+                                 (None, None if declared is False else marks, old))
+        self.assertEqual(tr.unpinned_inputs(configs['6b49b6a'].read_bytes(), schema), marks)      # no build given: every pin
+
+    def test_b60_only_the_default_interval_is_accepted_unset(self):
+        """Outside a capture that asks for 3600 the input is never set, so a report that ran 3600 is refused (an inherited
+        value) and one that ran 60, or does not list it (an EA before B60), is accepted."""
+        definition = tr.RUNTIME_INPUT_DEFAULTS['Sequence_Export_Marks_Seconds'][1]
+        self.assertTrue(tr._same_input('Sequence_Export_Marks_Seconds', '60', '60', definition))
+        self.assertFalse(tr._same_input('Sequence_Export_Marks_Seconds', '60', '3600', definition))
+        self.assertIsNone(tr._unset_input_problem('Sequence_Export_Marks_Seconds', '60', {}, None))
+        self.assertEqual(tr._unset_input_problem('Sequence_Export_Marks_Seconds', '3600', {}, None),
+                         'Sequence_Export_Marks_Seconds ran 3600, default 60')
 
     def test_values_compare_by_type_not_by_spelling(self):
         report = self.read()

@@ -1,0 +1,25 @@
+{
+  "schema": "goat-ea-hotfix-build-v1",
+  "compile_started_at": "2026-12-10T18:09:17.5482214Z",
+  "compiler_sha256": "0f1f2386d27b3996dbad4d2cbf2b060ac1f3d536fcd38d4885d92b7a4e46c9af",
+  "compiler_mode": "/portable, IDLE, outside every terminal folder; MetaEditor 5.0.0.6380 (a portable copy of Terminal 3's MetaEditor64.exe, sha256 equal to the installed one); B58's include root copied (308 files, include_tree_digest a1e277210b3a924fc17a8ee467d3165b59fc2fb25fe3d60b30ab9a7ff2327215) (tools/compile-ea.ps1 5f6af306)",
+  "source_head": "c6cad38c82e74cc8ae7c49ac501746d5b0b33803",
+  "source_sha256": "d60e5ecab5958b6637acf9270302ea96cfd00cd4a1d2cfbcabdfb322125edbff",
+  "staged_source_sha256": "d60e5ecab5958b6637acf9270302ea96cfd00cd4a1d2cfbcabdfb322125edbff",
+  "header_sha256": "e3490885868ea81ba679a59daf0097f3e878a62282bb243f62967a6c04a08fca",
+  "closure_files": 42,
+  "outcome": "COMPILE_OK",
+  "result_line": "Result: 0 errors, 0 warnings, 32977 ms elapsed, cpu='X64 Regular'",
+  "compile_log": "compile.log",
+  "compile_log_sha256": "60978b30e6d03ea54ffb6bac8ddda17cec44b88d51b203c6ee177a99edb55245",
+  "compile_log_bytes": 61408,
+  "metaeditor_process_exit_code": 1,
+  "stage_cleaned": true,
+  "runtime_output_overwritten": false,
+  "output": {
+    "sha256": "16f6e6b412f825a8785dc45f5fc34ed6de37fa406b7989f979a8c419ac9235fb",
+    "bytes": 2748396
+  },
+  "reproducibility": "MetaEditor output is not byte-reproducible; this is the one binary to use. Its closure is B58's 42 files; 5 differ from B58 (GOAT V1.49.mq5, GOATPortfolioChildAudit.mqh, GOATStudioSettingCompare.mqh, GOAT_SequenceExport.mqh, GOAT_SequencePackage.mqh: marks-interval and the two identity lines), each changed line marked B60 or inside a marked block, the two identity lines apart (scripts/test_b60_no_drift.cjs). The full compile log is kept beside it (compile.log; scripts/candidate_compile_receipt.py). The first build compiled on MetaEditor 6380 (B58 and earlier: 6230); the standard-library files it includes are byte-identical in the include root and in Terminal 3's 6380 data folder.",
+  "native_qualification": "NONE: not run in the tester or on a chart yet. Owed first: Claude-Mac's admission for the loss backcast, then gate 4 on T3 (XAGUSD, the minute and hourly captures compared by backcast_gate4_compare.py; goatai loser-backcast prereg section 15 entry 7)."
+}

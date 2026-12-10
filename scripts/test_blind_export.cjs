@@ -263,6 +263,9 @@ try{
  // B58 (account-rows, scripts/test_b58_no_drift.cjs): the line naming Sequence_Export_Account_Rows=true is taken out too.
  assert.equal(store.split('Sequence_Export_Account_Rows').length,2,'RunAndStoreSet names Sequence_Export_Account_Rows once (B58)');
  store=store.replace(/\n[^\n]*mode="Sequence_Export_Account_Rows=true\\n"\+mode;[^\n]*/,'');
+// B60 marks-interval (scripts/test_b60_no_drift.cjs section 5e): the line naming Sequence_Export_Marks_Seconds=60 is taken out too.
+assert.equal(store.split('Sequence_Export_Marks_Seconds').length,2,'RunAndStoreSet names Sequence_Export_Marks_Seconds once (B60)');
+store=store.replace(/\n[^\n]*mode="Sequence_Export_Marks_Seconds=60\\n"\+mode;[^\n]*/,'');
  // B58 headless (scripts/test_b58_no_drift.cjs section 8): the line naming Chart_Headless=false is taken out too.
  assert.equal(store.split('Chart_Headless').length,2,'RunAndStoreSet names Chart_Headless once (B58 headless)');
  store=store.replace(/\n[^\n]*mode="Chart_Headless=false\\n"\+mode;[^\n]*/,'');

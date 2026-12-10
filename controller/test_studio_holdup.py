@@ -24,7 +24,7 @@ from studio_research_queue import research_queue
 from studio_seed_slot import guard_active_seed
 from studio_trial_journal import journal
 import studio_tester_report as tr
-from test_studio_catchup_verdict import daily, make_unit, omit_account_rows, trading
+from test_studio_catchup_verdict import daily, hourly_marks, make_unit, omit_account_rows, trading
 from test_studio_heldout import NOW_AT, declaration, write_registry
 from test_studio_tester_report import fixture_text, schema_for, with_ea_init_enums
 
@@ -658,6 +658,8 @@ class HoldupTests(unittest.TestCase):
                     Sequence_Export_Model='4')
         if 'Sequence_Export_Account_Rows' in inputs:     # B58: a capture without account rows ran its false
             rows['Sequence_Export_Account_Rows'] = inputs['Sequence_Export_Account_Rows']
+        if 'Sequence_Export_Marks_Seconds' in inputs:    # B60: a capture with hourly marks ran its 3600
+            rows['Sequence_Export_Marks_Seconds'] = inputs['Sequence_Export_Marks_Seconds']
         rows.update(printed or {})
         text = fixture_text()
         original = [line for line in text.splitlines() if '<b>EA_Desc=' in line][0]
@@ -1000,7 +1002,8 @@ class HoldupTests(unittest.TestCase):
                      self.spec_for(capture_account_rows=True), self.spec_for(capture=False, capture_account_rows=True)):
             with self.subTest(spec={key: spec[key] for key in spec if key.startswith('capture')}):
                 self.refused(self.plan(spec), r'HOLDUP_CAPTURE: Test 1: capture_account_rows applies only to a capture test \(capture: true\)')
-        self.refused(self.plan(self.capture_spec(capture_account_row=False)), r'^Test 1 requires .*capture, capture_account_rows, chart_headless\)$')
+        self.refused(self.plan(self.capture_spec(capture_account_row=False)),
+                     r'^Test 1 requires .*capture, capture_account_rows, chart_headless, capture_marks_seconds\)$')   # B60: its key last
         self.assertFalse(self.common('GOATSequencePending').exists() or self.starts or self.closes)
 
     def test_b58_an_ea_that_does_not_declare_the_input_is_refused_at_prepare(self):
@@ -1034,16 +1037,19 @@ class HoldupTests(unittest.TestCase):
     BASE_BUILDS = ((None, False), ('V1.49-BETA17-54', True), ('V1.49-BETA17-56', True), ('V1.49-BETA17-57', True),
                    (B58, False), ('V1.49-BETA17-59', False))      # (installed build, a package prepared by 27cc1f0 runs)
 
-    def base_and_head_configs(self):
+    def base_and_head_configs(self, dropped=None):
         """A member startup config as 27cc1f0 (the controller before this one) and as this head write it. 27cc1f0's
         RUNTIME_INPUT_DEFAULTS is this table less its two B58 entries (B58_PINS), so its pinned_tester_inputs is
-        this one's under that table (checked against the 27cc1f0 blob itself, b69b6266, in the PR's fix notes)."""
+        this one's under that table (checked against the 27cc1f0 blob itself, b69b6266, in the PR's fix notes).
+        B60: ``dropped`` (default B58_PINS) names the entries the base lacks. The B58 tests keep B60's pin in their base,
+        so they read the B58 rule alone; the B60 tests drop only B60's pin (6b49b6a) or every later pin (27cc1f0 itself)."""
+        dropped = self.B58_PINS if dropped is None else dropped
         with patch.dict(tr.RUNTIME_INPUT_DEFAULTS):
-            for name in self.B58_PINS:
+            for name in dropped:
                 del tr.RUNTIME_INPUT_DEFAULTS[name]
             base = tr.pinned_tester_inputs(self.values, self.c.schema)
         head = tr.pinned_tester_inputs(self.values, self.c.schema)
-        self.assertEqual([item for item in head.items() if item[0] not in self.B58_PINS], list(base.items()))
+        self.assertEqual([item for item in head.items() if item[0] not in dropped], list(base.items()))
         configs = {}
         for name, inputs in (('base', base), ('head', head)):
             configs[name] = self.root / (name + '.ini')
@@ -1075,16 +1081,18 @@ class HoldupTests(unittest.TestCase):
                     self.assertEqual((caught.exception.code, caught.exception.fields['kind'], caught.exception.fields['unpinned_inputs']),
                                      (tr.PACKAGE_PREDATES_INPUT_PINNING, prefix, self.B58_PINS))
 
-    def as_prepared_by_the_base(self, batch_id):
-        """The batch as 27cc1f0 prepared it: each member config without its two B58 pins (the last two [TesterInputs]
-        lines this head adds), the hashes re-bound in the manifest and the state."""
+    LATER_PINS = 'Sequence_Export_Account_Rows=true\r\nChart_Headless=false\r\nSequence_Export_Marks_Seconds=60\r\n'
+
+    def as_prepared_by_the_base(self, batch_id, pins=LATER_PINS):
+        """The batch as 27cc1f0 prepared it: each member config without its two B58 pins and B60's (the last three
+        [TesterInputs] lines this head adds), the hashes re-bound in the manifest and the state. B60: ``pins`` (the
+        config's last lines) strips fewer, e.g. B60's alone, as 6b49b6a prepared it."""
         from studio_bridge import write_json
         root = self.runner.path(batch_id)
         manifest = read_json(root / 'manifest.json')
         for member in manifest['members']:
             config = Path(member['config_path'])
             text = config.read_bytes().decode('utf-16')
-            pins = 'Sequence_Export_Account_Rows=true\r\nChart_Headless=false\r\n'
             self.assertTrue(text.endswith('\r\n' + pins))
             config.write_bytes(text[:-len(pins)].encode('utf-16'))
             member['config_sha256'] = hashlib.sha256(config.read_bytes()).hexdigest()
@@ -1251,7 +1259,8 @@ class HoldupTests(unittest.TestCase):
         for spec in (self.capture_spec(chart_headless=True), self.spec_for(expect_init_refusal=True, chart_headless=True)):
             with self.subTest(spec=sorted(spec)):
                 self.refused(self.plan(spec), r'HOLDUP_CHART_HEADLESS: Test 1: chart_headless applies only to a plain test')
-        self.refused(self.plan(self.spec_for(chart_headles=True)), r'^Test 1 requires .*capture_account_rows, chart_headless\)$')
+        self.refused(self.plan(self.spec_for(chart_headles=True)),
+                     r'^Test 1 requires .*capture_account_rows, chart_headless, capture_marks_seconds\)$')   # B60: its key last
         self.assertFalse(self.starts or self.closes)
 
     def test_b58_headless_an_ea_that_does_not_declare_the_input_is_refused_at_prepare(self):
@@ -1314,6 +1323,293 @@ class HoldupTests(unittest.TestCase):
         # The pin (false) is what every other run gets; a report showing true (an inherited value) is refused.
         self.plain_failed(self.headless_report('true'), r'MT5 ran input\(s\) the frozen SET does not set, not at their default: '
                           'Chart_Headless ran true, default false', self.spec_for())
+
+    # ---- B60: a capture with hourly marks (goatai loser-backcast prereg section 15, entry 7) ------------------------------
+    # capture_marks_seconds 3600 sets Sequence_Export_Marks_Seconds=3600 for that capture test only. The EA (B60 on) then
+    # writes its minute frame (marks and account rows) on hour ends only and says so in completion.csv and manifest.json,
+    # as test_studio_catchup_verdict's hourly_marks lays it out; deals.csv and orders.csv are the default capture's.
+    B60 = 'V1.49-BETA17-60'
+    MARKS_GATE = (r'capture_marks_seconds 3600 needs an EA that declares Sequence_Export_Marks_Seconds \(build B60 or later\); '
+                  'the installed EA is ')
+    SKIPPED = 59 * UNIT_ROWS          # hourly_marks' count for ea_unit's capture
+
+    def test_b60_prepare_sets_the_input_3600_for_that_test_only(self):
+        self.pin_build(self.B60)
+        original = self.source.read_bytes()
+        both = self.plan(self.capture_spec(), self.capture_spec(capture_marks_seconds=3600))
+        self.runner.prepare('h1', both)
+        self.runner.prepare('h2', self.plan(self.spec_for()))
+        default, hourly = self.member(0), self.member(1)
+        plain = read_json(self.runner.path('h2') / 'manifest.json')['members'][0]
+        self.assertNotEqual(default['member_id'], hourly['member_id'])          # its own test beside the default capture
+        self.assertEqual((hourly['capture']['inputs']['Sequence_Export_Marks_Seconds'], hourly['capture']['marks_seconds']), ('3600', 3600))
+        self.assertNotIn('Sequence_Export_Marks_Seconds', default['capture']['inputs'])
+        self.assertNotIn('marks_seconds', default['capture'])
+        # The startup config is the only place it is set: 3600 for that test, the default's pin (60) for every other run.
+        for member, value in ((default, '60'), (hourly, '3600'), (plain, '60')):
+            with self.subTest(alias=member['alias']):
+                inputs = self.config_inputs(member)
+                self.assertEqual(inputs.count('\r\nSequence_Export_Marks_Seconds='), 1)
+                self.assertIn('\r\nSequence_Export_Marks_Seconds=%s\r\n' % value, inputs)
+                self.assertIn('\r\nSequence_Export_Account_Rows=true\r\n', inputs)
+                frozen = Path(member['set_path']).read_bytes().decode('utf-16')
+                self.assertEqual(frozen.replace('EA_Desc=' + member['alias'], 'EA_Desc=' + self.values['EA_Desc']), original.decode('utf-16'))
+        preview = self.runner.validate(both)['tests']
+        self.assertNotIn('marks_seconds', preview[0]['capture'])
+        self.assertEqual(preview[1]['capture']['marks_seconds'], 3600)
+        self.assertFalse(self.starts or self.closes or self.common('GOATSequencePending').exists())
+
+    def test_b60_capture_marks_seconds_60_is_the_default_capture(self):
+        self.runner.prepare('h1', self.plan(self.capture_spec()))
+        self.runner.prepare('h2', self.plan(self.capture_spec(capture_marks_seconds=60)))     # needs no build: any EA
+        default, same = self.member(), read_json(self.runner.path('h2') / 'manifest.json')['members'][0]
+        self.assertEqual(default['member_id'], same['member_id'])
+        self.assertEqual((sorted(default['capture']), sorted(default['capture']['inputs'])),
+                         (sorted(same['capture']), sorted(same['capture']['inputs'])))
+        self.assertNotIn('marks_seconds', same['capture'])
+        self.assertIn('\r\nSequence_Export_Marks_Seconds=60\r\n', self.config_inputs(same))
+        self.refused(self.plan(self.capture_spec(), self.capture_spec(capture_marks_seconds=60)), 'repeats another test')
+
+    def test_b60_refusals_happen_before_any_file(self):
+        self.pin_build(self.B60)
+        for bad in (True, False, '3600', '60', 3600.0, 60.0, 0, 1, 30, 120, 7200, -3600, None, [], {}):
+            with self.subTest(value=bad):
+                self.refused(self.plan(self.capture_spec(capture_marks_seconds=bad)),
+                             'HOLDUP_CAPTURE: Test 1: capture_marks_seconds must be 60 or 3600, not ')
+        for spec in (self.spec_for(capture_marks_seconds=3600), self.spec_for(capture=False, capture_marks_seconds=3600),
+                     self.spec_for(capture_marks_seconds=60), self.spec_for(capture=False, capture_marks_seconds=60)):
+            with self.subTest(spec={key: spec[key] for key in spec if key.startswith('capture')}):
+                self.refused(self.plan(spec), r'HOLDUP_CAPTURE: Test 1: capture_marks_seconds applies only to a capture test \(capture: true\)')
+        self.refused(self.plan(self.capture_spec(capture_mark_seconds=3600)),
+                     r'^Test 1 requires .*capture, capture_account_rows, chart_headless, capture_marks_seconds\)$')
+        self.assertFalse(self.common('GOATSequencePending').exists() or self.starts or self.closes)
+
+    def test_b60_an_ea_that_does_not_declare_the_input_is_refused_at_prepare(self):
+        hourly = self.plan(self.capture_spec(capture_marks_seconds=3600))
+        self.assertTrue(self.runner.validate(self.plan(self.capture_spec()))['valid'])      # a default capture never asks
+        self.refused(hourly, 'HOLDUP_CAPTURE: Test 1: ' + self.MARKS_GATE + 'not a pinned GOAT build, so its inputs are not known$')
+        for build, accepted in (('V1.49-BETA17-57', False), (self.B58, False), ('V1.49-BETA17-59', False), (self.B60, True),
+                                ('V1.49-BETA17-61', True), ('V1.49-BETA17-6', False)):
+            with self.subTest(build=build):
+                self.pin_build(build)
+                if accepted:
+                    self.assertEqual(self.runner.validate(hourly)['tests'][0]['capture']['marks_seconds'], 3600)
+                else:
+                    self.refused(hourly, self.MARKS_GATE + build + '$')
+
+    def test_b60_a_prepared_test_never_starts_after_the_ea_stops_declaring_the_input(self):
+        import studio_installed_build
+        self.pin_build(self.B60)
+        self.runner.prepare('h1', self.plan(self.capture_spec(capture_marks_seconds=3600)))
+        studio_installed_build.PINNED_BUILDS[self.c.install['ea_sha256']] = self.B58      # rolled back since prepare
+        with self.assertRaisesRegex(ValueError, r'^HOLDUP_CAPTURE: H[0-9a-f]{16}_00001: ' + self.MARKS_GATE
+                                    + 'V1.49-BETA17-58; nothing was started$'):
+            self.runner.start('h1', 60)
+        self.assertFalse(self.starts or self.common('GOATSequencePending').exists())
+
+    def test_b60_with_account_rows_off_each_build_gate_holds_and_each_test_is_its_own(self):
+        both = self.capture_spec(capture_account_rows=False, capture_marks_seconds=3600)
+        self.pin_build(self.B58)              # declares the account-rows switch, not the marks interval
+        self.refused(self.plan(both), 'HOLDUP_CAPTURE: Test 1: ' + self.MARKS_GATE + self.B58 + '$')
+        self.pin_build('V1.49-BETA17-57')     # declares neither: the account-rows gate speaks first
+        self.refused(self.plan(both), 'HOLDUP_CAPTURE: Test 1: ' + self.OFF_GATE + 'V1.49-BETA17-57$')
+        self.pin_build(self.B60)
+        self.runner.prepare('h1', self.plan(self.capture_spec(), self.capture_spec(capture_account_rows=False),
+                                            self.capture_spec(capture_marks_seconds=3600), both))
+        members = [self.member(index) for index in range(4)]
+        self.assertEqual(len({member['member_id'] for member in members}), 4)       # four tests, none sharing an identity
+        capture = members[3]['capture']
+        self.assertEqual((capture['account_rows'], capture['marks_seconds']), ('omitted', 3600))
+        self.assertEqual((capture['inputs']['Sequence_Export_Account_Rows'], capture['inputs']['Sequence_Export_Marks_Seconds']), ('false', '3600'))
+        inputs = self.config_inputs(members[3])
+        for line in ('Sequence_Export_Account_Rows=false', 'Sequence_Export_Marks_Seconds=3600'):
+            self.assertEqual(inputs.count('\r\n' + line.split('=')[0] + '='), 1)
+            self.assertIn('\r\n' + line + '\r\n', inputs)
+
+    # B60 under the P1-1 rule (second reader P1-1 on GOAT-EA#387): Sequence_Export_Marks_Seconds is the next pin added since
+    # the pins shipped, so every package prepared before this controller (6b49b6a) lacks it. Where the installed EA does not
+    # declare it (a pinned build before B60) nothing can be inherited and the package keeps running; from B60 on, and
+    # wherever the installed build cannot be stated, it is refused naming that pin alone. A package from before both deploys
+    # (27cc1f0) is refused naming exactly the pins the installed EA declares.
+    B60_PINS = ['Sequence_Export_Marks_Seconds']
+    B60_BASE_BUILDS = ((None, False), ('V1.49-BETA17-54', True), ('V1.49-BETA17-57', True), (B58, True), ('V1.49-BETA17-59', True),
+                       (B60, False), ('V1.49-BETA17-61', False))      # (installed build, a package prepared by 6b49b6a runs)
+
+    def verify_prepared(self, cls, prefix, config):
+        manifest = dict(members=[dict(config_path=str(config), values={}, axes={})])
+        return cls._verify_prepared(SimpleNamespace(c=self.c, COMMAND_PREFIX=prefix), 'old1', manifest)
+
+    def test_b60_a_package_prepared_before_the_pin_is_refused_only_where_the_ea_declares_the_input(self):
+        from studio_refusal import Refusal
+        from studio_seed import SeedRunner
+        configs = self.base_and_head_configs(self.B60_PINS)
+        for build, base_runs in self.B60_BASE_BUILDS:
+            if build:
+                self.pin_build(build)
+            for cls, prefix in ((SeedRunner, 'seed'), (studio_catchup.CatchupRunner, 'catchup'), (HoldupRunner, 'holdup')):
+                with self.subTest(build=build, runner=prefix):
+                    self.assertIsNone(self.verify_prepared(cls, prefix, configs['head']))
+                    if base_runs:
+                        self.assertIsNone(self.verify_prepared(cls, prefix, configs['base']))
+                        continue
+                    with self.assertRaises(Refusal) as caught:
+                        self.verify_prepared(cls, prefix, configs['base'])
+                    self.assertEqual((caught.exception.code, caught.exception.fields['kind'], caught.exception.fields['unpinned_inputs']),
+                                     (tr.PACKAGE_PREDATES_INPUT_PINNING, prefix, self.B60_PINS))
+
+    def test_b60_a_package_from_before_both_deploys_names_the_pins_the_installed_ea_declares(self):
+        from studio_refusal import Refusal
+        configs = self.base_and_head_configs(self.B58_PINS + self.B60_PINS)
+        every = sorted(self.B58_PINS + self.B60_PINS)
+        for build, names in ((None, every), ('V1.49-BETA17-57', None), (self.B58, self.B58_PINS), ('V1.49-BETA17-59', self.B58_PINS),
+                             (self.B60, every)):
+            if build:
+                self.pin_build(build)
+            with self.subTest(build=build):
+                self.assertIsNone(self.verify_prepared(HoldupRunner, 'holdup', configs['head']))
+                if names is None:
+                    self.assertIsNone(self.verify_prepared(HoldupRunner, 'holdup', configs['base']))
+                    continue
+                with self.assertRaises(Refusal) as caught:
+                    self.verify_prepared(HoldupRunner, 'holdup', configs['base'])
+                self.assertEqual(caught.exception.fields['unpinned_inputs'], names)
+
+    def test_b60_a_batch_prepared_before_the_deploy_runs_on_b59_and_is_refused_on_b60(self):
+        """A batch prepared on B59 by 6b49b6a (every pin but B60's) starts and its member launches under this controller;
+        the same batch with B60 installed is refused before anything starts, naming B60's pin alone, still 'prepared'."""
+        from studio_refusal import Refusal
+        self.pin_build('V1.49-BETA17-59')
+        self.runner.prepare('h1', self.plan())
+        member = self.as_prepared_by_the_base('h1', 'Sequence_Export_Marks_Seconds=60\r\n')['members'][0]
+        self.pin_build(self.B60)
+        with self.assertRaises(Refusal) as caught:
+            self.runner.start('h1', 60)
+        self.assertEqual((caught.exception.code, caught.exception.fields['unpinned_inputs']),
+                         (tr.PACKAGE_PREDATES_INPUT_PINNING, self.B60_PINS))
+        self.assertEqual((self.starts, self.closes, self.runner.status('h1')['status']), ([], [], 'prepared'))
+        self.pin_build('V1.49-BETA17-59')
+        self.auto = True
+        state = self.runner.start('h1', 60)
+        self.assertEqual((state['status'], self.starts), ('completed', [member['config_path']]))
+        config = Path(member['config_path']).read_bytes().decode('utf-16')
+        self.assertNotIn('Sequence_Export_Marks_Seconds', config)
+        self.assertIn('\r\nChart_Headless=false\r\n', config)
+        result = read_json(state['members'][0]['result']['path'])
+        self.assertEqual((result['status'], result['identity']['installed_build_id']), ('verified_holdup_test', 'V1.49-BETA17-59'))
+        self.assertTrue(all(result['checks'].values()))
+
+    def test_b60_a_capture_with_hourly_marks_is_kept_and_says_so(self):
+        self.pin_build(self.B60)
+        skipped = []
+        self.native_run = self.captures(after=lambda member, unit: skipped.append(hourly_marks(unit)[1]))
+        state = self.run_plan(self.plan(self.capture_spec(capture_marks_seconds=3600)))
+        self.assertEqual((state['status'], len(self.starts)), ('completed', 1))
+        member, result = self.member(), read_json(state['members'][0]['result']['path'])
+        self.assertEqual(result['status'], 'verified_holdup_test')
+        self.assertTrue(all(result['checks'].values()))
+        self.assertEqual(result['checks']['inputs_checked'], len(self.values) + 6)    # the five capture inputs and this one
+        kept = result['capture']
+        self.assertEqual(skipped, [self.SKIPPED])
+        self.assertEqual((kept['marks_seconds'], kept['marks_frames_skipped'], kept['deal_rows']), (3600, self.SKIPPED, self.UNIT_DEALS))
+        self.assertNotIn('account_rows', kept)
+        self.assertEqual((result['summary']['capture']['marks_seconds'], result['identity']['installed_build_id']), (3600, self.B60))
+        self.assertNotIn('account_rows', result['summary']['capture'])
+        self.assertIn('Sequence capture %s: %d deal row(s) in 1 sequence(s); marks written hourly, as the test asked (%d minute frame(s) '
+                      'skipped).' % (member['capture']['capture_id'], self.UNIT_DEALS, self.SKIPPED), result['summary']['plain'])
+        self.assertEqual(self.runner.report('h1')['members'][0]['status'], 'completed')
+
+    def test_b60_a_capture_with_hourly_marks_and_without_account_rows_is_kept_and_says_both(self):
+        self.pin_build(self.B60)
+        said = []
+
+        def both(member, unit):
+            omitted = omit_account_rows(unit)[1]
+            said.append((omitted, hourly_marks(unit)[1]))
+        self.native_run = self.captures(after=both)
+        state = self.run_plan(self.plan(self.capture_spec(capture_account_rows=False, capture_marks_seconds=3600)))
+        self.assertEqual((state['status'], len(self.starts)), ('completed', 1))
+        member, result = self.member(), read_json(state['members'][0]['result']['path'])
+        self.assertEqual(result['status'], 'verified_holdup_test')
+        self.assertTrue(all(result['checks'].values()))
+        self.assertEqual(result['checks']['inputs_checked'], len(self.values) + 7)    # the five capture inputs and these two
+        kept = result['capture']
+        self.assertEqual(said, [(self.UNIT_ROWS, self.SKIPPED)])
+        self.assertEqual((kept['account_rows'], kept['account_rows_omitted'], kept['marks_seconds'], kept['marks_frames_skipped']),
+                         ('omitted', self.UNIT_ROWS, 3600, self.SKIPPED))
+        self.assertEqual((result['summary']['capture']['account_rows'], result['summary']['capture']['marks_seconds']), ('omitted', 3600))
+        self.assertIn('Sequence capture %s: %d deal row(s) in 1 sequence(s); account rows not written, as the test asked (%d omitted); '
+                      'marks written hourly, as the test asked (%d minute frame(s) skipped).'
+                      % (member['capture']['capture_id'], self.UNIT_DEALS, self.UNIT_ROWS, self.SKIPPED), result['summary']['plain'])
+        manifest = read_json(Path(kept['manifest_path']))       # laid out as the EA writes it: the marks keys first
+        self.assertEqual(list(manifest['sampling'])[-4:], ['marksSeconds', 'marksFramesSkipped', 'accountRows', 'accountRowsOmitted'])
+
+    def hourly_in_one_place(self, member, unit):
+        """The package says its marks are hourly in its manifest only: completion.csv lost its two footers."""
+        package, _ = hourly_marks(unit)
+        completion = package / 'completion.csv'
+        completion.write_text(''.join(line + '\n' for line in completion.read_text(encoding='utf-8').splitlines()
+                                      if not line.startswith('marks_')), encoding='utf-8')
+
+    @staticmethod
+    def hourly_counts_disagree(member, unit):
+        """The two places say 3600 with different counts of skipped frames."""
+        package, skipped = hourly_marks(unit)
+        completion = package / 'completion.csv'
+        completion.write_text(completion.read_text(encoding='utf-8').replace('marks_frames_skipped,%d\n' % skipped,
+                                                                             'marks_frames_skipped,%d\n' % (skipped + 1)), encoding='utf-8')
+
+    def test_b60_a_test_asking_for_hourly_marks_whose_capture_wrote_minute_marks_fails_closed(self):
+        self.pin_build(self.B60)
+        self.failed_capture(self.captures(), r'HOLDUP_CAPTURE: the test asked for a capture with hourly marks \(capture_marks_seconds '
+                            r'3600\), but the capture does not say it wrote them hourly', spec=self.capture_spec(capture_marks_seconds=3600))
+
+    UNREADABLE_MARKS = (r'the sequence capture is missing or belongs to another attempt \(Sequence package unreadable: Sequence '
+                        r'package marks interval: the manifest says')
+
+    def test_b60_hourly_marks_said_in_one_place_only_fail_closed(self):
+        self.pin_build(self.B60)
+        self.failed_capture(self.captures(after=self.hourly_in_one_place), self.UNREADABLE_MARKS,
+                            spec=self.capture_spec(capture_marks_seconds=3600))
+
+    def test_b60_hourly_marks_whose_counts_disagree_fail_closed(self):
+        self.pin_build(self.B60)
+        self.failed_capture(self.captures(after=self.hourly_counts_disagree), self.UNREADABLE_MARKS,
+                            spec=self.capture_spec(capture_marks_seconds=3600))
+
+    def test_b60_a_default_capture_that_wrote_hourly_marks_fails_closed(self):
+        self.failed_capture(self.captures(after=lambda member, unit: hourly_marks(unit)),
+                            r'HOLDUP_CAPTURE: the capture says it wrote its marks hourly \(marks_seconds 3600\), but the test did not '
+                            'ask for that')
+
+    def test_b60_a_report_without_the_input_fails_closed(self):
+        self.pin_build(self.B60)
+        self.failed_capture(self.captures(printed=dict(Sequence_Export_Marks_Seconds=None), after=lambda member, unit: hourly_marks(unit)),
+                            r'the report does not list frozen input\(s\) Sequence_Export_Marks_Seconds',
+                            spec=self.capture_spec(capture_marks_seconds=3600))
+
+    def test_b60_a_report_that_ran_minute_marks_fails_closed(self):
+        self.pin_build(self.B60)
+        self.failed_capture(self.captures(printed=dict(Sequence_Export_Marks_Seconds='60'), after=lambda member, unit: hourly_marks(unit)),
+                            'MT5 ran different inputs than the frozen SET: Sequence_Export_Marks_Seconds frozen 3600, ran 60',
+                            spec=self.capture_spec(capture_marks_seconds=3600))
+
+    def test_b60_a_default_capture_whose_report_ran_hourly_marks_fails_closed(self):
+        # The pin (60) is what every other run gets; a report showing 3600 (an inherited value) is refused.
+        self.failed_capture(self.captures(printed=dict(Sequence_Export_Marks_Seconds='3600')),
+                            r'MT5 ran input\(s\) the frozen SET does not set, not at their default: Sequence_Export_Marks_Seconds ran 3600, '
+                            'default 60')
+
+    def test_b60_a_plain_test_whose_report_ran_hourly_marks_fails_closed(self):
+        def native(index):
+            self.mt5_writes_report(index)
+            path = self.report_path(self.member(index))
+            text = path.read_bytes()[2:].decode('utf-16-le')
+            original = [line for line in text.splitlines() if '<b>EA_Desc=' in line][0]
+            row = ('\r\n   </tr>\r\n   <tr align="right">\r\n      <td nowrap colspan="3"></td>\r\n'
+                   '      <td nowrap colspan="10" align="left"><b>Sequence_Export_Marks_Seconds=3600</b></td>')
+            path.write_bytes(b'\xff\xfe' + text.replace(original, original + row).encode('utf-16-le'))
+        self.plain_failed(native, r'MT5 ran input\(s\) the frozen SET does not set, not at their default: '
+                          'Sequence_Export_Marks_Seconds ran 3600, default 60', self.spec_for())
 
 
 if __name__ == '__main__':

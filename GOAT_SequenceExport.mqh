@@ -8,6 +8,7 @@ struct GOAT_TRACE_SEQUENCE
    int direction;
    bool virtual_sequence,logical_active,ended,has_real_entry;
    double profit,commission,fee,swap;
+   bool state_changed; // B61 event-rows: a lifecycle row (allocated, active, first_real, end) written since the last event frame
   };
 GOAT_TRACE_SEQUENCE g_trace_sequences[];
 ulong g_trace_orders[],g_trace_order_sequences[],g_trace_positions[],g_trace_position_sequences[],g_trace_deals[];
@@ -39,6 +40,16 @@ ulong g_trace_account_rows_omitted=0;
 // marks switch and completion.csv's row count stay those of a 60 s run. Event frames and tester_finished are unchanged.
 ulong g_trace_marks_frames_skipped=0;
 // B60:end marks-interval
+// B61:begin event-rows
+// B61 (Claude-Mac goatai#3136 7601056465): Sequence_Export_Event_Rows ("all", the default, B60's output; "live" the only
+// other value). With "live" an event frame (reason "event" or "initial") writes a sequence's marks row only when the
+// sequence is live in it: logically active (logical_active), or holding lots other than 0 in this frame (lots), or changing
+// state in this event (state_changed: a lifecycle row, allocated, active, first_real or end, was written for it since the
+// previous event frame). A row not written adds no bytes but advances g_trace_ordinal and g_trace_rows exactly as if it were
+// (as B60's skipped frames), so every other file's ordinals, the 1M-row marks switch and completion.csv's row count stay
+// those of an "all" run. Minute frames (B44's sparse rule, B60's interval), tester_finished and deinit are unchanged.
+ulong g_trace_event_rows_skipped=0;
+// B61:end event-rows
 ulong g_trace_pending_ends[];
 long g_trace_pending_end_times[];
 string g_trace_pending_end_reasons[];
@@ -105,6 +116,7 @@ ulong GoatTraceEnsureSequence(ulong &id,const int direction,const bool virtual_s
    g_trace_sequences[count].id=id;g_trace_sequences[count].direction=direction;
    g_trace_sequences[count].virtual_sequence=virtual_sequence;
    GoatTraceWritten(FileWrite(g_trace_files[1],++g_trace_ordinal,GoatTraceClock(),id,direction,virtual_sequence,"allocated","",false));
+   g_trace_sequences[count].state_changed=true; // B61 event-rows: allocated
    return id;
   }
 
@@ -116,6 +128,7 @@ void GoatTraceActivate(const ulong id)
    if(g_trace_sequences[index].logical_active) return;
    g_trace_sequences[index].logical_active=true;
    GoatTraceWritten(FileWrite(g_trace_files[1],++g_trace_ordinal,GoatTraceClock(),id,g_trace_sequences[index].direction,g_trace_sequences[index].virtual_sequence,"active","",true));
+   g_trace_sequences[index].state_changed=true; // B61 event-rows: active
   }
 
 void GoatTraceOrderResult(const int direction,const MqlTradeRequest &request,const MqlTradeResult &result,const bool sent)
@@ -181,6 +194,7 @@ void GoatTraceDeal(const ulong deal)
          g_trace_sequences[index].has_real_entry=true;
          GoatTraceWritten(FileWrite(g_trace_files[1],++g_trace_ordinal,(long)HistoryDealGetInteger(deal,DEAL_TIME_MSC),sequence,
             g_trace_sequences[index].direction,false,"first_real","broker deal",g_trace_sequences[index].logical_active));
+         g_trace_sequences[index].state_changed=true; // B61 event-rows: first_real
         }
      }
    double profit=HistoryDealGetDouble(deal,DEAL_PROFIT),commission=HistoryDealGetDouble(deal,DEAL_COMMISSION);
@@ -226,6 +240,11 @@ void GoatTraceMarks(const string reason,const bool skip=false) // B60 marks-inte
       floating[index]+=PositionGetDouble(POSITION_PROFIT);swap[index]+=PositionGetDouble(POSITION_SWAP);
      }
    double realized=0.0,total_floating=0.0;
+   // B61:begin event-rows
+   // "live": only an event frame (an "event" boundary, or "initial") leaves rows out; minute frames, tester_finished and
+   // deinit write what "all" writes.
+   bool live_frame=(Sequence_Export_Event_Rows=="live" && (reason=="event" || reason=="initial"));
+   // B61:end event-rows
    for(int i=0;i<count;++i)
      {
       double net=g_trace_sequences[i].profit+g_trace_sequences[i].commission+g_trace_sequences[i].fee+g_trace_sequences[i].swap;
@@ -237,11 +256,21 @@ void GoatTraceMarks(const string reason,const bool skip=false) // B60 marks-inte
       // B60:begin marks-interval
       if(skip) {++g_trace_ordinal;g_trace_rows++;continue;}
       // B60:end marks-interval
+      // B61:begin event-rows
+      // Not live in this event frame (not logically active, no lots, no lifecycle row since the previous event frame): the
+      // row is not written and adds no bytes, but the ordinal and the row count advance exactly as if it were.
+      if(live_frame && !g_trace_sequences[i].logical_active && lots[i]==0.0 && !g_trace_sequences[i].state_changed)
+        {++g_trace_ordinal;g_trace_rows++;g_trace_event_rows_skipped++;continue;}
+      // B61:end event-rows
       GoatTraceWritten(FileWrite(g_trace_files[4],++g_trace_ordinal,stamp,quoted?quote.time_msc:0,g_trace_sequences[i].id,
          g_trace_sequences[i].direction,g_trace_sequences[i].logical_active,g_trace_sequences[i].ended,lots[i],
          g_trace_sequences[i].profit,g_trace_sequences[i].commission,g_trace_sequences[i].fee,g_trace_sequences[i].swap,
          floating[i],swap[i],net+floating[i]+swap[i],reason));
      }
+   // B61:begin event-rows
+   // Every event frame consumes the lifecycle changes written before it ("all" and "live" alike; only "live" reads them).
+   if(reason=="event" || reason=="initial") for(int i=0;i<count;++i) g_trace_sequences[i].state_changed=false;
+   // B61:end event-rows
    double balance=AccountInfoDouble(ACCOUNT_BALANCE),equity=AccountInfoDouble(ACCOUNT_EQUITY);
    if((reason=="tester_finished" || reason=="deinit") &&
       (MathAbs(balance-g_trace_initial_balance-realized)>0.02 || MathAbs(equity-balance-total_floating)>0.02))
@@ -277,6 +306,7 @@ void GoatTraceCommitEnd(const ulong id,const string reason,const long stamp)
    g_trace_sequences[index].logical_active=false;g_trace_sequences[index].ended=true;
    GoatTraceWritten(FileWrite(g_trace_files[1],++g_trace_ordinal,stamp,id,g_trace_sequences[index].direction,
       g_trace_sequences[index].virtual_sequence,"end",reason,false));
+   g_trace_sequences[index].state_changed=true; // B61 event-rows: end
 
   }
 
@@ -327,6 +357,9 @@ bool GoatTraceInit()
    // B60:begin marks-interval
    if(Sequence_Export_Marks_Seconds!=60 && Sequence_Export_Marks_Seconds!=3600) {Print("Invalid Sequence_Export_Marks_Seconds (60 or 3600)");return false;}
    // B60:end marks-interval
+   // B61:begin event-rows
+   if(Sequence_Export_Event_Rows!="all" && Sequence_Export_Event_Rows!="live") {Print("Invalid Sequence_Export_Event_Rows (all or live)");return false;}
+   // B61:end event-rows
    g_trace_path="GOATSequencePending\\"+Sequence_Export_Id+"\\";
    if(FileIsExist(g_trace_path+"run.csv",FILE_COMMON)) {Print("Sequence export namespace already exists; preserved");g_trace_path="";return false;}
    GoatSeqMakePath(StringSubstr(g_trace_path,0,StringLen(g_trace_path)-1));
@@ -500,6 +533,14 @@ bool GoatTraceCompletion(const int reason)
       GOAT_SEQ_FOOTER("marks_frames_skipped",g_trace_marks_frames_skipped)
      }
    // B60:end marks-interval
+   // B61:begin event-rows
+   // Written only off the default, so a default capture's completion.csv is B60's byte for byte.
+   if(Sequence_Export_Event_Rows!="all")
+     {
+      GOAT_SEQ_FOOTER("event_rows",Sequence_Export_Event_Rows)
+      GOAT_SEQ_FOOTER("event_rows_skipped",g_trace_event_rows_skipped)
+     }
+   // B61:end event-rows
    GOAT_SEQ_FOOTER("native_final_balance",AccountInfoDouble(ACCOUNT_BALANCE))
    GOAT_SEQ_FOOTER("native_final_equity",AccountInfoDouble(ACCOUNT_EQUITY))
    GOAT_SEQ_FOOTER("error",g_trace_error)
@@ -549,6 +590,7 @@ void GoatTracePublish()
       (g_trace_marks_changed_at>0 ? ",\"status\":\"marks_downsampled\",\"marksIntervalChangedAt\":"+(string)g_trace_marks_changed_at+
        ",\"intervalMillisecondsAfterChange\":"+(string)(GOAT_TRACE_MARKS_COARSE_SECONDS*1000) : "")+ // B58 account-rows: the sampling block closes on the next line
       (Sequence_Export_Marks_Seconds==60 ? "" : ",\"marksSeconds\":"+(string)Sequence_Export_Marks_Seconds+",\"marksFramesSkipped\":"+(string)g_trace_marks_frames_skipped)+ // B60 marks-interval
+      (Sequence_Export_Event_Rows=="all" ? "" : ",\"eventRows\":"+GoatSeqJson(Sequence_Export_Event_Rows)+",\"eventRowsSkipped\":"+(string)g_trace_event_rows_skipped)+ // B61 event-rows
       (Sequence_Export_Account_Rows ? "" : ",\"accountRows\":\"omitted\",\"accountRowsOmitted\":"+(string)g_trace_account_rows_omitted)+"},"+ // B58 account-rows
       "\"exports\":{\"csv\":"+(csv==""?"null":csv)+",\"set\":"+(set==""?"null":set)+"},\"sourceInputs\":"+(source==""?"null":source)+
       ",\"effectiveSet\":"+(effective==""?"null":effective)+",\"effectiveInputs\":"+(actual==""?"null":actual)+

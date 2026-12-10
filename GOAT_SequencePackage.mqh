@@ -17,6 +17,12 @@ sinput bool Sequence_Export_Account_Rows=true;
 // reproduces B58. WriteSet never writes it, as it writes none of the Sequence_Export_* inputs.
 sinput int Sequence_Export_Marks_Seconds=60;
 // B60:end marks-interval
+// B61:begin event-rows
+// B61 (Claude-Mac goatai#3136 7601056465): which sequences an event frame writes a marks row for, "all" (B60) or "live"
+// (only a sequence live in that frame; a skipped row advances the ordinals as if written). Appended after the B60 input;
+// its default reproduces B60. WriteSet never writes it, as it writes none of the Sequence_Export_* inputs.
+sinput string Sequence_Export_Event_Rows="all";
+// B61:end event-rows
 string g_sequence_export_csv="",g_sequence_export_set="";
 
 bool GoatSeqPathFits(const string path)

@@ -661,6 +661,21 @@ class RetestInputsCheckTests(CatchupCase):
                                                 "ran 3600"):
             sc.check_retest_inputs(configured, exported, dict(VALUES, Sequence_Export_Marks_Seconds='3600'), schema)
 
+    def test_b61_a_catchup_expects_every_event_row(self):
+        """B61: outside a hold-up capture that asks for live, every config pins Sequence_Export_Event_Rows=all and the read-back
+        expects it: a report that ran live (inherited from a hold-up's tester inputs) is refused; one that ran all, or does
+        not list it (an EA before B61), passes."""
+        import studio_tester_report as tr
+        schema = dict(inputs={name: dict(type='double' if name != 'Mode_Operation' else 'int') for name in VALUES})
+        configured = tr.pinned_tester_inputs(dict(VALUES, EA_Desc='C1@{mode=EXPORT}'), schema)
+        self.assertEqual(configured['Sequence_Export_Event_Rows'], 'all')
+        exported = dict(VALUES, EA_Desc='C1')
+        self.assertEqual(sc.check_retest_inputs(configured, exported, dict(VALUES), schema), 3)
+        self.assertEqual(sc.check_retest_inputs(configured, exported, dict(VALUES, Sequence_Export_Event_Rows='all'), schema), 4)
+        with self.assertRaisesRegex(ValueError, "report shows input\\(s\\) off the config's pin: Sequence_Export_Event_Rows set all, "
+                                                "ran live"):
+            sc.check_retest_inputs(configured, exported, dict(VALUES, Sequence_Export_Event_Rows='live'), schema)
+
     def test_an_input_the_ea_writes_only_off_its_default_may_be_omitted_at_that_default(self):
         """D1 hunt 2026-11-07: the B50/B51 EA writes inputs added after B49a only off their default (the append-only SET
         rule), so every sequence catch-up refused Engine_Mode, Clock_Mode, NY_Session, Random_Seed ... An omission passes

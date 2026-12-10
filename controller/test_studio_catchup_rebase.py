@@ -306,6 +306,46 @@ class ReaderTests(unittest.TestCase):
                         run['missing'])
         self.assertEqual((len(run['deals']), len(list(run['account']))), (10, 5))
 
+    # B61: a capture run with Sequence_Export_Event_Rows=live writes an event frame's marks row only for the sequences live in it.
+    def test_b61_live_event_rows_are_named_never_read_and_an_unproven_claim_is_unreadable(self):
+        from test_studio_catchup_verdict import daily, hourly_marks, live_event_rows, make_unit, omit_account_rows, trading
+        days = (date(2026, 1, 5), date(2026, 1, 9))
+        unit = make_unit(self.folder / 'unit', rows=daily(*days, 10000, 5), deals=trading(*days, 1, 2.0))
+        package, skipped = live_event_rows(unit)
+        cut = msc(datetime(2026, 1, 10))
+        run = rb.read_run(str(package / 'deals.csv'), [], cut)
+        self.assertEqual((run['marks'], run['missing'], skipped), (None, [rb.EVENT_ROWS_LIVE], 5 * 3))
+        self.assertEqual((len(run['deals']), len(list(run['account']))), (10, 5))      # the other files read as before
+        # Said in the manifest only: the package's claim is refused, so marks.csv is unreadable, never measured.
+        (package / 'completion.csv').write_text('key,value\ncapture_status,complete-awaiting-external-reconciliation\n', encoding='utf-8')
+        run = rb.read_run(str(package / 'deals.csv'), [], cut)
+        self.assertIsNone(run['marks'])
+        self.assertEqual(len(run['missing']), 1)
+        self.assertTrue(run['missing'][0].startswith('marks.csv unreadable (Sequence package event rows: the manifest says'),
+                        run['missing'])
+        # Hourly marks and live event rows: both named, the marks interval first; account rows omitted too: all three.
+        both = make_unit(self.folder / 'both', rows=daily(*days, 10000, 5), deals=trading(*days, 1, 2.0))
+        package = hourly_marks(both)[0]
+        live_event_rows(both)
+        run = rb.read_run(str(package / 'deals.csv'), [], cut)
+        self.assertEqual((run['marks'], run['missing']), (None, [rb.MARKS_HOURLY, rb.EVENT_ROWS_LIVE]))
+        three = make_unit(self.folder / 'three', rows=daily(*days, 10000, 5), deals=trading(*days, 1, 2.0))
+        package = omit_account_rows(three)[0]
+        live_event_rows(three)
+        run = rb.read_run(str(package / 'deals.csv'), [], cut)
+        self.assertEqual((run['marks'], run['account'], run['missing']), (None, None, [rb.EVENT_ROWS_LIVE, rb.ROWS_OMITTED]))
+        # A partial or copied package that keeps completion.csv's live footers but lost its manifest.json never enters the
+        # swap and money rules as an "all" capture: the one-sided claim is refused, so marks.csv is unreadable.
+        copied = make_unit(self.folder / 'copied', rows=daily(*days, 10000, 5), deals=trading(*days, 1, 2.0))
+        package = live_event_rows(copied)[0]
+        (package / 'manifest.json').unlink()
+        run = rb.read_run(str(package / 'deals.csv'), [], cut)
+        self.assertIsNone(run['marks'])
+        self.assertEqual(len(run['missing']), 1, run['missing'])
+        self.assertTrue(run['missing'][0].startswith('marks.csv unreadable (Sequence package event rows: the manifest says {}'),
+                        run['missing'])
+        self.assertEqual((len(run['deals']), len(list(run['account']))), (10, 5))
+
     def test_b58_no_account_row_before_the_cut_on_either_run_measures_nothing(self):
         old, new = rb.fixture_run({}), rb.fixture_run({})
         cut = rb._msc(old['rows'][-1][0])
@@ -441,6 +481,49 @@ class EvaluateTests(unittest.TestCase):
         # An exact reproduction reads no marks: both captures with hourly marks stay comparable.
         exact = Scenario(self.root / 'exact')
         hourly_marks(exact.original); hourly_marks(exact.retest)
+        self.assertEqual(exact.evaluate()['comparison'], 'comparable')
+
+    def test_b61_live_event_rows_are_not_measured_never_passed(self):
+        """B61 (studio_catchup_rebase docstring): a capture whose package says its event rows are live fails the capture rule
+        and leaves swap, balance and equity not measured, named as such, until gate 5 proves its swap reads equal an "all"
+        capture's. An exact reproduction reads no marks and stays comparable."""
+        from test_studio_catchup_verdict import hourly_marks, live_event_rows, omit_account_rows
+        scenario = Scenario(self.root, swap_from=(50, -3))    # re-based with every event row (above)
+        live_event_rows(scenario.retest)
+        result = scenario.evaluate()
+        rules = {row['rule']: row for row in result['rebase']['rules']}
+        self.assertEqual((result['comparison'], result['firstFailingRule']), ('requalify', 'capture'))
+        self.assertEqual(result['rebase']['failed'], ['capture', 'swap', 'balance', 'equity'])
+        for name in ('swap', 'balance', 'equity'):
+            with self.subTest(rule=name):
+                self.assertEqual((rules[name]['ok'], rules[name]['detail']), (False, 'not measured (re-test %s)' % rb.EVENT_ROWS_LIVE))
+        self.assertIn('re-test ' + rb.EVENT_ROWS_LIVE, rules['capture']['detail'])
+        self.assertTrue(rules['orders']['ok'] and rules['deals']['ok'] and rules['max_dd']['ok'])
+        # Both runs live: still not measured.
+        live = Scenario(self.root / 'live', swap_from=(50, -3))
+        live_event_rows(live.original); live_event_rows(live.retest)
+        result = live.evaluate()
+        self.assertEqual((result['comparison'], result['rebase']['failed']), ('requalify', ['capture', 'swap', 'balance', 'equity']))
+        self.assertEqual({row['rule']: row for row in result['rebase']['rules']}['swap']['detail'],
+                         'not measured (original %s)' % rb.EVENT_ROWS_LIVE)
+        # With hourly marks too, the marks interval is named first; with account rows omitted, the event rows still stop
+        # the money rules.
+        both = Scenario(self.root / 'both', swap_from=(50, -3))
+        hourly_marks(both.retest); live_event_rows(both.retest)
+        result = both.evaluate()
+        rules = {row['rule']: row for row in result['rebase']['rules']}
+        self.assertEqual(rules['swap']['detail'], 'not measured (re-test %s)' % rb.MARKS_HOURLY)
+        self.assertIn('re-test ' + rb.MARKS_HOURLY + '; re-test ' + rb.EVENT_ROWS_LIVE, rules['capture']['detail'])
+        omitted = Scenario(self.root / 'omitted', swap_from=(50, -3))
+        omit_account_rows(omitted.retest); live_event_rows(omitted.retest)
+        result = omitted.evaluate()
+        rules = {row['rule']: row for row in result['rebase']['rules']}
+        self.assertEqual(result['rebase']['failed'], ['capture', 'swap', 'balance', 'equity'])
+        self.assertEqual(rules['balance']['detail'], 'not measured (re-test %s)' % rb.EVENT_ROWS_LIVE)
+        self.assertIn('re-test ' + rb.EVENT_ROWS_LIVE + '; re-test ' + rb.ROWS_OMITTED, rules['capture']['detail'])
+        # An exact reproduction reads no marks: both captures with live event rows stay comparable.
+        exact = Scenario(self.root / 'exact')
+        live_event_rows(exact.original); live_event_rows(exact.retest)
         self.assertEqual(exact.evaluate()['comparison'], 'comparable')
 
     def test_identity_mismatch_stays_not_comparable_even_without_reproduction(self):

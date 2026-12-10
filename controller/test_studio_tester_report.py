@@ -230,7 +230,10 @@ class ReportTests(unittest.TestCase):
                 queue.extend(re.findall(r'(?m)^[ \t]*#include[ \t]+"([^"]+)"', text))
                 for keyword, value_name, value in re.findall(r'(?m)^[ \t]*(sinput|input)[ \t]+[\w:]+[ \t]+(\w+)[ \t]*=[ \t]*([^;]*);', text):
                     if value_name not in contract:
-                        found.setdefault(value_name, set()).add((keyword, literal.get(value.strip(), value.strip()), name))
+                        value = value.strip()
+                        # B61: Sequence_Export_Event_Rows is the first non-empty string default; a "..." literal is its text.
+                        value = literal.get(value, value[1:-1] if re.fullmatch(r'"[^"\\]*"', value) else value)
+                        found.setdefault(value_name, set()).add((keyword, value, name))
         self.assertEqual(set(found), set(tr.RUNTIME_INPUT_DEFAULTS) | set(compiled_out),
                          'an input outside the contract that is neither pinned nor known to be compiled out')
         for name, (default, definition) in tr.RUNTIME_INPUT_DEFAULTS.items():
@@ -247,13 +250,14 @@ class ReportTests(unittest.TestCase):
         pin is required on every build. studio_holdup's capture_account_rows gate reads the same declares_runtime_input.
         B58 headless: Chart_Headless is the second such pin, from the same build, under the same rule (and its own gate).
         B60: Sequence_Export_Marks_Seconds is the third, from B60 (test_b60_...); its pin stays in this test's base, so this
-        test reads the two B58 pins alone, and every pinned build here is before B60, so it is undeclared on each."""
+        test reads the two B58 pins alone, and every pinned build here is before B60, so it is undeclared on each.
+        B61: Sequence_Export_Event_Rows is the fourth, from B61 (test_b61_...), read the same way here."""
         import json
         from unittest.mock import patch
         import studio_installed_build
         from studio_refusal import Refusal
         self.assertEqual(tr.RUNTIME_INPUT_FIRST_BUILD, {'Sequence_Export_Account_Rows': 58, 'Chart_Headless': 58,
-                                                        'Sequence_Export_Marks_Seconds': 60})
+                                                        'Sequence_Export_Marks_Seconds': 60, 'Sequence_Export_Event_Rows': 61})
         self.assertLessEqual(set(tr.RUNTIME_INPUT_FIRST_BUILD), set(tr.RUNTIME_INPUT_DEFAULTS))
         root, sha = Path(self.tmp.name), 'e' * 64
         install = dict(terminal_data_root=str(root / 'terminal'), common_files_root=str(root / 'common'),
@@ -284,7 +288,7 @@ class ReportTests(unittest.TestCase):
             with self.subTest(build=build), patch.dict(studio_installed_build.PINNED_BUILDS, {sha: build} if build else {}):
                 self.assertEqual([tr.declares_runtime_input(install, name) for name in rows], [(declared, build)] * len(rows))
                 undeclared = tr.undeclared_runtime_inputs(install)
-                marks = frozenset(['Sequence_Export_Marks_Seconds'] if build else [])      # B60: every pinned build here predates it
+                marks = frozenset(['Sequence_Export_Marks_Seconds', 'Sequence_Export_Event_Rows'] if build else [])   # B60, B61: every pinned build here predates both
                 self.assertEqual(undeclared, (frozenset(rows) if declared is False else frozenset()) | marks)
                 self.assertEqual(tr.unpinned_inputs(configs['head'].read_bytes(), schema, undeclared), [])
                 self.assertEqual(tr.unpinned_inputs(configs['base'].read_bytes(), schema, undeclared), [] if declared is False else rows)
@@ -357,6 +361,66 @@ class ReportTests(unittest.TestCase):
         self.assertIsNone(tr._unset_input_problem('Sequence_Export_Marks_Seconds', '60', {}, None))
         self.assertEqual(tr._unset_input_problem('Sequence_Export_Marks_Seconds', '3600', {}, None),
                          'Sequence_Export_Marks_Seconds ran 3600, default 60')
+
+    def test_b61_the_event_rows_pin_is_required_only_where_the_installed_ea_declares_it(self):
+        """B61 (Claude-Mac goatai#3136 7601056465): Sequence_Export_Event_Rows is pinned at all in every startup config the
+        controller writes, and required of a package only where the installed EA declares it (B61 on, or a build that cannot
+        be stated), as B58's and B60's pins. A package from ad315b9 (every pin but this one) is refused on B61 naming it
+        alone; one from 6b49b6a (neither the B60 nor the B61 pin) and one from 27cc1f0 (none of the later pins) are refused
+        naming exactly the pins the installed EA declares."""
+        from unittest.mock import patch
+        import studio_installed_build
+        from studio_refusal import Refusal
+        events, marks, b58 = ['Sequence_Export_Event_Rows'], ['Sequence_Export_Marks_Seconds'], ['Chart_Headless', 'Sequence_Export_Account_Rows']
+        self.assertEqual(tr.RUNTIME_INPUT_DEFAULTS['Sequence_Export_Event_Rows'], ('all', dict(type='string')))
+        self.assertEqual(tr.RUNTIME_INPUT_FIRST_BUILD['Sequence_Export_Event_Rows'], 61)
+        root, sha = Path(self.tmp.name), 'd' * 64
+        install = dict(terminal_data_root=str(root / 'terminal'), common_files_root=str(root / 'common'),
+                       ea_relative_path='GOAT-EA\\GOAT V1.49.ex5', ea_sha256=sha)
+        schema = dict(inputs={})
+        tables = {}
+        for name, dropped in (('ad315b9', events), ('6b49b6a', marks + events), ('27cc1f0', b58 + marks + events)):
+            with patch.dict(tr.RUNTIME_INPUT_DEFAULTS):
+                for pin in dropped:
+                    del tr.RUNTIME_INPUT_DEFAULTS[pin]
+                tables[name] = tr.pinned_tester_inputs({}, schema)
+        tables['head'] = tr.pinned_tester_inputs({}, schema)
+        self.assertEqual(tables['head']['Sequence_Export_Event_Rows'], 'all')                   # plain: a sinput is never optimized
+        configs = {}
+        for name, inputs in tables.items():
+            configs[name] = root / (name + '.ini')
+            configs[name].write_bytes(('[Tester]\r\nModel=4\r\n[TesterInputs]\r\n'
+                                       + ''.join('%s=%s\r\n' % item for item in inputs.items())).encode('utf-16'))
+
+        def refused(name):
+            try:
+                tr.refuse_unpinned_package('b1', [dict(config_path=str(configs[name]))], schema, 'holdup', install)
+            except Refusal as refusal:
+                self.assertEqual(refusal.code, tr.PACKAGE_PREDATES_INPUT_PINNING)
+                return refusal.fields['unpinned_inputs']
+            return None
+
+        every, b60 = sorted(b58 + marks + events), sorted(marks + events)
+        for build, declared, rows in ((None, None, (events, b60, every)), ('V1.49-START-PROTOCOL-ROUTE-30', False, (None, None, None)),
+                                      ('V1.49-BETA17-57', False, (None, None, None)), ('V1.49-BETA17-58', False, (None, None, b58)),
+                                      ('V1.49-BETA17-60', False, (None, marks, sorted(b58 + marks))),
+                                      ('V1.49-BETA17-61', True, (events, b60, every)), ('V1.49-BETA17-62', True, (events, b60, every))):
+            with self.subTest(build=build), patch.dict(studio_installed_build.PINNED_BUILDS, {sha: build} if build else {}):
+                self.assertEqual(tr.declares_runtime_input(install, events[0]), (declared, build))
+                self.assertEqual('Sequence_Export_Event_Rows' in tr.undeclared_runtime_inputs(install), declared is False)
+                self.assertEqual((refused('head'), refused('ad315b9'), refused('6b49b6a'), refused('27cc1f0')), (None, *rows))
+        self.assertEqual(tr.unpinned_inputs(configs['ad315b9'].read_bytes(), schema), events)      # no build given: every pin
+
+    def test_b61_only_the_default_mode_is_accepted_unset(self):
+        """Outside a capture that asks for live the input is never set, so a report that ran live is refused (an inherited
+        value) and one that ran all, or does not list it (an EA before B61), is accepted. A string input compares as text."""
+        definition = tr.RUNTIME_INPUT_DEFAULTS['Sequence_Export_Event_Rows'][1]
+        self.assertTrue(tr._same_input('Sequence_Export_Event_Rows', 'all', 'all', definition))
+        self.assertFalse(tr._same_input('Sequence_Export_Event_Rows', 'all', 'live', definition))
+        self.assertFalse(tr._same_input('Sequence_Export_Event_Rows', 'all', 'ALL', definition))
+        self.assertIsNone(tr._unset_input_problem('Sequence_Export_Event_Rows', 'all', {}, None))
+        self.assertEqual(tr._unset_input_problem('Sequence_Export_Event_Rows', 'live', {}, None),
+                         'Sequence_Export_Event_Rows ran live, default all')
 
     def test_values_compare_by_type_not_by_spelling(self):
         report = self.read()

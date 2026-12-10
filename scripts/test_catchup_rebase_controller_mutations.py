@@ -3,7 +3,7 @@
 Each rule, each boundary (0.025%-of-deposit / 2%-of-net swap, $0.01 money, 10% max DD) and its direction, each failure cause, the first failing rule,
 every verdict branch and every stamp (comparable_rebased, requalify, not_comparable, historyBasis,
 tickHistoryDrift, firstFailingRule / firstDifference, the re-based windows with no splice), B58's account.csv
-without rows (not measured, never passed) and B60's hourly marks (never read, named) is weakened in a temporary copy of controller/, and
+without rows (not measured, never passed), B60's hourly marks and B61's live event rows (never read, named) is weakened in a temporary copy of controller/, and
 controller/test_studio_catchup_rebase.py or test_studio_catchup_verdict.py must fail. The repository is never modified. Works with an embedded Python that ignores cwd (sys.path is set
 here). GOAT_MUTATION_TMP may name the scratch folder. The unmutated copy must pass before any mutant is read.
 """
@@ -27,7 +27,7 @@ RUNNER = ('import sys,unittest\n'
 RULE = 'studio_catchup_rebase.py'
 VERDICT = 'studio_catchup_verdict.py'
 CATCHUP = 'studio_catchup.py'
-EVIDENCE = 'studio_evidence.py'   # B60: the package's marks-interval claim the re-base reads
+EVIDENCE = 'studio_evidence.py'   # B60: the package's marks-interval claim the re-base reads; B61: and its event-rows claim
 MUTATIONS = [
     # The swap rule (6030527041): max(0.025% of the tester DEPOSIT, 2% of the ORIGINAL's |net P/L|), both directions, inclusive.
     ('swap deposit share is 0.03%', RULE, "SWAP_OF_DEPOSIT = Decimal('0.00025')", "SWAP_OF_DEPOSIT = Decimal('0.0003')"),
@@ -157,20 +157,39 @@ MUTATIONS = [
     ('no account row before the cut passes both money rules', RULE,
      "        if money['rows'] == 0 and money['balance']['ok'] and money['equity']['ok']:", "        if False:"),
     # B60: hourly marks (Sequence_Export_Marks_Seconds=3600) are never read: swap, balance and equity not measured, named.
+    # (B61 moved these three anchors: read_run now collects both claims, and the namings take MARKS_HOURLY or EVENT_ROWS_LIVE.)
     ('hourly marks read as minute marks', RULE,
-     "                if package_marks_interval(folder)[0] != MARKS_SECONDS_DEFAULT:", "                if False:"),
+     "                unread = ([MARKS_HOURLY] if package_marks_interval(folder)[0] != MARKS_SECONDS_DEFAULT else []) \\",
+     "                unread = ([] if package_marks_interval(folder)[0] != MARKS_SECONDS_DEFAULT else []) \\"),
     ('hourly marks named as merely absent on the swap rule', RULE,
-     "next((m for m in missing if m.endswith(MARKS_HOURLY)), 'marks.csv missing') if swap['delta'] is None",
+     "next((m for m in missing if m.endswith((MARKS_HOURLY, EVENT_ROWS_LIVE))), 'marks.csv missing') if swap['delta'] is None",
      "'marks.csv missing' if swap['delta'] is None"),
     ('hourly marks named as merely absent on the money rules', RULE,
-     "        else:       # B60: and so are hourly marks\n            why = next((m for m in missing if m.endswith(MARKS_HOURLY)), why)",
-     "        else:       # B60: and so are hourly marks\n            pass"),
+     "        else:       # B60: and so are hourly marks; B61: and live event rows\n"
+     "            why = next((m for m in missing if m.endswith((MARKS_HOURLY, EVENT_ROWS_LIVE))), why)",
+     "        else:       # B60: and so are hourly marks; B61: and live event rows\n            pass"),
     ('an hourly claim said in one place read as minute marks', EVIDENCE,
      "    if not said and not footers:\n        return MARKS_SECONDS_DEFAULT, 0", "    if not said or not footers:\n        return MARKS_SECONDS_DEFAULT, 0"),
     # Codex 7594005184 / Claude-Mac 7594015076: a package without manifest.json is read for completion.csv's claim first.
     ('a missing manifest read as minute marks beside hourly footers', EVIDENCE,
      "    if not (folder / 'manifest.json').is_file():\n        return marks_interval({}, completion)",
      "    if not (folder / 'manifest.json').is_file():\n        return MARKS_SECONDS_DEFAULT, 0"),
+    # B61 (Claude-Mac goatai#3136 7601056465): live event rows (Sequence_Export_Event_Rows=live) are never read either until
+    # gate 5 proves their swap reads equal an "all" capture's: swap, balance and equity not measured, named.
+    ('live event rows read as every event row', RULE,
+     "                    + ([EVENT_ROWS_LIVE] if package_event_rows(folder)[0] != EVENT_ROWS_ALL else [])",
+     "                    + []"),
+    ('a package with hourly marks and live event rows names only the first', RULE,
+     "                    run['missing'].extend(unread)", "                    run['missing'].append(unread[0])"),
+    ('live event rows named as merely absent on the swap rule', RULE,
+     "m.endswith((MARKS_HOURLY, EVENT_ROWS_LIVE))), 'marks.csv missing')", "m.endswith(MARKS_HOURLY)), 'marks.csv missing')"),
+    ('live event rows named as merely absent on the money rules', RULE,
+     "m.endswith((MARKS_HOURLY, EVENT_ROWS_LIVE))), why)", "m.endswith(MARKS_HOURLY)), why)"),
+    ('a live claim said in one place read as every event row', EVIDENCE,
+     "    if not said and not footers:\n        return EVENT_ROWS_ALL, 0", "    if not said or not footers:\n        return EVENT_ROWS_ALL, 0"),
+    ('a missing manifest read as every event row beside live footers', EVIDENCE,
+     "    if not (folder / 'manifest.json').is_file():\n        return event_rows({}, completion)",
+     "    if not (folder / 'manifest.json').is_file():\n        return EVENT_ROWS_ALL, 0"),
 ]
 
 

@@ -4,8 +4,8 @@ Read-only and bounded: nothing here writes, launches or changes MT5 or controlle
 state. Large capture files (account.csv, marks.csv) are never read here: account.csv is
 opened only when its package says the rows were omitted (B58, ``account_rows``) or a
 reader asks whether it holds rows (``account_csv_rows``), and then only its first 4 KiB.
-A package's marks interval (B60, ``marks_interval``) is read from its manifest and
-completion.csv; marks.csv itself is never opened.
+A package's marks interval (B60, ``marks_interval``) and event rows (B61, ``event_rows``)
+are read from its manifest and completion.csv; marks.csv itself is never opened.
 
 An export unit is ``<stem>.set`` with its ``<stem>.csv`` equity curve and, when
 sequence capture was on, a ``<stem>.goatseq`` folder. Kept units live under
@@ -58,6 +58,12 @@ ACCOUNT_HEAD_BYTES = 4096
 # completion.csv (marks_seconds,3600; marks_frames_skipped,<n>). Every other capture (every build before B60, and B60 at its
 # default 60) writes the minute frames and says nothing. Event frames, deals.csv and orders.csv are the same either way.
 MARKS_SECONDS_DEFAULT, MARKS_SECONDS_HOURLY = 60, 3600
+# B61 (Claude-Mac goatai#3136 7601056465): a capture run with Sequence_Export_Event_Rows=live writes an event frame's marks
+# row only for a sequence live in it (logically active, holding lots, or starting or ending in that event) and says so twice,
+# in the manifest's sampling block ("eventRows":"live", "eventRowsSkipped":<n>) and in completion.csv (event_rows,live;
+# event_rows_skipped,<n>). Every other capture (every build before B61, and B61 at its default "all") writes every event
+# frame's rows and says nothing. Minute frames, tester_finished, deinit, deals.csv and orders.csv are the same either way.
+EVENT_ROWS_ALL, EVENT_ROWS_LIVE = 'all', 'live'
 
 
 def mt5_date(text):
@@ -316,11 +322,47 @@ def package_marks_interval(goatseq):
     return marks_interval(manifest, completion)
 
 
+def event_rows(manifest, completion):
+    """B61: (mode, rows skipped) of a package's event-frame marks rows. ('all', 0) when the package says nothing; ('live', n)
+    when its manifest and completion.csv both say live with the same count. Fails closed (ValueError): a mode said in one
+    place only, another mode ("all" included: the EA writes nothing at its default), or a count that is not a whole number
+    or differs between the two. Reads no capture file."""
+    sampling = manifest.get('sampling') if isinstance(manifest.get('sampling'), dict) else {}
+    said = {key: sampling[key] for key in ('eventRows', 'eventRowsSkipped') if key in sampling}
+    footers = {key: completion[key] for key in ('event_rows', 'event_rows_skipped') if key in completion}
+    if not said and not footers:
+        return EVENT_ROWS_ALL, 0
+    mode, count = said.get('eventRows'), said.get('eventRowsSkipped')
+    if mode != EVENT_ROWS_LIVE or footers.get('event_rows') != mode \
+            or type(count) is not int or count < 0 or footers.get('event_rows_skipped') != str(count):
+        raise ValueError('Sequence package event rows: the manifest says %s and completion.csv %s; a capture with live event '
+                         'rows says live with the same count of skipped rows in both' % (json.dumps(said, sort_keys=True)[:160],
+                                                                                          json.dumps(footers, sort_keys=True)[:160]))
+    return mode, count
+
+
+def package_event_rows(goatseq):
+    """B61: ``event_rows`` of the package in ``goatseq``, from its manifest.json and completion.csv only (marks.csv is never
+    opened), read as ``package_marks_interval`` reads B60's claim: both files before any default; ('all', 0) only when
+    neither states a mode (a folder with neither file included); a claim in one of them only fails closed, a missing
+    manifest.json beside completion.csv's live footers included. Fails closed (ValueError) as event_rows, and on a manifest
+    that is not an object."""
+    folder = Path(goatseq)
+    completion = _key_values(folder / 'completion.csv') if (folder / 'completion.csv').is_file() else {}
+    if not (folder / 'manifest.json').is_file():
+        return event_rows({}, completion)
+    manifest = read_json_bounded(folder / 'manifest.json')
+    if not isinstance(manifest, dict):
+        raise ValueError('Unsupported sequence package manifest')
+    return event_rows(manifest, completion)
+
+
 def read_capture(goatseq, set_sha256):
     """Small facts from a .goatseq package: manifest, run.csv and completion.csv only (and, when the package says its
     account rows were omitted, account.csv's header: ``account_rows``; only then the result names them). B60: a package
     that says its marks were written hourly names ``marks_seconds`` and ``marks_frames_skipped`` (``marks_interval``); a
-    default capture's facts are unchanged."""
+    default capture's facts are unchanged. B61: likewise a package that says its event rows were written live names
+    ``event_rows`` and ``event_rows_skipped`` (``event_rows``)."""
     folder = Path(goatseq)
     manifest_path = folder / 'manifest.json'
     if not manifest_path.is_file():
@@ -348,6 +390,12 @@ def read_capture(goatseq, set_sha256):
         if complete:
             raise
         marks, skipped = None, None  # B60: the same; no reader takes an incomplete capture's marks
+    try:
+        events, events_skipped = event_rows(manifest, completion)
+    except ValueError:
+        if complete:
+            raise
+        events, events_skipped = None, None  # B61: the same
     return dict(path=str(manifest_path), manifest_sha256=hashlib.sha256(_read(manifest_path, MAX_SMALL_JSON)).hexdigest(),
                 status=manifest.get('status'), reason=manifest.get('reason') or completion.get('error') or '',
                 complete=complete, run_id=manifest.get('runId'), asset=manifest.get('asset'), build_id=manifest.get('buildId'),
@@ -357,6 +405,7 @@ def read_capture(goatseq, set_sha256):
                 observed_start_msc=observed['startServerMsc'], observed_end_msc=observed['endServerMsc'],
                 set_binding_matches=exported.get('sha256') == set_sha256, account=run.get('account'),
                 **(dict(marks_seconds=marks, marks_frames_skipped=skipped) if marks == MARKS_SECONDS_HOURLY else {}),
+                **(dict(event_rows=events, event_rows_skipped=events_skipped) if events == EVENT_ROWS_LIVE else {}),
                 **(dict(account_rows=rows, account_rows_omitted=omitted) if rows == ACCOUNT_ROWS_OMITTED else {}))
 
 

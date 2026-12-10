@@ -8,7 +8,9 @@ capture in a hold-up test (GOAT-EA#340: its refusals, inputs, staging, collectio
 and B58's capture without account rows (the plan option, the build gate at prepare and launch, the input
 and its pin, and the package's omission claim as studio_evidence reads it and the collection checks it),
 and the rule that requires that pin of a package only where the installed EA declares the input (the one
-build test it shares with the gate, and its wiring into the hold-up runner's check).
+build test it shares with the gate, and its wiring into the hold-up runner's check); the same for B60's capture with
+hourly marks and B61's capture with live event rows (the plan option, the build gates, the input and its pin, the
+package's claim as studio_evidence reads it, the collection check and the result).
 The repository is never modified. Works with an embedded Python that ignores cwd.
 
 The copy's parent holds the repository's top-level EA sources, which test_studio_tester_report's
@@ -203,14 +205,14 @@ MUTATIONS = [
     ('a test with hourly marks shares the default identity', HOLDUP,
      "+ ([] if marks_seconds == MARKS_SECONDS_DEFAULT else ['marks_seconds_%d' % marks_seconds])", "+ []"),
     ('the marks pin (60) dropped', REPORT, "    'Sequence_Export_Marks_Seconds': ('60', dict(type='int')),\n", ""),
-    ('B58 read as declaring the marks input', REPORT, "'Sequence_Export_Marks_Seconds': 60}", "'Sequence_Export_Marks_Seconds': 58}"),
+    ('B58 read as declaring the marks input', REPORT, "'Sequence_Export_Marks_Seconds': 60,", "'Sequence_Export_Marks_Seconds': 58,"),   # anchor moved by B61
     ('a capture with minute marks accepted for an hourly test', HOLDUP, "        if found_marks != wanted_marks:",
      "        if found_marks != wanted_marks and wanted_marks == MARKS_SECONDS_DEFAULT:"),
     ('a capture with hourly marks accepted for a default test', HOLDUP, "        if found_marks != wanted_marks:",
      "        if found_marks != wanted_marks and wanted_marks == MARKS_SECONDS_HOURLY:"),
-    ('the hourly count never kept in the result', HOLDUP,
+    ('the hourly count never kept in the result', HOLDUP,   # anchor moved by B61 (its own kwargs follow)
      "                    **(dict(marks_seconds=MARKS_SECONDS_HOURLY, marks_frames_skipped=sequence['marks_frames_skipped'])\n"
-     "                       if wanted_marks == MARKS_SECONDS_HOURLY else {}))", "                    )"),
+     "                       if wanted_marks == MARKS_SECONDS_HOURLY else {}),   # B60\n", ""),
     ('the result does not say the marks were hourly', HOLDUP,
      "            if hourly:\n                summary[CAPTURE_KEY]['marks_seconds'] = MARKS_SECONDS_HOURLY",
      "            if False:\n                summary[CAPTURE_KEY]['marks_seconds'] = MARKS_SECONDS_HOURLY"),
@@ -227,6 +229,52 @@ MUTATIONS = [
      "        if False:\n            raise\n        marks, skipped = None, None"),
     ('the interval never named in the capture facts', EVIDENCE,
      "**(dict(marks_seconds=marks, marks_frames_skipped=skipped) if marks == MARKS_SECONDS_HOURLY else {}),", ""),
+    # B61: a capture with live event rows (Claude-Mac goatai#3136 7601056465).
+    ('a capture_event_rows other than all or live accepted', HOLDUP,
+     "            if type(event_rows) is not str or event_rows not in (EVENT_ROWS_ALL, EVENT_ROWS_LIVE):", "            if False:"),
+    ('a capture_event_rows spelt another way accepted', HOLDUP,
+     "            if type(event_rows) is not str or event_rows not in (EVENT_ROWS_ALL, EVENT_ROWS_LIVE):",
+     "            if type(event_rows) is not str or event_rows.strip().lower() not in (EVENT_ROWS_ALL, EVENT_ROWS_LIVE):"),
+    ('capture_event_rows accepted without a capture', HOLDUP, "            if EVENT_ROWS_KEY in test and not capture:", "            if False:"),
+    ('the event-rows build gate skipped at prepare', HOLDUP,
+     "            if event_rows != EVENT_ROWS_ALL:\n                self._refuse_without_event_rows_input(label)",
+     "            if False:\n                self._refuse_without_event_rows_input(label)"),
+    ('a build before B61 accepted for live event rows', HOLDUP, "        if declared is not True:   # B61", "        if declared is None:   # B61"),
+    ('an unpinned EA accepted for live event rows', HOLDUP, "        if declared is not True:   # B61", "        if declared is False:   # B61"),
+    ('the event-rows build gate skipped before the launch', HOLDUP,
+     "        if (spec.get(CAPTURE_KEY) or {}).get('event_rows', EVENT_ROWS_ALL) != EVENT_ROWS_ALL:", "        if False:"),
+    ('the input never set live', HOLDUP, "            inputs[EVENT_ROWS_INPUT] = event_rows", "            pass"),
+    ('live event rows not recorded on the member', HOLDUP, "            record['event_rows'] = event_rows   # B61", "            pass   # B61"),
+    ('a test with live event rows shares the default identity', HOLDUP,
+     "+ ([] if event_rows == EVENT_ROWS_ALL else ['event_rows_' + event_rows])", "+ []"),
+    ('the event-rows pin (all) dropped', REPORT, "    'Sequence_Export_Event_Rows': ('all', dict(type='string')),\n", ""),
+    ('B60 read as declaring the event-rows input', REPORT, "'Sequence_Export_Event_Rows': 61}", "'Sequence_Export_Event_Rows': 60}"),
+    ('a capture with every event row accepted for a live test', HOLDUP, "        if found_events != wanted_events:",
+     "        if found_events != wanted_events and wanted_events == EVENT_ROWS_ALL:"),
+    ('a capture with live event rows accepted for a default test', HOLDUP, "        if found_events != wanted_events:",
+     "        if found_events != wanted_events and wanted_events == EVENT_ROWS_LIVE:"),
+    ('the live count never kept in the result', HOLDUP,
+     "                    **(dict(event_rows=EVENT_ROWS_LIVE, event_rows_skipped=sequence['event_rows_skipped'])\n"
+     "                       if wanted_events == EVENT_ROWS_LIVE else {}))   # B61", "                    )   # B61"),
+    ('the result does not say the event rows were live', HOLDUP,
+     "            if live:\n                summary[CAPTURE_KEY]['event_rows'] = EVENT_ROWS_LIVE",
+     "            if False:\n                summary[CAPTURE_KEY]['event_rows'] = EVENT_ROWS_LIVE"),
+    # B61: the package's own claim (studio_evidence.event_rows), read by every capture reader.
+    ("the manifest's mode never read", EVIDENCE, "    if mode != EVENT_ROWS_LIVE or footers.get('event_rows') != mode \\",
+     "    if footers.get('event_rows') != EVENT_ROWS_LIVE \\"),
+    ("completion.csv's mode never read", EVIDENCE, " or footers.get('event_rows') != mode \\", " \\"),
+    ('a default mode said out loud accepted', EVIDENCE, "    if mode != EVENT_ROWS_LIVE or ",
+     "    if mode not in (EVENT_ROWS_ALL, EVENT_ROWS_LIVE) or "),
+    ('a skipped row count that is not a whole number accepted', EVIDENCE,
+     "            or type(count) is not int or count < 0 or footers.get('event_rows_skipped')", "            or footers.get('event_rows_skipped')"),
+    ('skipped row counts that disagree accepted', EVIDENCE, " or footers.get('event_rows_skipped') != str(count):", ":"),
+    ('a mode said in one place read as every event row', EVIDENCE,
+     "    if not said and not footers:\n        return EVENT_ROWS_ALL, 0", "    if not said or not footers:\n        return EVENT_ROWS_ALL, 0"),
+    ('a bad event-rows claim on a complete capture ignored', EVIDENCE,
+     "        if complete:\n            raise\n        events, events_skipped = None, None",
+     "        if False:\n            raise\n        events, events_skipped = None, None"),
+    ('the event rows never named in the capture facts', EVIDENCE,
+     "**(dict(event_rows=events, event_rows_skipped=events_skipped) if events == EVENT_ROWS_LIVE else {}),", ""),
 ]
 
 

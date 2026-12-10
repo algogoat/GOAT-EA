@@ -27,7 +27,10 @@ const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),asse
 const ROOT=process.env.GOAT_EA_ROOT||path.join(__dirname,'..');
 const B58_SOURCE='d237c16c519af973a723c3211ea0cf27cbc25def';
 const clean=t=>t.replace(/^﻿/,'').replace(/\r\n/g,'\n');
-const TREE=clean(fs.readFileSync(path.join(ROOT,'GOAT_SequenceExport.mqh'),'utf8'));
+// B61 line: B60's own capture, read from its compiled commit (c6cad38c, the compile receipt's source_head), as
+// test_b60_no_drift.cjs now reads it; scripts/test_b61_event_rows.cjs proves the working tree against it.
+const B60_TREE='c6cad38c82e74cc8ae7c49ac501746d5b0b33803';
+const TREE=clean(execFileSync('git',['show',B60_TREE+':GOAT_SequenceExport.mqh'],{cwd:ROOT,maxBuffer:64<<20,stdio:['ignore','pipe','ignore']}).toString('utf8'));
 const B58=clean(execFileSync('git',['show',B58_SOURCE+':GOAT_SequenceExport.mqh'],{cwd:ROOT,maxBuffer:64<<20,stdio:['ignore','pipe','ignore']}).toString('utf8'));
 let passed=0;const ok=()=>passed++;
 function unit(src,signature){

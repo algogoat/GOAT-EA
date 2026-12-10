@@ -252,7 +252,8 @@ def _same_input(name, frozen, reported, definition):
 # (GOAT-EA#250). So the runners pin these (and every omitted contract input) to their defaults, and the report check
 # accepts an omitted input only at its default. The installed B43 report lists exactly the contract inputs plus the
 # first nine below; BlindExport is declared from the next V1.49 build on, Sequence_Export_Account_Rows and Chart_Headless from B58,
-# Sequence_Export_Marks_Seconds from B60 (a pin a build without it ignores, as B43 ignores BlindExport's).
+# Sequence_Export_Marks_Seconds from B60, Sequence_Export_Event_Rows from B61 (a pin a build without it ignores, as B43 ignores
+# BlindExport's).
 # test_studio_tester_report proves this table equals every declaration in the supported sources, so a changed default or
 # a new input fails a test.
 RUNTIME_INPUT_DEFAULTS = {
@@ -279,14 +280,20 @@ RUNTIME_INPUT_DEFAULTS = {
     # capture that asks for it sets 3600 (studio_holdup capture_marks_seconds); every other run pins 60, so no run inherits a
     # 3600 a hold-up left in the terminal's tester inputs.
     'Sequence_Export_Marks_Seconds': ('60', dict(type='int')),
+    # B61 (Claude-Mac goatai#3136 7601056465): which sequences an event frame writes a marks row for; live writes only the
+    # sequences live in that frame (the EA refuses any value but all and live at capture init). Only a hold-up capture that
+    # asks for it sets live (studio_holdup capture_event_rows); every other run pins all, so no run inherits a live a hold-up
+    # left in the terminal's tester inputs.
+    'Sequence_Export_Event_Rows': ('all', dict(type='string')),
 }
 
 # The first EA build that declares an entry added to RUNTIME_INPUT_DEFAULTS after the pins shipped (GOAT-EA#250/#252,
 # 2026-10-18), by the number after the build ID's last hyphen (V1.49-BETA17-58: 58). A pinned build before it does not
 # declare the input, so a startup config without that pin inherits nothing there and unpinned_inputs does not require it;
-# a build that cannot be stated requires it (fail closed). studio_holdup's capture_account_rows, chart_headless and
-# capture_marks_seconds gates read the same test.
-RUNTIME_INPUT_FIRST_BUILD = {'Sequence_Export_Account_Rows': 58, 'Chart_Headless': 58, 'Sequence_Export_Marks_Seconds': 60}
+# a build that cannot be stated requires it (fail closed). studio_holdup's capture_account_rows, chart_headless,
+# capture_marks_seconds and capture_event_rows gates read the same test.
+RUNTIME_INPUT_FIRST_BUILD = {'Sequence_Export_Account_Rows': 58, 'Chart_Headless': 58, 'Sequence_Export_Marks_Seconds': 60,
+                             'Sequence_Export_Event_Rows': 61}
 
 
 def declares_runtime_input(install, name):
@@ -294,7 +301,7 @@ def declares_runtime_input(install, name):
     input's first build on, False for a pinned build before it, None when the build cannot be stated (a binary not in
     PINNED_BUILDS, a pre-B38 EA, an activation status that disagrees, an unreadable receipt) or carries no number.
     The one build test behind the pin rule (undeclared_runtime_inputs) and studio_holdup's capture_account_rows,
-    chart_headless and capture_marks_seconds gates."""
+    chart_headless, capture_marks_seconds and capture_event_rows gates."""
     from studio_installed_build import build_id
     try:
         build = build_id(install, strict=False)
@@ -352,9 +359,9 @@ def refuse_unpinned_package(batch_id, members, schema, kind, install):
 
     ``install``: the installation receipt the runner verified against the installed EX5 just before this call (every
     _verify_prepared follows SeedRunner._read), read for the build only. A pin the installed EA provably does not declare
-    is not required, so a deploy that adds a pin (Sequence_Export_Account_Rows, B58; Sequence_Export_Marks_Seconds, B60) does
-    not refuse the packages prepared before it on a build that ignores the pin (B57 and earlier; B59 and earlier for B60's;
-    second reader P1-1 on GOAT-EA#387)."""
+    is not required, so a deploy that adds a pin (Sequence_Export_Account_Rows, B58; Sequence_Export_Marks_Seconds, B60;
+    Sequence_Export_Event_Rows, B61) does not refuse the packages prepared before it on a build that ignores the pin (B57
+    and earlier; B59 and earlier for B60's; B60 and earlier for B61's; second reader P1-1 on GOAT-EA#387)."""
     from pathlib import Path
     undeclared = undeclared_runtime_inputs(install)
     for member in members:

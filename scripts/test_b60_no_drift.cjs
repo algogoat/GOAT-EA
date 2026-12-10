@@ -32,7 +32,12 @@ const REMOVED={
 };
 const IDENTITY_LINES=['#define   GOAT_BUILD_ID "V1.49-BETA17-60"','#define   GOAT_BUILD_MARKER "B60"'];
 const B58_IDENTITY_LINES=['#define   GOAT_BUILD_ID "V1.49-BETA17-58"','#define   GOAT_BUILD_MARKER "B58"'];
-const read=f=>fs.readFileSync(path.join(ROOT,f));
+// B61 line (Claude-Mac goatai#3136 7601056465: event-rows): this guard now proves B60's own tree, read from its compiled
+// commit (claude-pc/b60-hourly-marks c6cad38c, the compile receipt's source_head, whose sources hash to
+// candidate-builds/beta17-B60/identity.json), and that the working tree descends from it, as test_b58_no_drift.cjs proves
+// B58's. scripts/test_b61_no_drift.cjs proves the working tree against B60, so the chain ... -> B58 -> B60 -> tree is checked.
+const B60_TREE='c6cad38c82e74cc8ae7c49ac501746d5b0b33803';
+const read=f=>checkedOut(f,git(['show',B60_TREE+':'+f]));
 const sha=buf=>crypto.createHash('sha256').update(buf).digest('hex');
 const git=args=>execFileSync('git',args,{cwd:ROOT,maxBuffer:64<<20,stdio:['ignore','pipe','ignore']});
 // .mq5/.mqh check out as CRLF (.gitattributes), so a blob hashes as the tree would.
@@ -40,6 +45,7 @@ const checkedOut=(name,data)=>/\.mq[5h]$/.test(name)?Buffer.from(data.toString('
 const bom=text=>text.replace(/^﻿/,'');
 git(['merge-base','--is-ancestor',B58_SOURCE,'HEAD']);   // throws unless the working tree descends from B58
 git(['merge-base','--is-ancestor',B58_IDENTITY_COMMIT,'HEAD']);
+git(['merge-base','--is-ancestor',B60_TREE,'HEAD']);   // B61 line: throws unless the working tree descends from B60's compiled commit
 const b58=JSON.parse(bom(git(['show',B58_IDENTITY_COMMIT+':candidate-builds/beta17-B58/identity.json']).toString('utf8')));
 let checks=0;
 
@@ -90,7 +96,7 @@ const addedLines={},addedAt={};
 for(const f of CHANGED){
  const lines=bom(read(f).toString('utf8')).split(/\r\n/);
  const inBlock=markedBlocks(lines);
- const diff=git(['diff','--no-color','--no-ext-diff','-U0',B58_SOURCE,'--',f]).toString('utf8').split('\n');
+ const diff=git(['diff','--no-color','--no-ext-diff','-U0',B58_SOURCE,B60_TREE,'--',f]).toString('utf8').split('\n');
  let newLine=0,hunk=null;const hunks=[],removedLines=[];
  for(const line of diff){
   const h=line.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/);

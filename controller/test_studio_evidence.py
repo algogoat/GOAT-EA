@@ -423,6 +423,184 @@ class MarksIntervalTests(unittest.TestCase):
         self.assertNotIn('marks_seconds', capture)
 
 
+class EventRowsTests(unittest.TestCase):
+    """B61 (Claude-Mac goatai#3136 7601056465): a capture run with Sequence_Export_Event_Rows=live writes an event frame's
+    marks row only for the sequences live in it and says so in its manifest (sampling eventRows, eventRowsSkipped) and
+    completion.csv (event_rows, event_rows_skipped). The package is read as live only when both say live with one count;
+    anything else fails closed. A package that says nothing writes every event row ("all", 0), read as before; marks.csv is
+    never opened."""
+
+    def setUp(self):
+        from datetime import date
+        from test_studio_catchup_verdict import daily, hourly_marks, live_event_rows, make_unit, omit_account_rows, trading
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.rows = daily(date(2026, 1, 5), date(2026, 2, 27), 10000, 5)
+        self.unit = lambda name, **kw: make_unit(Path(self.tmp.name) / name, rows=self.rows,
+                                                 deals=trading(date(2026, 1, 5), date(2026, 2, 27), 1, 2.0), **kw)
+        self.live, self.hourly, self.omit = live_event_rows, hourly_marks, omit_account_rows
+        self.units = 0
+
+    def package(self, set_path):
+        return Path(str(set_path)[:-4] + '.goatseq')
+
+    def edit(self, path, old, new):
+        text = path.read_text(encoding='utf-8')
+        self.assertIn(old, text)
+        path.write_text(text.replace(old, new, 1), encoding='utf-8')
+
+    def sampling(self, package, **change):
+        manifest = json.loads((package / 'manifest.json').read_text(encoding='utf-8'))
+        manifest['sampling'].update(change)
+        for key in [key for key, value in change.items() if value is None]:
+            del manifest['sampling'][key]
+        (package / 'manifest.json').write_text(json.dumps(manifest), encoding='utf-8')
+
+    def test_a_package_that_says_nothing_writes_every_event_row_read_as_before(self):
+        set_path = self.unit('plain')
+        package = self.package(set_path)
+        before = ev.read_capture(package, None)
+        self.assertNotIn('event_rows', before)
+        self.assertNotIn('event_rows_skipped', before)
+        (package / 'marks.csv').unlink()                       # never opened
+        self.assertEqual(ev.read_capture(package, None), before)
+        self.assertEqual(ev.event_rows({}, {}), (ev.EVENT_ROWS_ALL, 0))
+        self.assertEqual(ev.package_event_rows(package), ('all', 0))
+        (package / 'manifest.json').unlink()                   # no manifest states no mode, as read_capture reads none
+        self.assertEqual(ev.package_event_rows(package), ('all', 0))
+
+    def test_live_event_rows_said_in_both_places_are_read(self):
+        set_path = self.unit('live')
+        package, skipped = self.live(set_path)
+        self.assertEqual(skipped, 3 * len(self.rows))
+        (package / 'marks.csv').unlink()                       # never opened
+        capture = ev.read_capture(package, None)
+        self.assertTrue(capture['complete'])
+        self.assertEqual((capture['event_rows'], capture['event_rows_skipped']), ('live', skipped))
+        self.assertNotIn('account_rows', capture)
+        self.assertNotIn('marks_seconds', capture)
+        self.assertEqual(ev.package_event_rows(package), ('live', skipped))
+        self.assertEqual(ev.package_marks_interval(package), (60, 0))   # the B60 claim is its own
+        export = ev.read_export(set_path)
+        self.assertEqual((export['problems'], export['evidence_end_source']), ([], 'capture'))
+        self.assertEqual(export['capture']['event_rows'], 'live')
+        self.assertEqual(ev.event_rows(dict(sampling=dict(eventRows='live', eventRowsSkipped=0)),
+                                       dict(event_rows='live', event_rows_skipped='0')), ('live', 0))
+
+    def test_live_event_rows_combine_with_hourly_marks_and_account_rows_omitted(self):
+        set_path = self.unit('all3')
+        package, omitted = self.omit(set_path)
+        _, hourly = self.hourly(set_path)
+        _, skipped = self.live(set_path)
+        self.assertEqual(skipped, 3 * omitted)
+        manifest = json.loads((package / 'manifest.json').read_text(encoding='utf-8'))
+        self.assertEqual(list(manifest['sampling'])[-6:], ['marksSeconds', 'marksFramesSkipped', 'eventRows', 'eventRowsSkipped',
+                                                           'accountRows', 'accountRowsOmitted'])
+        lines = (package / 'completion.csv').read_text(encoding='utf-8').splitlines()
+        self.assertEqual(lines[1:7], ['account_rows,omitted', 'account_rows_omitted,%d' % omitted, 'marks_seconds,3600',
+                                      'marks_frames_skipped,%d' % hourly, 'event_rows,live', 'event_rows_skipped,%d' % skipped])
+        capture = ev.read_capture(package, None)
+        self.assertEqual((capture['account_rows'], capture['account_rows_omitted'], capture['marks_seconds'], capture['marks_frames_skipped'],
+                          capture['event_rows'], capture['event_rows_skipped']), ('omitted', omitted, 3600, hourly, 'live', skipped))
+        # Each claim is checked on its own: a bad event-rows claim beside good B58 and B60 claims is refused, and the reverse.
+        self.edit(package / 'completion.csv', 'event_rows,live\n', 'event_rows,all\n')
+        with self.assertRaisesRegex(ValueError, 'Sequence package event rows: the manifest says'):
+            ev.read_capture(package, None)
+        self.assertEqual(ev.package_marks_interval(package), (3600, hourly))      # the marks claim alone still holds
+        self.edit(package / 'completion.csv', 'event_rows,all\n', 'event_rows,live\n')
+        self.edit(package / 'completion.csv', 'marks_seconds,3600\n', '')
+        with self.assertRaisesRegex(ValueError, 'Sequence package marks interval: the manifest says'):
+            ev.read_capture(package, None)
+        self.assertEqual(ev.package_event_rows(package), ('live', skipped))      # the event-rows claim alone still holds
+
+    def refused(self, mutate, pattern='Sequence package event rows: the manifest says'):
+        self.units += 1
+        set_path = self.unit('refused%d' % self.units)
+        package, skipped = self.live(set_path)
+        mutate(package, skipped)
+        with self.assertRaisesRegex(ValueError, pattern):
+            ev.read_capture(package, None)
+        with self.assertRaisesRegex(ValueError, pattern):
+            ev.package_event_rows(package)
+        export = ev.read_export(set_path)
+        self.assertIsNone(export['capture'])
+        self.assertRegex(export['problems'][0], '^Sequence package unreadable: ' + pattern)
+
+    def test_live_event_rows_said_in_one_place_only_are_refused(self):
+        def manifest_only(package, skipped):
+            self.edit(package / 'completion.csv', 'event_rows,live\nevent_rows_skipped,%d\n' % skipped, '')
+        def completion_only(package, skipped):
+            self.sampling(package, eventRows=None, eventRowsSkipped=None)
+        def count_in_manifest_only(package, skipped):
+            self.edit(package / 'completion.csv', 'event_rows_skipped,%d\n' % skipped, '')
+        def mode_in_completion_only(package, skipped):
+            self.sampling(package, eventRows=None)
+        for mutate in (manifest_only, completion_only, count_in_manifest_only, mode_in_completion_only):
+            with self.subTest(mutate.__name__):
+                self.refused(mutate)
+
+    def test_live_footers_beside_a_missing_manifest_are_refused_never_every_event_row(self):
+        # As B60's claim (Codex 7594005184, Claude-Mac 7594015076): a partial or copied package with completion.csv's live
+        # footers and no manifest.json must not read as an "all" capture. Both files are read before any default.
+        set_path = self.unit('nomanifest')
+        package, skipped = self.live(set_path)
+        (package / 'manifest.json').unlink()
+        self.assertIsNone(ev.read_capture(package, None))           # no manifest: read_capture reads no capture, as before
+        with self.assertRaisesRegex(ValueError, r'Sequence package event rows: the manifest says \{\} and completion.csv'):
+            ev.package_event_rows(package)
+        for line in ('event_rows,live\n', 'event_rows_skipped,%d\n' % skipped):
+            with self.subTest(left=line.strip()):
+                self.units += 1
+                one = self.unit('nomanifest%d' % self.units)
+                kept, count = self.live(one)
+                (kept / 'manifest.json').unlink()
+                other = 'event_rows_skipped,%d\n' % count if line.startswith('event_rows,') else 'event_rows,live\n'
+                self.edit(kept / 'completion.csv', other, '')
+                with self.assertRaisesRegex(ValueError, 'Sequence package event rows: the manifest says'):
+                    ev.package_event_rows(kept)
+        bare = self.package(self.unit('bare'))
+        (bare / 'manifest.json').unlink()
+        self.assertEqual(ev.package_event_rows(bare), ('all', 0))
+        (bare / 'completion.csv').unlink()
+        self.assertEqual(ev.package_event_rows(bare), ('all', 0))
+
+    def test_another_mode_or_count_is_refused(self):
+        sampling = lambda **change: (lambda package, skipped: self.sampling(package, **{k: (v(skipped) if callable(v) else v)
+                                                                                        for k, v in change.items()}))
+        completion = lambda old, new: (lambda package, skipped: self.edit(package / 'completion.csv', old, new))
+        cases = dict(manifest_all=sampling(eventRows='all'), manifest_capital=sampling(eventRows='Live'),
+                     manifest_padded=sampling(eventRows='live '), manifest_as_bool=sampling(eventRows=True),
+                     manifest_as_list=sampling(eventRows=['live']), count_as_text=sampling(eventRowsSkipped=lambda n: str(n)),
+                     count_negative=sampling(eventRowsSkipped=-1), count_as_bool=sampling(eventRowsSkipped=True),
+                     count_as_float=sampling(eventRowsSkipped=lambda n: float(n)),
+                     counts_disagree=sampling(eventRowsSkipped=lambda n: n + 1),
+                     completion_all=completion('event_rows,live', 'event_rows,all'),
+                     completion_capital=completion('event_rows,live', 'event_rows,LIVE'))
+        for name, mutate in cases.items():
+            with self.subTest(name):
+                self.refused(mutate)
+        # The default said out loud is refused too: the EA writes nothing at all.
+        said = (dict(sampling=dict(eventRows='all', eventRowsSkipped=0)), dict(event_rows='all', event_rows_skipped='0'))
+        with self.assertRaisesRegex(ValueError, 'Sequence package event rows'):
+            ev.event_rows(*said)
+        # A count that is not a whole number is refused even where both places spell it alike.
+        for count in (-1, True, '5', 5.0):
+            with self.subTest(count=count), self.assertRaisesRegex(ValueError, 'Sequence package event rows'):
+                ev.event_rows(dict(sampling=dict(eventRows='live', eventRowsSkipped=count)),
+                              dict(event_rows='live', event_rows_skipped=str(count)))
+        # The manifest's mode is read: a count in both places with the mode in completion.csv only is a one-sided claim.
+        with self.assertRaisesRegex(ValueError, 'Sequence package event rows'):
+            ev.event_rows(dict(sampling=dict(eventRowsSkipped=4)), dict(event_rows='live', event_rows_skipped='4'))
+
+    def test_an_incomplete_capture_keeps_its_own_reason(self):
+        set_path = self.unit('incomplete', complete=False)
+        package, _ = self.live(set_path)
+        self.edit(package / 'completion.csv', 'event_rows,live\n', '')
+        capture = ev.read_capture(package, None)
+        self.assertEqual((capture['complete'], capture['reason']), (False, '2000000 row resource limit exceeded'))
+        self.assertNotIn('event_rows', capture)
+
+
 class ScanTests(FixtureCase):
     def test_sources_of_every_shape(self):
         whole = ev.collect_sets([self.root])

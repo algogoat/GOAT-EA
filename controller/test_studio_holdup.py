@@ -24,7 +24,7 @@ from studio_research_queue import research_queue
 from studio_seed_slot import guard_active_seed
 from studio_trial_journal import journal
 import studio_tester_report as tr
-from test_studio_catchup_verdict import daily, hourly_marks, make_unit, omit_account_rows, trading
+from test_studio_catchup_verdict import daily, hourly_marks, live_event_rows, make_unit, omit_account_rows, trading
 from test_studio_heldout import NOW_AT, declaration, write_registry
 from test_studio_tester_report import fixture_text, schema_for, with_ea_init_enums
 
@@ -660,6 +660,8 @@ class HoldupTests(unittest.TestCase):
             rows['Sequence_Export_Account_Rows'] = inputs['Sequence_Export_Account_Rows']
         if 'Sequence_Export_Marks_Seconds' in inputs:    # B60: a capture with hourly marks ran its 3600
             rows['Sequence_Export_Marks_Seconds'] = inputs['Sequence_Export_Marks_Seconds']
+        if 'Sequence_Export_Event_Rows' in inputs:       # B61: a capture with live event rows ran its live
+            rows['Sequence_Export_Event_Rows'] = inputs['Sequence_Export_Event_Rows']
         rows.update(printed or {})
         text = fixture_text()
         original = [line for line in text.splitlines() if '<b>EA_Desc=' in line][0]
@@ -1003,7 +1005,7 @@ class HoldupTests(unittest.TestCase):
             with self.subTest(spec={key: spec[key] for key in spec if key.startswith('capture')}):
                 self.refused(self.plan(spec), r'HOLDUP_CAPTURE: Test 1: capture_account_rows applies only to a capture test \(capture: true\)')
         self.refused(self.plan(self.capture_spec(capture_account_row=False)),
-                     r'^Test 1 requires .*capture, capture_account_rows, chart_headless, capture_marks_seconds\)$')   # B60: its key last
+                     r'^Test 1 requires .*capture, capture_account_rows, chart_headless, capture_marks_seconds, capture_event_rows\)$')   # B60: its key last
         self.assertFalse(self.common('GOATSequencePending').exists() or self.starts or self.closes)
 
     def test_b58_an_ea_that_does_not_declare_the_input_is_refused_at_prepare(self):
@@ -1081,12 +1083,13 @@ class HoldupTests(unittest.TestCase):
                     self.assertEqual((caught.exception.code, caught.exception.fields['kind'], caught.exception.fields['unpinned_inputs']),
                                      (tr.PACKAGE_PREDATES_INPUT_PINNING, prefix, self.B58_PINS))
 
-    LATER_PINS = 'Sequence_Export_Account_Rows=true\r\nChart_Headless=false\r\nSequence_Export_Marks_Seconds=60\r\n'
+    LATER_PINS = ('Sequence_Export_Account_Rows=true\r\nChart_Headless=false\r\nSequence_Export_Marks_Seconds=60\r\n'
+                  'Sequence_Export_Event_Rows=all\r\n')   # B61: its pin last
 
     def as_prepared_by_the_base(self, batch_id, pins=LATER_PINS):
-        """The batch as 27cc1f0 prepared it: each member config without its two B58 pins and B60's (the last three
+        """The batch as 27cc1f0 prepared it: each member config without its two B58 pins, B60's and B61's (the last four
         [TesterInputs] lines this head adds), the hashes re-bound in the manifest and the state. B60: ``pins`` (the
-        config's last lines) strips fewer, e.g. B60's alone, as 6b49b6a prepared it."""
+        config's last lines) strips fewer, e.g. B60's and B61's, as 6b49b6a prepared it, or B61's alone, as ad315b9 did."""
         from studio_bridge import write_json
         root = self.runner.path(batch_id)
         manifest = read_json(root / 'manifest.json')
@@ -1260,7 +1263,7 @@ class HoldupTests(unittest.TestCase):
             with self.subTest(spec=sorted(spec)):
                 self.refused(self.plan(spec), r'HOLDUP_CHART_HEADLESS: Test 1: chart_headless applies only to a plain test')
         self.refused(self.plan(self.spec_for(chart_headles=True)),
-                     r'^Test 1 requires .*capture_account_rows, chart_headless, capture_marks_seconds\)$')   # B60: its key last
+                     r'^Test 1 requires .*capture_account_rows, chart_headless, capture_marks_seconds, capture_event_rows\)$')   # B60: its key last
         self.assertFalse(self.starts or self.closes)
 
     def test_b58_headless_an_ea_that_does_not_declare_the_input_is_refused_at_prepare(self):
@@ -1381,7 +1384,7 @@ class HoldupTests(unittest.TestCase):
             with self.subTest(spec={key: spec[key] for key in spec if key.startswith('capture')}):
                 self.refused(self.plan(spec), r'HOLDUP_CAPTURE: Test 1: capture_marks_seconds applies only to a capture test \(capture: true\)')
         self.refused(self.plan(self.capture_spec(capture_mark_seconds=3600)),
-                     r'^Test 1 requires .*capture, capture_account_rows, chart_headless, capture_marks_seconds\)$')
+                     r'^Test 1 requires .*capture, capture_account_rows, chart_headless, capture_marks_seconds, capture_event_rows\)$')
         self.assertFalse(self.common('GOATSequencePending').exists() or self.starts or self.closes)
 
     def test_b60_an_ea_that_does_not_declare_the_input_is_refused_at_prepare(self):
@@ -1475,12 +1478,13 @@ class HoldupTests(unittest.TestCase):
                 self.assertEqual(caught.exception.fields['unpinned_inputs'], names)
 
     def test_b60_a_batch_prepared_before_the_deploy_runs_on_b59_and_is_refused_on_b60(self):
-        """A batch prepared on B59 by 6b49b6a (every pin but B60's) starts and its member launches under this controller;
-        the same batch with B60 installed is refused before anything starts, naming B60's pin alone, still 'prepared'."""
+        """A batch prepared on B59 by 6b49b6a (every pin but B60's and B61's) starts and its member launches under this
+        controller; the same batch with B60 installed is refused before anything starts, naming B60's pin alone (B60 does not
+        declare B61's), still 'prepared'."""
         from studio_refusal import Refusal
         self.pin_build('V1.49-BETA17-59')
         self.runner.prepare('h1', self.plan())
-        member = self.as_prepared_by_the_base('h1', 'Sequence_Export_Marks_Seconds=60\r\n')['members'][0]
+        member = self.as_prepared_by_the_base('h1', 'Sequence_Export_Marks_Seconds=60\r\nSequence_Export_Event_Rows=all\r\n')['members'][0]
         self.pin_build(self.B60)
         with self.assertRaises(Refusal) as caught:
             self.runner.start('h1', 60)
@@ -1610,6 +1614,330 @@ class HoldupTests(unittest.TestCase):
             path.write_bytes(b'\xff\xfe' + text.replace(original, original + row).encode('utf-16-le'))
         self.plain_failed(native, r'MT5 ran input\(s\) the frozen SET does not set, not at their default: '
                           'Sequence_Export_Marks_Seconds ran 3600, default 60', self.spec_for())
+
+    # ---- B61: a capture with live event rows (Claude-Mac goatai#3136 7601056465) ------------------------------------------
+    # capture_event_rows "live" sets Sequence_Export_Event_Rows=live for that capture test only. The EA (B61 on) then writes an
+    # event frame's marks row only for a sequence live in it (logically active, holding lots, or starting or ending in that
+    # event) and says so in completion.csv and manifest.json, as test_studio_catchup_verdict's live_event_rows lays it out;
+    # every other file and every minute, tester_finished and deinit row are the default capture's.
+    B61 = 'V1.49-BETA17-61'
+    EVENTS_GATE = (r'capture_event_rows live needs an EA that declares Sequence_Export_Event_Rows \(build B61 or later\); '
+                   'the installed EA is ')
+    NOT_WRITTEN = 3 * UNIT_ROWS       # live_event_rows' count for ea_unit's capture
+
+    def test_b61_prepare_sets_the_input_live_for_that_test_only(self):
+        self.pin_build(self.B61)
+        original = self.source.read_bytes()
+        both = self.plan(self.capture_spec(), self.capture_spec(capture_event_rows='live'))
+        self.runner.prepare('h1', both)
+        self.runner.prepare('h2', self.plan(self.spec_for()))
+        default, live = self.member(0), self.member(1)
+        plain = read_json(self.runner.path('h2') / 'manifest.json')['members'][0]
+        self.assertNotEqual(default['member_id'], live['member_id'])          # its own test beside the default capture
+        self.assertEqual((live['capture']['inputs']['Sequence_Export_Event_Rows'], live['capture']['event_rows']), ('live', 'live'))
+        self.assertNotIn('Sequence_Export_Event_Rows', default['capture']['inputs'])
+        self.assertNotIn('event_rows', default['capture'])
+        # The startup config is the only place it is set: live for that test, the default's pin (all) for every other run.
+        for member, value in ((default, 'all'), (live, 'live'), (plain, 'all')):
+            with self.subTest(alias=member['alias']):
+                inputs = self.config_inputs(member)
+                self.assertEqual(inputs.count('\r\nSequence_Export_Event_Rows='), 1)
+                self.assertIn('\r\nSequence_Export_Event_Rows=%s\r\n' % value, inputs)
+                self.assertIn('\r\nSequence_Export_Marks_Seconds=60\r\n', inputs)
+                self.assertIn('\r\nSequence_Export_Account_Rows=true\r\n', inputs)
+                frozen = Path(member['set_path']).read_bytes().decode('utf-16')
+                self.assertEqual(frozen.replace('EA_Desc=' + member['alias'], 'EA_Desc=' + self.values['EA_Desc']), original.decode('utf-16'))
+        preview = self.runner.validate(both)['tests']
+        self.assertNotIn('event_rows', preview[0]['capture'])
+        self.assertEqual(preview[1]['capture']['event_rows'], 'live')
+        self.assertFalse(self.starts or self.closes or self.common('GOATSequencePending').exists())
+
+    def test_b61_capture_event_rows_all_is_the_default_capture(self):
+        self.runner.prepare('h1', self.plan(self.capture_spec()))
+        self.runner.prepare('h2', self.plan(self.capture_spec(capture_event_rows='all')))     # needs no build: any EA
+        default, same = self.member(), read_json(self.runner.path('h2') / 'manifest.json')['members'][0]
+        self.assertEqual(default['member_id'], same['member_id'])
+        self.assertEqual((sorted(default['capture']), sorted(default['capture']['inputs'])),
+                         (sorted(same['capture']), sorted(same['capture']['inputs'])))
+        self.assertNotIn('event_rows', same['capture'])
+        self.assertIn('\r\nSequence_Export_Event_Rows=all\r\n', self.config_inputs(same))
+        self.refused(self.plan(self.capture_spec(), self.capture_spec(capture_event_rows='all')), 'repeats another test')
+
+    def test_b61_refusals_happen_before_any_file(self):
+        self.pin_build(self.B61)
+        # The EA compares the text exactly, so only the two spellings are accepted: no case or space folding.
+        for bad in ('Live', 'LIVE', 'live ', ' live', 'All', 'ALL', '', 'none', 'event', 'sparse', True, False, 0, 1, None, [], {}, ['live']):
+            with self.subTest(value=bad):
+                self.refused(self.plan(self.capture_spec(capture_event_rows=bad)),
+                             'HOLDUP_CAPTURE: Test 1: capture_event_rows must be "all" or "live", not ')
+        for spec in (self.spec_for(capture_event_rows='live'), self.spec_for(capture=False, capture_event_rows='live'),
+                     self.spec_for(capture_event_rows='all'), self.spec_for(capture=False, capture_event_rows='all')):
+            with self.subTest(spec={key: spec[key] for key in spec if key.startswith('capture')}):
+                self.refused(self.plan(spec), r'HOLDUP_CAPTURE: Test 1: capture_event_rows applies only to a capture test \(capture: true\)')
+        self.refused(self.plan(self.capture_spec(capture_events_rows='live')),
+                     r'^Test 1 requires .*capture, capture_account_rows, chart_headless, capture_marks_seconds, capture_event_rows\)$')
+        self.assertFalse(self.common('GOATSequencePending').exists() or self.starts or self.closes)
+
+    def test_b61_an_ea_that_does_not_declare_the_input_is_refused_at_prepare(self):
+        live = self.plan(self.capture_spec(capture_event_rows='live'))
+        self.assertTrue(self.runner.validate(self.plan(self.capture_spec()))['valid'])      # a default capture never asks
+        self.refused(live, 'HOLDUP_CAPTURE: Test 1: ' + self.EVENTS_GATE + 'not a pinned GOAT build, so its inputs are not known$')
+        for build, accepted in (('V1.49-BETA17-57', False), (self.B58, False), (self.B60, False), (self.B61, True),
+                                ('V1.49-BETA17-62', True), ('V1.49-BETA17-6', False)):
+            with self.subTest(build=build):
+                self.pin_build(build)
+                if accepted:
+                    self.assertEqual(self.runner.validate(live)['tests'][0]['capture']['event_rows'], 'live')
+                else:
+                    self.refused(live, self.EVENTS_GATE + build + '$')
+
+    def test_b61_a_prepared_test_never_starts_after_the_ea_stops_declaring_the_input(self):
+        import studio_installed_build
+        self.pin_build(self.B61)
+        self.runner.prepare('h1', self.plan(self.capture_spec(capture_event_rows='live')))
+        studio_installed_build.PINNED_BUILDS[self.c.install['ea_sha256']] = self.B60      # rolled back since prepare
+        with self.assertRaisesRegex(ValueError, r'^HOLDUP_CAPTURE: H[0-9a-f]{16}_00001: ' + self.EVENTS_GATE
+                                    + 'V1.49-BETA17-60; nothing was started$'):
+            self.runner.start('h1', 60)
+        self.assertFalse(self.starts or self.common('GOATSequencePending').exists())
+
+    def test_b61_with_hourly_marks_and_account_rows_off_each_build_gate_holds_and_each_test_is_its_own(self):
+        every = self.capture_spec(capture_account_rows=False, capture_marks_seconds=3600, capture_event_rows='live')
+        self.pin_build(self.B60)              # declares the account-rows switch and the marks interval, not the event rows
+        self.refused(self.plan(every), 'HOLDUP_CAPTURE: Test 1: ' + self.EVENTS_GATE + self.B60 + '$')
+        self.pin_build(self.B58)              # declares the account-rows switch alone: the marks gate speaks first
+        self.refused(self.plan(every), 'HOLDUP_CAPTURE: Test 1: ' + self.MARKS_GATE + self.B58 + '$')
+        self.pin_build(self.B61)
+        self.runner.prepare('h1', self.plan(self.capture_spec(), self.capture_spec(capture_event_rows='live'),
+                                            self.capture_spec(capture_marks_seconds=3600),
+                                            self.capture_spec(capture_marks_seconds=3600, capture_event_rows='live'), every))
+        members = [self.member(index) for index in range(5)]
+        self.assertEqual(len({member['member_id'] for member in members}), 5)       # five tests, none sharing an identity
+        capture = members[4]['capture']
+        self.assertEqual((capture['account_rows'], capture['marks_seconds'], capture['event_rows']), ('omitted', 3600, 'live'))
+        names = ('Sequence_Export_Account_Rows', 'Sequence_Export_Marks_Seconds', 'Sequence_Export_Event_Rows')
+        self.assertEqual(tuple(capture['inputs'][name] for name in names), ('false', '3600', 'live'))
+        inputs = self.config_inputs(members[4])
+        for name, value in zip(names, ('false', '3600', 'live')):
+            self.assertEqual(inputs.count('\r\n' + name + '='), 1)
+            self.assertIn('\r\n%s=%s\r\n' % (name, value), inputs)
+
+    # B61 under the P1-1 rule: Sequence_Export_Event_Rows is the next pin added since the pins shipped, so every package
+    # prepared before this controller (ad315b9) lacks it. Where the installed EA does not declare it (a pinned build before
+    # B61) nothing can be inherited and the package keeps running; from B61 on, and wherever the installed build cannot be
+    # stated, it is refused naming that pin alone. A package from before the B60 deploy (6b49b6a), or before every later pin
+    # (27cc1f0), is refused naming exactly the pins the installed EA declares.
+    B61_PINS = ['Sequence_Export_Event_Rows']
+    B61_BASE_BUILDS = ((None, False), ('V1.49-BETA17-57', True), (B58, True), ('V1.49-BETA17-59', True), (B60, True),
+                       (B61, False), ('V1.49-BETA17-62', False))      # (installed build, a package prepared by ad315b9 runs)
+
+    def test_b61_a_package_prepared_before_the_pin_is_refused_only_where_the_ea_declares_the_input(self):
+        from studio_refusal import Refusal
+        from studio_seed import SeedRunner
+        configs = self.base_and_head_configs(self.B61_PINS)
+        for build, base_runs in self.B61_BASE_BUILDS:
+            if build:
+                self.pin_build(build)
+            for cls, prefix in ((SeedRunner, 'seed'), (studio_catchup.CatchupRunner, 'catchup'), (HoldupRunner, 'holdup')):
+                with self.subTest(build=build, runner=prefix):
+                    self.assertIsNone(self.verify_prepared(cls, prefix, configs['head']))
+                    if base_runs:
+                        self.assertIsNone(self.verify_prepared(cls, prefix, configs['base']))
+                        continue
+                    with self.assertRaises(Refusal) as caught:
+                        self.verify_prepared(cls, prefix, configs['base'])
+                    self.assertEqual((caught.exception.code, caught.exception.fields['kind'], caught.exception.fields['unpinned_inputs']),
+                                     (tr.PACKAGE_PREDATES_INPUT_PINNING, prefix, self.B61_PINS))
+
+    def b61_older_package_names(self, dropped, expected):
+        from studio_refusal import Refusal
+        configs = self.base_and_head_configs(dropped)
+        for build, names in expected:
+            if build:
+                self.pin_build(build)
+            with self.subTest(build=build):
+                self.assertIsNone(self.verify_prepared(HoldupRunner, 'holdup', configs['head']))
+                if names is None:
+                    self.assertIsNone(self.verify_prepared(HoldupRunner, 'holdup', configs['base']))
+                    continue
+                with self.assertRaises(Refusal) as caught:
+                    self.verify_prepared(HoldupRunner, 'holdup', configs['base'])
+                self.assertEqual(caught.exception.fields['unpinned_inputs'], names)
+
+    def test_b61_a_package_from_before_the_b60_deploy_names_the_pins_the_installed_ea_declares(self):
+        both = sorted(self.B60_PINS + self.B61_PINS)
+        self.b61_older_package_names(self.B60_PINS + self.B61_PINS, ((None, both), (self.B58, None), ('V1.49-BETA17-59', None),
+                                                                     (self.B60, self.B60_PINS), (self.B61, both)))
+
+    def test_b61_a_package_from_before_every_later_pin_names_the_pins_the_installed_ea_declares(self):
+        every = sorted(self.B58_PINS + self.B60_PINS + self.B61_PINS)
+        self.b61_older_package_names(self.B58_PINS + self.B60_PINS + self.B61_PINS,
+                                     ((None, every), ('V1.49-BETA17-57', None), (self.B58, self.B58_PINS),
+                                      (self.B60, sorted(self.B58_PINS + self.B60_PINS)), (self.B61, every)))
+
+    def test_b61_a_batch_prepared_before_the_deploy_runs_on_b60_and_is_refused_on_b61(self):
+        """A batch prepared on B60 by ad315b9 (every pin but B61's) starts and its member launches under this controller;
+        the same batch with B61 installed is refused before anything starts, naming B61's pin alone, still 'prepared'."""
+        from studio_refusal import Refusal
+        self.pin_build(self.B60)
+        self.runner.prepare('h1', self.plan())
+        member = self.as_prepared_by_the_base('h1', 'Sequence_Export_Event_Rows=all\r\n')['members'][0]
+        self.pin_build(self.B61)
+        with self.assertRaises(Refusal) as caught:
+            self.runner.start('h1', 60)
+        self.assertEqual((caught.exception.code, caught.exception.fields['unpinned_inputs']),
+                         (tr.PACKAGE_PREDATES_INPUT_PINNING, self.B61_PINS))
+        self.assertEqual((self.starts, self.closes, self.runner.status('h1')['status']), ([], [], 'prepared'))
+        self.pin_build(self.B60)
+        self.auto = True
+        state = self.runner.start('h1', 60)
+        self.assertEqual((state['status'], self.starts), ('completed', [member['config_path']]))
+        config = Path(member['config_path']).read_bytes().decode('utf-16')
+        self.assertNotIn('Sequence_Export_Event_Rows', config)
+        self.assertIn('\r\nSequence_Export_Marks_Seconds=60\r\n', config)
+        result = read_json(state['members'][0]['result']['path'])
+        self.assertEqual((result['status'], result['identity']['installed_build_id']), ('verified_holdup_test', self.B60))
+        self.assertTrue(all(result['checks'].values()))
+
+    def test_b61_a_capture_with_live_event_rows_is_kept_and_says_so(self):
+        self.pin_build(self.B61)
+        skipped = []
+        self.native_run = self.captures(after=lambda member, unit: skipped.append(live_event_rows(unit)[1]))
+        state = self.run_plan(self.plan(self.capture_spec(capture_event_rows='live')))
+        self.assertEqual((state['status'], len(self.starts)), ('completed', 1))
+        member, result = self.member(), read_json(state['members'][0]['result']['path'])
+        self.assertEqual(result['status'], 'verified_holdup_test')
+        self.assertTrue(all(result['checks'].values()))
+        self.assertEqual(result['checks']['inputs_checked'], len(self.values) + 6)    # the five capture inputs and this one
+        kept = result['capture']
+        self.assertEqual(skipped, [self.NOT_WRITTEN])
+        self.assertEqual((kept['event_rows'], kept['event_rows_skipped'], kept['deal_rows']), ('live', self.NOT_WRITTEN, self.UNIT_DEALS))
+        for key in ('account_rows', 'marks_seconds', 'marks_frames_skipped'):
+            self.assertNotIn(key, kept)
+        self.assertEqual((result['summary']['capture']['event_rows'], result['identity']['installed_build_id']), ('live', self.B61))
+        self.assertNotIn('marks_seconds', result['summary']['capture'])
+        self.assertIn('Sequence capture %s: %d deal row(s) in 1 sequence(s); event rows written for live sequences only, as the test '
+                      'asked (%d row(s) not written).' % (member['capture']['capture_id'], self.UNIT_DEALS, self.NOT_WRITTEN),
+                      result['summary']['plain'])
+        self.assertEqual(self.runner.report('h1')['members'][0]['status'], 'completed')
+
+    def test_b61_a_default_capture_keeps_its_result_unchanged(self):
+        self.pin_build(self.B61)
+        self.native_run = self.captures()
+        result = read_json(self.run_plan(self.plan(self.capture_spec()))['members'][0]['result']['path'])
+        self.assertEqual(result['status'], 'verified_holdup_test')
+        self.assertEqual(result['checks']['inputs_checked'], len(self.values) + 5)    # the five capture inputs alone
+        for key in ('event_rows', 'event_rows_skipped'):
+            self.assertNotIn(key, result['capture'])
+            self.assertNotIn(key, result['summary']['capture'])
+        self.assertNotIn('event rows', result['summary']['plain'])
+
+    def test_b61_a_capture_with_every_switch_is_kept_and_says_all_three(self):
+        self.pin_build(self.B61)
+        said = []
+
+        def every(member, unit):
+            omitted = omit_account_rows(unit)[1]
+            hourly = hourly_marks(unit)[1]
+            said.append((omitted, hourly, live_event_rows(unit)[1]))
+        self.native_run = self.captures(after=every)
+        state = self.run_plan(self.plan(self.capture_spec(capture_account_rows=False, capture_marks_seconds=3600,
+                                                          capture_event_rows='live')))
+        self.assertEqual((state['status'], len(self.starts)), ('completed', 1))
+        member, result = self.member(), read_json(state['members'][0]['result']['path'])
+        self.assertEqual(result['status'], 'verified_holdup_test')
+        self.assertTrue(all(result['checks'].values()))
+        self.assertEqual(result['checks']['inputs_checked'], len(self.values) + 8)    # the five capture inputs and these three
+        kept = result['capture']
+        self.assertEqual(said, [(self.UNIT_ROWS, self.SKIPPED, self.NOT_WRITTEN)])
+        self.assertEqual((kept['account_rows'], kept['account_rows_omitted'], kept['marks_seconds'], kept['marks_frames_skipped'],
+                          kept['event_rows'], kept['event_rows_skipped']),
+                         ('omitted', self.UNIT_ROWS, 3600, self.SKIPPED, 'live', self.NOT_WRITTEN))
+        self.assertEqual(tuple(result['summary']['capture'][key] for key in ('account_rows', 'marks_seconds', 'event_rows')),
+                         ('omitted', 3600, 'live'))
+        self.assertIn('Sequence capture %s: %d deal row(s) in 1 sequence(s); account rows not written, as the test asked (%d omitted); '
+                      'marks written hourly, as the test asked (%d minute frame(s) skipped); event rows written for live sequences '
+                      'only, as the test asked (%d row(s) not written).'
+                      % (member['capture']['capture_id'], self.UNIT_DEALS, self.UNIT_ROWS, self.SKIPPED, self.NOT_WRITTEN),
+                      result['summary']['plain'])
+        manifest = read_json(Path(kept['manifest_path']))       # laid out as the EA writes it: marks, then event rows, then account rows
+        self.assertEqual(list(manifest['sampling'])[-6:], ['marksSeconds', 'marksFramesSkipped', 'eventRows', 'eventRowsSkipped',
+                                                           'accountRows', 'accountRowsOmitted'])
+
+    def live_in_one_place(self, member, unit):
+        """The package says its event rows are live in its manifest only: completion.csv lost its two footers."""
+        package, _ = live_event_rows(unit)
+        completion = package / 'completion.csv'
+        completion.write_text(''.join(line + '\n' for line in completion.read_text(encoding='utf-8').splitlines()
+                                      if not line.startswith('event_rows')), encoding='utf-8')
+
+    @staticmethod
+    def live_counts_disagree(member, unit):
+        """The two places say live with different counts of rows not written."""
+        package, skipped = live_event_rows(unit)
+        completion = package / 'completion.csv'
+        completion.write_text(completion.read_text(encoding='utf-8').replace('event_rows_skipped,%d\n' % skipped,
+                                                                             'event_rows_skipped,%d\n' % (skipped + 1)), encoding='utf-8')
+
+    def test_b61_a_test_asking_for_live_event_rows_whose_capture_wrote_every_row_fails_closed(self):
+        self.pin_build(self.B61)
+        self.failed_capture(self.captures(), r'HOLDUP_CAPTURE: the test asked for a capture with live event rows \(capture_event_rows '
+                            r'live\), but the capture does not say it wrote them live', spec=self.capture_spec(capture_event_rows='live'))
+
+    UNREADABLE_EVENTS = (r'the sequence capture is missing or belongs to another attempt \(Sequence package unreadable: Sequence '
+                         r'package event rows: the manifest says')
+
+    def test_b61_live_event_rows_said_in_one_place_only_fail_closed(self):
+        self.pin_build(self.B61)
+        self.failed_capture(self.captures(after=self.live_in_one_place), self.UNREADABLE_EVENTS,
+                            spec=self.capture_spec(capture_event_rows='live'))
+
+    def test_b61_live_event_rows_whose_counts_disagree_fail_closed(self):
+        self.pin_build(self.B61)
+        self.failed_capture(self.captures(after=self.live_counts_disagree), self.UNREADABLE_EVENTS,
+                            spec=self.capture_spec(capture_event_rows='live'))
+
+    def test_b61_a_default_capture_that_wrote_live_event_rows_fails_closed(self):
+        self.failed_capture(self.captures(after=lambda member, unit: live_event_rows(unit)),
+                            r'HOLDUP_CAPTURE: the capture says it wrote only its live event rows \(event_rows live\), but the test '
+                            'did not ask for that')
+
+    def test_b61_a_capture_with_hourly_marks_whose_package_also_says_live_fails_closed(self):
+        # The claim is per switch: a package saying more than the test asked for fails, even beside a switch it did ask for.
+        self.pin_build(self.B61)
+        self.failed_capture(self.captures(after=lambda member, unit: (hourly_marks(unit), live_event_rows(unit))),
+                            r'HOLDUP_CAPTURE: the capture says it wrote only its live event rows \(event_rows live\), but the test '
+                            'did not ask for that', spec=self.capture_spec(capture_marks_seconds=3600))
+
+    def test_b61_a_report_without_the_input_fails_closed(self):
+        self.pin_build(self.B61)
+        self.failed_capture(self.captures(printed=dict(Sequence_Export_Event_Rows=None), after=lambda member, unit: live_event_rows(unit)),
+                            r'the report does not list frozen input\(s\) Sequence_Export_Event_Rows',
+                            spec=self.capture_spec(capture_event_rows='live'))
+
+    def test_b61_a_report_that_ran_every_event_row_fails_closed(self):
+        self.pin_build(self.B61)
+        self.failed_capture(self.captures(printed=dict(Sequence_Export_Event_Rows='all'), after=lambda member, unit: live_event_rows(unit)),
+                            'MT5 ran different inputs than the frozen SET: Sequence_Export_Event_Rows frozen live, ran all',
+                            spec=self.capture_spec(capture_event_rows='live'))
+
+    def test_b61_a_default_capture_whose_report_ran_live_event_rows_fails_closed(self):
+        # The pin (all) is what every other run gets; a report showing live (an inherited value) is refused.
+        self.failed_capture(self.captures(printed=dict(Sequence_Export_Event_Rows='live')),
+                            r'MT5 ran input\(s\) the frozen SET does not set, not at their default: Sequence_Export_Event_Rows ran live, '
+                            'default all')
+
+    def test_b61_a_plain_test_whose_report_ran_live_event_rows_fails_closed(self):
+        def native(index):
+            self.mt5_writes_report(index)
+            path = self.report_path(self.member(index))
+            text = path.read_bytes()[2:].decode('utf-16-le')
+            original = [line for line in text.splitlines() if '<b>EA_Desc=' in line][0]
+            row = ('\r\n   </tr>\r\n   <tr align="right">\r\n      <td nowrap colspan="3"></td>\r\n'
+                   '      <td nowrap colspan="10" align="left"><b>Sequence_Export_Event_Rows=live</b></td>')
+            path.write_bytes(b'\xff\xfe' + text.replace(original, original + row).encode('utf-16-le'))
+        self.plain_failed(native, r'MT5 ran input\(s\) the frozen SET does not set, not at their default: '
+                          'Sequence_Export_Event_Rows ran live, default all', self.spec_for())
 
 
 if __name__ == '__main__':

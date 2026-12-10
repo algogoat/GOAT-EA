@@ -416,7 +416,7 @@ early, for example at the EA's 2,000,000-row cap). Both stay `requalify`.
 
 | Rule | Must hold (re-test vs original) |
 |---|---|
-| `capture` | orders.csv, deals.csv, marks.csv and account.csv of a complete sequence capture on both runs; an account.csv with no row counts as missing (B58: a capture run with `Sequence_Export_Account_Rows=false` writes its header only); so does a marks.csv of hourly marks (B60: a capture run with `Sequence_Export_Marks_Seconds=3600`, as its manifest and completion.csv say) |
+| `capture` | orders.csv, deals.csv, marks.csv and account.csv of a complete sequence capture on both runs; an account.csv with no row counts as missing (B58: a capture run with `Sequence_Export_Account_Rows=false` writes its header only); so does a marks.csv of hourly marks (B60: a capture run with `Sequence_Export_Marks_Seconds=3600`, as its manifest and completion.csv say), and one of live event rows only (B61: a capture run with `Sequence_Export_Event_Rows=live`, as its manifest and completion.csv say) |
 | `orders` | every order identical, in every column except the capture's `ordinal` (a row counter shared by all capture files) |
 | `deals` | every deal identical on time, type, entry, lots, price **and profit**; magic (run-local) is ignored, swap is judged below |
 | `swap` | \|Δ total swap\| ≤ max(0.025% of the tester **deposit**, 2% of the **original's** \|net P/L\| over the span), i.e. $25 on 100k; the deposit is the one the identity check compares (unknown: not measured); total swap = realized swap + floating swap of positions still open (marks.csv) |
@@ -446,7 +446,13 @@ sequence's latest mark before it, and the equity rule looks the swap up at a row
 rows. So a run whose capture wrote its marks hourly (B60: `Sequence_Export_Marks_Seconds=3600`, the minute frame
 written on hour ends only, a floating swap up to 59 minutes stale) has its marks.csv never read: the capture
 rule fails and swap, balance and equity are not measured, each naming the hourly marks. An exact reproduction
-reads no marks, so it stays comparable.
+reads no marks, so it stays comparable. The same holds for a run whose capture wrote live event rows only (B61:
+`Sequence_Export_Event_Rows=live`, Claude-Mac goatai#3136 7601056465: an event frame writes a row only for a
+sequence logically active, holding lots, or starting or ending in that event; every row not written keeps its
+ordinal). Its latest mark before a cut should equal what every event row would give, the ended sequence's row at
+its ending event being the carry row, but until gate 5 on T3 proves that equality its marks.csv is never read here:
+the capture rule fails and swap, balance and equity are not measured, each naming the live event rows (named after
+the hourly marks when a run has both). Catch-ups and exports pin `all`.
 
 **Review flag** (Claude-Mac APPROVE, goatai#1885 6010080246): a re-based re-test whose |final balance
 delta| > 5% of |original net profit| carries `tickHistoryDrift.reviewFlag: true` and a `reviewReason`. A

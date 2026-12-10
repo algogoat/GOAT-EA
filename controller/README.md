@@ -618,8 +618,8 @@ MT5 `ToDate` is exclusive, so evidence ending on day D tests with `ToDate` D+1.
   [--evidence-end auto|date] [--include-below-threshold]` reads every kept export
   (SET header windows, equity CSV, `.goatseq` manifest; `account.csv` only when
   the package says its rows were omitted, B58, and then only its first 4 KiB; a
-  package's hourly-marks claim, B60, from its manifest and `completion.csv`, never
-  `marks.csv`) and
+  package's hourly-marks claim, B60, and its live-event-rows claim, B61, from its
+  manifest and `completion.csv`, never `marks.csv`) and
   classifies it against the target: `behind` (needs catch-up), `current`, `ahead`
   (already ends later; clip it to the shared end, no re-test), `caught_up` (a
   retained catch-up version already ends there) or `ineligible` with reasons

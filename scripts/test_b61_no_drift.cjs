@@ -45,7 +45,12 @@ for(const [f,h] of Object.entries(b60.sources)) assert.equal(sha(checkedOut(f,gi
 assert.equal(b60.build_id+' '+b60.build_marker,'V1.49-BETA17-60 B60');
 assert.equal(JSON.parse(bom(read('candidate-builds/beta17-B60/compile-receipt.json').toString('utf8'))).source_head,B60_SOURCE,'B60 was compiled from '+B60_SOURCE.slice(0,8));
 assert.deepEqual(JSON.parse(bom(read('candidate-builds/beta17-B60/identity.json').toString('utf8'))),b60,'B60\'s identity file is unchanged');
-assert.ok(!fs.existsSync(path.join(ROOT,'candidate-builds','beta17-B61')),'no B61 candidate folder: B61 is not compiled here');
+// The B61 candidate folder, added after the one compile as B60's was (ed63479): B61 built on B60's compiled commit.
+if(fs.existsSync(path.join(ROOT,'candidate-builds','beta17-B61'))){
+ const b61=JSON.parse(bom(read('candidate-builds/beta17-B61/identity.json').toString('utf8')));
+ assert.equal(b61.build_id+' '+b61.build_marker,'V1.49-BETA17-61 B61');
+ assert.equal(b61.source_base,B60_SOURCE,'B61 is built on B60\'s compiled commit');
+}
 checks++;
 
 // 2. The compile closure: B60's files plus ADDED, nothing else.

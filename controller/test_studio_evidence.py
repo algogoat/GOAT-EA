@@ -526,6 +526,44 @@ class EventRowsTests(unittest.TestCase):
         self.assertIsNone(export['capture'])
         self.assertRegex(export['problems'][0], '^Sequence package unreadable: ' + pattern)
 
+    def test_codex_7605447059_a_repeated_event_rows_key_is_refused_not_read_as_its_last_value(self):
+        # Codex goatai#3136 7605447059's case: completion.csv says all then live, and 99 then the true count, beside a
+        # manifest that says live with the true count; read as each key's last value it would pass as ('live', n).
+        def contradictory(package, skipped):
+            self.edit(package / 'completion.csv', 'event_rows,live\nevent_rows_skipped,%d\n' % skipped,
+                      'event_rows,all\nevent_rows_skipped,99\nevent_rows,live\nevent_rows_skipped,%d\n' % skipped)
+        def one_key_twice_same_value(package, skipped):
+            self.edit(package / 'completion.csv', 'event_rows,live\n', 'event_rows,live\nevent_rows,live\n')
+        def count_twice(package, skipped):
+            self.edit(package / 'completion.csv', 'event_rows_skipped,%d\n' % skipped,
+                      'event_rows_skipped,%d\nevent_rows_skipped,%d\n' % (skipped + 1, skipped))
+        for mutate, keys in ((contradictory, 'event_rows, event_rows_skipped'), (one_key_twice_same_value, 'event_rows'),
+                             (count_twice, 'event_rows_skipped')):
+            self.refused(mutate, 'Sequence package event rows: completion.csv states %s more than once' % keys)
+        with self.assertRaisesRegex(ValueError, 'completion.csv states event_rows more than once'):
+            completion = ev._KeyValues(event_rows='live', event_rows_skipped='7')
+            completion.repeated = frozenset({'event_rows'})
+            ev.event_rows(dict(sampling=dict(eventRows='live', eventRowsSkipped=7)), completion)
+        self.assertEqual(ev.event_rows(dict(sampling=dict(eventRows='live', eventRowsSkipped=7)),
+                                       dict(event_rows='live', event_rows_skipped='7')), ('live', 7))   # a plain dict: no repeats
+
+    def test_codex_7605447059_the_b58_and_b60_claims_refuse_a_repeated_key_too(self):
+        set_path = self.unit('every-claim-twice')
+        package, omitted = self.omit(set_path)
+        _, hourly = self.hourly(set_path)
+        _, skipped = self.live(set_path)
+        self.assertEqual(ev.read_capture(package, None)['event_rows'], 'live')
+        for line, claim in (('marks_frames_skipped,%d\n' % hourly, 'marks interval'), ('account_rows,omitted\n', 'account rows')):
+            self.edit(package / 'completion.csv', line, line + line)
+            with self.assertRaisesRegex(ValueError, 'Sequence package %s: completion.csv states %s more than once'
+                                        % (claim, line.split(',')[0])):
+                ev.read_capture(package, None)
+            self.edit(package / 'completion.csv', line + line, line)
+        self.assertEqual(ev.read_capture(package, None)['event_rows_skipped'], skipped)
+        footer = (package / 'completion.csv').read_text(encoding='utf-8')   # another key repeating is no claim's business
+        (package / 'completion.csv').write_text(footer + 'note,a\nnote,b\n', encoding='utf-8')
+        self.assertEqual(ev.read_capture(package, None)['account_rows_omitted'], omitted)
+
     def test_live_event_rows_said_in_one_place_only_are_refused(self):
         def manifest_only(package, skipped):
             self.edit(package / 'completion.csv', 'event_rows,live\nevent_rows_skipped,%d\n' % skipped, '')

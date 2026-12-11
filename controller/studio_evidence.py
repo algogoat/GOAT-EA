@@ -125,13 +125,31 @@ def read_ini(path, limit=64 * 1024):
     return values
 
 
+class _KeyValues(dict):
+    """A key,value file's rows (the last value of each key, as before), and ``repeated``: every key written more than once.
+    B61 (Codex goatai#3136 7605447059): a claim reader (account_rows, marks_interval, event_rows) refuses a claim key that
+    repeats, rather than reading its last value: two contradictory lines could otherwise pass the two-source check."""
+    repeated = frozenset()
+
+
 def _key_values(path, limit=64 * 1024):
-    rows = {}
+    rows, repeated = _KeyValues(), set()
     for line in _read(path, limit).decode('utf-8-sig').splitlines()[1:]:
         if ',' in line:
             key, value = line.split(',', 1)
+            if key in rows:
+                repeated.add(key)
             rows[key] = value
+    rows.repeated = frozenset(repeated)
     return rows
+
+
+def _stated_once(completion, keys, claim):
+    """Fails closed (ValueError) when completion.csv states one of a claim's keys more than once (Codex 7605447059)."""
+    twice = sorted(set(getattr(completion, 'repeated', ())) & set(keys))
+    if twice:
+        raise ValueError('Sequence package %s: completion.csv states %s more than once; a capture states each claim once'
+                         % (claim, ', '.join(twice)))
 
 
 def unit_paths(set_path):
@@ -266,8 +284,9 @@ def account_rows(folder, manifest, completion):
     """B58: (state, omitted count) of a package's account rows. ('written', None) when the package does not say they were
     omitted; ('omitted', n) when its manifest and completion.csv both say so with the same count and its account.csv is
     the EA's header alone. Fails closed (ValueError): an omission said in one place only, with another word or count, or
-    beside an account.csv that is missing or holds rows. A package that says nothing is not opened here: a reader that
+    beside an account.csv that is missing or holds rows; a footer key stated twice (Codex 7605447059). A package that says nothing is not opened here: a reader that
     needs the rows checks account.csv itself (account_csv_rows; studio_holdup, studio_catchup_rebase)."""
+    _stated_once(completion, ('account_rows', 'account_rows_omitted'), 'account rows')
     sampling = manifest.get('sampling') if isinstance(manifest.get('sampling'), dict) else {}
     said = {key: sampling[key] for key in ('accountRows', 'accountRowsOmitted') if key in sampling}
     footers = {key: completion[key] for key in ('account_rows', 'account_rows_omitted') if key in completion}
@@ -292,7 +311,8 @@ def marks_interval(manifest, completion):
     """B60: (seconds, frames skipped) of a package's periodic marks. (60, 0) when the package says nothing; (3600, n) when
     its manifest and completion.csv both say 3600 with the same count. Fails closed (ValueError): an interval said in one
     place only, another interval (60 included: the EA writes nothing at its default), or a count that is not a whole
-    number or differs between the two. Reads no capture file."""
+    number or differs between the two; a footer key stated twice (Codex 7605447059). Reads no capture file."""
+    _stated_once(completion, ('marks_seconds', 'marks_frames_skipped'), 'marks interval')
     sampling = manifest.get('sampling') if isinstance(manifest.get('sampling'), dict) else {}
     said = {key: sampling[key] for key in ('marksSeconds', 'marksFramesSkipped') if key in sampling}
     footers = {key: completion[key] for key in ('marks_seconds', 'marks_frames_skipped') if key in completion}
@@ -327,7 +347,9 @@ def event_rows(manifest, completion):
     """B61: (mode, rows skipped) of a package's event-frame marks rows. ('all', 0) when the package says nothing; ('live', n)
     when its manifest and completion.csv both say live with the same count. Fails closed (ValueError): a mode said in one
     place only, another mode ("all" included: the EA writes nothing at its default), or a count that is not a whole number
-    or differs between the two. Reads no capture file."""
+    or differs between the two; a footer key stated twice, even with one value (Codex goatai#3136 7605447059: repeated
+    contradictory lines were read as their last value). Reads no capture file."""
+    _stated_once(completion, ('event_rows', 'event_rows_skipped'), 'event rows')
     sampling = manifest.get('sampling') if isinstance(manifest.get('sampling'), dict) else {}
     said = {key: sampling[key] for key in ('eventRows', 'eventRowsSkipped') if key in sampling}
     footers = {key: completion[key] for key in ('event_rows', 'event_rows_skipped') if key in completion}

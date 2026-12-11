@@ -1897,6 +1897,23 @@ class HoldupTests(unittest.TestCase):
         self.failed_capture(self.captures(after=self.live_counts_disagree), self.UNREADABLE_EVENTS,
                             spec=self.capture_spec(capture_event_rows='live'))
 
+    @staticmethod
+    def live_keys_repeated(member, unit):
+        """Codex goatai#3136 7605447059: completion.csv says all then live, and 99 then the true count, beside a manifest
+        that says live with the true count (each key's last value would agree with the manifest)."""
+        package, skipped = live_event_rows(unit)
+        completion = package / 'completion.csv'
+        completion.write_text(completion.read_text(encoding='utf-8').replace(
+            'event_rows,live\nevent_rows_skipped,%d\n' % skipped,
+            'event_rows,all\nevent_rows_skipped,99\nevent_rows,live\nevent_rows_skipped,%d\n' % skipped), encoding='utf-8')
+
+    def test_b61_repeated_contradictory_event_rows_keys_fail_closed_end_to_end(self):
+        self.pin_build(self.B61)
+        self.failed_capture(self.captures(after=self.live_keys_repeated),
+                            r'the sequence capture is missing or belongs to another attempt \(Sequence package unreadable: Sequence '
+                            r'package event rows: completion.csv states event_rows, event_rows_skipped more than once',
+                            spec=self.capture_spec(capture_event_rows='live'))
+
     def test_b61_a_default_capture_that_wrote_live_event_rows_fails_closed(self):
         self.failed_capture(self.captures(after=lambda member, unit: live_event_rows(unit)),
                             r'HOLDUP_CAPTURE: the capture says it wrote only its live event rows \(event_rows live\), but the test '

@@ -53,6 +53,14 @@ capture whose package says its marks are hourly (Sequence_Export_Marks_Seconds=3
 its manifest and completion.csv, studio_evidence.package_marks_interval) fails the capture rule, and the swap,
 balance and equity rules are not measured, named as such; an exact reproduction (deals and the equity CSV)
 does not read marks and is unchanged.
+B61: the same for a capture whose package says its event rows are live (Sequence_Export_Event_Rows=live,
+``EVENT_ROWS_LIVE``; read from its manifest and completion.csv, studio_evidence.package_event_rows): its marks.csv
+is never read. The swap reads take each sequence's swap only where it changes (``read_marks``), and a sequence
+left out of an event frame is one whose swap cannot change there in a complete capture, so the reads should agree
+with an "all" capture's; but that equality is gate 5's to prove on the native tester (Claude-Mac goatai#3136
+7601056465), not this reader's to assume. Until it is proven, the capture rule fails and the swap, balance and
+equity rules are not measured, named as such; an exact reproduction reads no marks and is unchanged. (Catch-up
+and export captures pin all; only a hold-up capture can ask for live.)
 
 The original span is [original start, cut) where cut is the original's last equity minute: the original
 force-closed its positions there, so that minute is excluded from both runs, as in ``reproduction``.
@@ -114,6 +122,10 @@ NO_ACCOUNT_ROWS = 'account.csv holds no account rows'
 # says so) writes its minute marks and account rows on hour ends only; the swap and money rules need the minute grid, so its
 # marks are not read and those rules are not measured.
 MARKS_HOURLY = 'marks.csv holds hourly marks, not minute marks (Sequence_Export_Marks_Seconds=3600)'
+# B61 (Claude-Mac goatai#3136 7601056465): a capture run with Sequence_Export_Event_Rows=live (its package says so) writes an
+# event frame's marks row only for the sequences live in it; until gate 5 proves its swap reads equal an "all" capture's,
+# its marks are not read and the swap and money rules are not measured.
+EVENT_ROWS_LIVE = 'marks.csv holds live event rows only, not every event row (Sequence_Export_Event_Rows=live)'
 
 
 def _dec(value):
@@ -351,8 +363,8 @@ def behaviour_check(original, retest, cut_msc, *, deposit=None):
             first=None if ok else dict(original=_num(swap['original']), retest=_num(swap['retest']), delta=_num(delta), bound=_num(bound)),
             original=_num(swap['original']), retest=_num(swap['retest']), delta=_num(delta), limit=_num(bound)))
     else:
-        why = next((m for m in missing if m.endswith(MARKS_HOURLY)), 'marks.csv missing') if swap['delta'] is None \
-            else 'deposit or the original net P/L unknown'   # B60: hourly marks are named as such
+        why = next((m for m in missing if m.endswith((MARKS_HOURLY, EVENT_ROWS_LIVE))), 'marks.csv missing') if swap['delta'] is None \
+            else 'deposit or the original net P/L unknown'   # B60: hourly marks are named as such; B61: and live event rows
         rules.append(_rule('swap', False, 'not measured (%s)' % why, first=dict(reason='not measured: ' + why,
                                                                                deposit=_num(swap['deposit']), delta=_num(swap['delta']))))
     # balance and equity, on the capture's account rows
@@ -382,8 +394,8 @@ def behaviour_check(original, retest, cut_msc, *, deposit=None):
         why = '%s missing' % ('account.csv' if marks else 'marks.csv')
         if marks:   # B58: rows omitted by the capture, or none, are named as such
             why = next((m for m in missing if m.endswith((ROWS_OMITTED, NO_ACCOUNT_ROWS))), why)
-        else:       # B60: and so are hourly marks
-            why = next((m for m in missing if m.endswith(MARKS_HOURLY)), why)
+        else:       # B60: and so are hourly marks; B61: and live event rows
+            why = next((m for m in missing if m.endswith((MARKS_HOURLY, EVENT_ROWS_LIVE))), why)
         for name in ('balance', 'equity'):
             rules.append(_rule(name, False, 'not measured (%s)' % why))
     # max_dd, on the export equity CSV
@@ -618,10 +630,14 @@ def read_run(deals_csv, rows, cut_msc):
         try:
             # B60: hourly marks are never read (MARKS_HOURLY); the claim comes from the package's manifest and completion.csv
             # (studio_evidence.package_marks_interval), and a claim that does not hold makes marks.csv unreadable.
+            # B61: and so are live event rows (EVENT_ROWS_LIVE, studio_evidence.package_event_rows); a package that says both
+            # names both.
             if name == 'marks':
-                from studio_evidence import MARKS_SECONDS_DEFAULT, package_marks_interval
-                if package_marks_interval(folder)[0] != MARKS_SECONDS_DEFAULT:
-                    run['missing'].append(MARKS_HOURLY)
+                from studio_evidence import EVENT_ROWS_ALL, MARKS_SECONDS_DEFAULT, package_event_rows, package_marks_interval
+                unread = ([MARKS_HOURLY] if package_marks_interval(folder)[0] != MARKS_SECONDS_DEFAULT else []) \
+                    + ([EVENT_ROWS_LIVE] if package_event_rows(folder)[0] != EVENT_ROWS_ALL else [])
+                if unread:
+                    run['missing'].extend(unread)
                     continue
             run[name] = readers[name](path, cut_msc) if name in readers else read_account(_bounded(path, MAX_ACCOUNT_CSV))
             # The header and first row read now, so a bad file is a missing capture. B58: and a file with no row is one too

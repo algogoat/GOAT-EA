@@ -1,0 +1,72 @@
+{
+  "schema": "goat-forward-candidate-identity-v1",
+  "version": "1.49",
+  "build_id": "V1.49-BETA17-61",
+  "build_marker": "B61",
+  "source_base": "c6cad38c82e74cc8ae7c49ac501746d5b0b33803",
+  "consolidates": [
+    "B61.e"
+  ],
+  "consolidated_heads": {
+    "B61.e": {
+      "change": "event-rows (loser-backcast prereg section 15 entry 9): the sinput Sequence_Export_Event_Rows (default all = B60's capture; live writes an event or initial frame's marks row only for a sequence that is logically active, holds lots, or had a lifecycle row or a deal since the previous event frame, counts the rows not written and names the mode in the manifest and the completion footers; any other value refuses export init). Exports pin all (RunAndStoreSet setting compare and the child audit). No trading path",
+      "pr": "algogoat/GOAT-EA#404 (claude-pc/b61-event-rows)",
+      "coordination": "algogoat/goatai#3136 7601056465; rulings 1 and 2 and EA second read 7604950775 (no defect); controller clearance 7606012572 at 9ece4a50"
+    }
+  },
+  "change": "B60 (V1.49-BETA17-60) plus event-rows (GOAT-EA#404), with its own identity in the same PR. It differs from B60 in 5 files, every changed line marked B61 or inside a B61 block, the two identity lines apart (scripts/test_b61_no_drift.cjs); the input header is B60's. With Sequence_Export_Event_Rows at its default all, every capture is B60's byte for byte and every trading path is B60's. A research build for the loss backcast: B58 stays the forward demo candidate. Not yet run: gate 5 on T3 after Claude-Mac's admission.",
+  "supersedes_candidate": null,
+  "sources": {
+    "Dashboard.mqh": "361d3b2e1703fabb7b0706f16ed8b5433b3a7ae4241d55fb63b17caffa16ea63",
+    "GOAT V1.49.mq5": "d3156c4a8ef26259c1e92e762b1886446608810c92b80c948a559ea2b0e8f232",
+    "GOAT_DashboardAILaunchPolicy.mqh": "835a1e98906353fed9b6f3f668b6a4e2f5c1f1381fbd2de33dc6b70579f920c8",
+    "GOAT_DashboardOverview.mqh": "f7011e51e21ffe25a026d24cab548713c7bb9095d46d6e210efe62c56e3284ad",
+    "GOAT_DirectionGuard.mqh": "bbbcb1edba862a156c93320be62324f0c0062a0af1d6b1d49f54044ef8450540",
+    "GOAT_DirectionGuardCore.mqh": "dc46e1c6f1deef1414af73126fbd58098ae32ac54cbf163565a9d2ee4d602f78",
+    "GOAT_Inputs_Definitions.mqh": "e3490885868ea81ba679a59daf0097f3e878a62282bb243f62967a6c04a08fca",
+    "GOAT_NYClock.mqh": "3b125df92a25a8b557d9ae38f62eea2d335fbb0ec7a19f6ec7a8c6873c77c0ca",
+    "GOAT_SequenceExport.mqh": "a5ff35bb22773cd5ff1eda5162acb64b0d613194321027793fff785bdb01b2ea",
+    "GOAT_SequenceHostIO.mqh": "fbde0abaa7d1f9bca3318f2707b2d278581c2887dea419fe5495146004c1d9d9",
+    "GOAT_SequencePackage.mqh": "734fcb899dc583f9f355735d1dc45e3e19bcaebcdfe7334a218d989ada17456a",
+    "GOATAIWireV2.mqh": "14a1f0f2ae0baf65494fea67df0d8efc26ce547cd346fbbc47d3264d00006c90",
+    "GOATBatchCancelOrigin.mqh": "03a24684cf7c0e4e6dac7ef2ccce661a228a2bae10ff2f56ad72d722fd74f0f1",
+    "GOATDeploymentDiagnostics.mqh": "e6ccb9439213cc8eff31b5a0a4783bfe6c408571cf74298ef87d28c34b071c2f",
+    "GOATEADeviceActivation.mqh": "71f3956405b599911ff70dd37c981a820b859b5b312a5ea363c94d617d43a17b",
+    "GOATEvidenceEnd.mqh": "c4765e143bf005cd326b8e388639fb90f34ac9fc99a89c77334b3b561e15ec7f",
+    "GOATLicenseInitRetry.mqh": "e8ebe975238350d7838791eccb0e1cd844a13dd0f73c9d5765e13425fc192379",
+    "GOATOptimizationInputs.mqh": "a908ff7152217f4936d7e38ad69b97735999e8766448c6296caae74ae9057b53",
+    "GOATPortfolioChildAudit.mqh": "94d740a86b11002e6a1ae082671588eb5b68e407460f2f18e0e9e8512fa86b17",
+    "GOATPortfolioSetupControl.mqh": "d1cd09294c88b29a37acdd75223a73ba7cf88a1b36593d3f68b64e5fa1aace86",
+    "GOATSetupControl.mqh": "b4ac1c18c6f4a19b67acd513994cfc76baaa39d0f6f60bfbaf48a074988b6d70",
+    "GOATStudioBridge.mqh": "3d3b314d74d9f9e6031be0be2f2964dbda5234ebda3222b05bd6a0f8a3d196c6",
+    "GOATStudioCompletion.mqh": "94395d1c2729378df724aaa03a652e2cbafc3888d1b5353fa32b5df314fd5f47",
+    "GOATStudioControlFeedback.mqh": "50d8cad0d64b7730ed90b7e4b692cf74530dcb8952ff5aa3914dbb16be1934ca",
+    "GOATStudioDispatch.mqh": "a8292c3f1fb8c48288880a2389f74d4eb5134cbae6237efda8d22b7168838250",
+    "GOATStudioDraftDisplayPolicy.mqh": "5626e0d51afffc9e74116de3daf8805c3d9f057eaaefa1565f26473e9106c226",
+    "GOATStudioExportDates.mqh": "ed5fe016c3beaf75632a11a1f2142b69239a2e5055d638cb4922c5d055195358",
+    "GOATStudioNative.mqh": "1fa4458dc58f13bc9113232d35c596f95f2da360b59a50ba194b5fe6eed04c56",
+    "GOATStudioQueueList.mqh": "924592b9ad494f23b3cd0a6c8c8c33c580a874308ffc781ee4772351d3a2d4e0",
+    "GOATStudioRecovery.mqh": "8280f8d3194075183b087061d6d4d0193b4d9c3db5db7b2d99fca845032c3993",
+    "GOATStudioRecoveryFiles.mqh": "ed3192689d9e7f02ca05c8034caf82778989ab5a8481372ca8e46c64610220c8",
+    "GOATStudioSettingCompare.mqh": "d83342c8a1b9b424f256cb23691e831b83956a8d050f7ce26fe2ffbf4c3589ef",
+    "GOATStudioSettingTypes.mqh": "2b560a5b7c8a773797cfc0cebf13856229bf6b62e7a59735954f632b2811bebc",
+    "GOATStudioSettingValues.mqh": "8483511a7e9a7498d268c95923342f620a8a6de6eaffa7afcd8d228c8daadabf",
+    "GOATStudioUI.mqh": "88313c21db89bb0293619191eb988503c3aa1b06dcf2cd26bfb822f666d8666a",
+    "GOATStudioWorkers.mqh": "5ef12818f142840e9f6964caa0a231fff6d1a2742ceca1ed0c6449d5a42640e2",
+    "GOATTesterStopConfirm.mqh": "796cd047c12d633bef8616ae63b356f265a87efebc50f6651d3a2a2f7afd3732",
+    "MTTester.mqh": "a86dbdee543c944357ca45f28c69f4f01e247138d14a879eec5ad04f74c3b179",
+    "NewsBiasFilter.mqh": "d0aa07a7e8dbe1c64a90d8e3b43293428a0eff398e47987c28ce270eb4b50285",
+    "Optimizer.mqh": "0f21071b8418b0ef32663c5d7a3ee4b9807989000e1d435104065c6f6bd729c0",
+    "Tester.mqh": "e8f8203c4e8a7c665b1ff4b79a12209ce358d79bb716cb69bbbc8b9b1bd01842",
+    "XmlProcessor.mqh": "e14aa19184844308df6c959f138e143605da2ae38dc07a50ad639afc554e2fbb"
+  },
+  "binary": {
+    "name": "GOAT V1.49.ex5",
+    "sha256": "547da58cecae12dfc0dedcb49fe9128a8cd02e12341c29c1f55dea9fa4b3a463",
+    "bytes": 2750898
+  },
+  "compile": "compile-receipt.json",
+  "native_qualified": false,
+  "customer_delivery": false,
+  "dependencies": "External MT5 include/resource qualification and native execution remain unproven; compile is not admission. No externals manifest is recorded for this candidate, so no trading-equivalence certificate can name it yet."
+}

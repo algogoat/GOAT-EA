@@ -44,6 +44,7 @@ bool GoatStudioFixedInternal(const string identity,const string value)
    if(identity=="[TesterInputs]|Sequence_Export_Model") return value=="4";
    if(identity=="[TesterInputs]|Sequence_Export_Account_Rows") return value=="true" || value=="1"; // B58 account-rows: only at its default (every account row written, as B57)
    if(identity=="[TesterInputs]|Sequence_Export_Marks_Seconds") return value=="60"; // B60 marks-interval: only at its default (minute marks, as B58)
+   if(identity=="[TesterInputs]|Sequence_Export_Event_Rows") return value=="all"; // B61 event-rows: only at its default (every event frame row, as B60)
    if(identity=="[TesterInputs]|Chart_Headless") return value=="false" || value=="0"; // B58 headless: a research run only at its default (B57); the live install sets it on the chart
    if(identity=="[TesterInputs]|Ledger_Mode") return value=="0"; // B49a (F2): a SET from before the appended input runs it at its Legacy default, never PositionJoin
    // B50:begin b50-fixed

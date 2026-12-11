@@ -39,6 +39,7 @@ concurrency:
 #           test_b50_exits, test_b50_integration,
 #           test_b51_no_drift, test_b54_no_drift, test_b55_no_drift, test_b56_no_drift, test_b51_parity, test_b51_random, test_b51_modify,
 #           test_b51_partial, test_b58_no_drift, test_b58_account_rows, test_b60_no_drift, test_b60_marks_interval,
+#           test_b61_no_drift, test_b61_event_rows,
 #           test_b49b_f7, test_b49b_f5, test_b49b_f3,
 #           test_b49b_f3b, test_b49b_f6, test_b49b_f4, test_b49b_lag, test_b49b_f8,
 #           test_b49b_f1, test_b52_review, test_hunt_sets_init, test_b54_gate0, test_b54_init, test_b54_breakout, test_b54_orb,
@@ -124,6 +125,8 @@ jobs:
           # from history; test_b57_no_drift now proves B57's own tree (63b7876c).
           # B60: test_b60_no_drift and test_b60_marks_interval read B58's source, identity and contracts (d237c16c, a2c3c401)
           # from history; test_b58_no_drift and test_b58_account_rows now prove B58's own tree (d237c16c).
+          # B61: test_b61_no_drift and test_b61_event_rows read B60's source, identity and contracts (c6cad38c, 405c5922)
+          # from history; test_b60_no_drift and test_b60_marks_interval now prove B60's own tree (c6cad38c).
           fetch-depth: 0
 
       - name: Set up Windows x64 Python
@@ -225,6 +228,10 @@ jobs:
         run: node scripts/test_b60_no_drift.cjs
       - name: B60 marks-interval capture (60 is B58's marks, account, completion and manifest output; 3600 keeps every event and hour-end row byte for byte, the ordinal, the row count, the 1M-row switch and the registered hour-end read, and records the skipped frames in completion and manifest)
         run: node scripts/test_b60_marks_interval.cjs
+      - name: B61 no drift from B60 (every changed line marked; event-rows' sinput at its default all, all or live only, the skip that keeps the ordinal and row count on event frames only, the state flag set by each lifecycle row and each deal and cleared after each event frame, the completion and manifest keys written only off the default; Studio readback and child audit accept only the default; inputs and contract are B60's; B61's build ID)
+        run: node scripts/test_b61_no_drift.cjs
+      - name: B61 event-rows capture (all is B60's marks, account, completion and manifest output; live writes an event row only for a sequence active, holding lots, or with a lifecycle row or a deal since the previous event frame, keeps every other row byte for byte, the ordinal, the row count and the registered hour-end read, and records the rows not written in completion and manifest)
+        run: node scripts/test_b61_event_rows.cjs
       - name: B51 flags-off parity with B50-alpha (converted OnTick region, grid and single fixtures; WriteSet golden)
         run: node scripts/test_b51_parity.cjs
       - name: B51 random-direction benchmark (splitmix64 of seed and signal-bar time; same timing, gates, sizing and exits; flags off = B50-alpha)

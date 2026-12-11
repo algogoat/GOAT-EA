@@ -145,6 +145,30 @@ def hourly_marks(set_path, skipped=None):
     return package, skipped
 
 
+def live_event_rows(set_path, skipped=None):
+    """B61: make ``make_unit``'s capture what a capture run with Sequence_Export_Event_Rows=live says
+    (GOAT_SequenceExport.mqh): the two manifest sampling keys after any B60 marks keys and before any B58 account-rows keys,
+    and the two completion.csv footers after any B60 or B58 ones, each with the number of event rows not written
+    (``skipped``; default 3 per account row, or per omitted row after ``omit_account_rows``). The capture readers never open
+    marks.csv for the claim, so make_unit's marks stay as written. Returns (package, skipped)."""
+    package = Path(str(set_path)[:-4] + '.goatseq')
+    manifest = json.loads((package / 'manifest.json').read_text(encoding='utf-8'))
+    sampling = manifest.get('sampling') or dict(intervalMilliseconds=60000, drawdown='sampled', policy='minute-and-event')
+    if skipped is None:
+        lines = (package / 'account.csv').read_text(encoding='utf-8').splitlines()
+        skipped = 3 * (sampling.get('accountRowsOmitted') or len([line for line in lines[1:] if line.strip()]))
+    head = {key: value for key, value in sampling.items() if not key.startswith('accountRows')}
+    tail = {key: value for key, value in sampling.items() if key.startswith('accountRows')}
+    manifest['sampling'] = dict(head, eventRows='live', eventRowsSkipped=skipped, **tail)
+    (package / 'manifest.json').write_text(json.dumps(manifest), encoding='utf-8')
+    completion = (package / 'completion.csv').read_text(encoding='utf-8')
+    anchor = next((line + '\n' for prefix in ('marks_frames_skipped,', 'account_rows_omitted,') for line in completion.splitlines()
+                   if line.startswith(prefix)), 'key,value\n')
+    (package / 'completion.csv').write_text(completion.replace(anchor, anchor + 'event_rows,live\nevent_rows_skipped,%d\n' % skipped, 1),
+                                            encoding='utf-8')
+    return package, skipped
+
+
 ORIGINAL_END = date(2026, 9, 24)
 TESTER = dict(FromDate='2026.01.19', ToDate='2026.08.28', ForwardDate='2026.07.17')
 

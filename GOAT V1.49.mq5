@@ -19,7 +19,7 @@
 // file): in deploy mode it is a Print plus a deployment journal line, anywhere else it is the same Alert as before.
 void GoatDeployNotice(const string goat_notice_text);
 #define Alert(goat_alert_text) GoatDeployNotice(goat_alert_text)
-#define   GOAT_BUILD_ID "V1.49-BETA17-60"
+#define   GOAT_BUILD_ID "V1.49-BETA17-61"
 #define GOAT_CANCEL_ORIGIN_V149
 #define GOAT_CONFIG_REPORT_START_V149
 // FU35: bounded idle confirmation before CANCELLED_RECONCILE, and the
@@ -34,7 +34,7 @@ void GoatDeployNotice(const string goat_notice_text);
 sinput bool Dashboard_Resume_Saved=false; // Resume saved dashboard without startup prompts
 input long GOAT_FitnessRunNonce=0;         // Internal: per-run tester fitness key, set by OnTesterInit
 long g_goat_fitness_nonce=0;
-#define   GOAT_BUILD_MARKER "B60"
+#define   GOAT_BUILD_MARKER "B61"
 //----------------------------------------------------------------------------------------------------------------------------------------------------
 #property copyright        "GOATedge.ai"
 #property link             "https://www.goatedge.ai"//"https://www.Biiionic.com"
@@ -6628,6 +6628,7 @@ int RunAndStoreSet(int rowInd,string mode,bool reportMode,ExportRecord &expArr[]
         "\nSequence_Export_Model="+strT.Model+"\n"+mode;
    mode="Sequence_Export_Account_Rows=true\n"+mode; // B58 account-rows: named, so an export never inherits a hold-up's false from the terminal's tester inputs (GOAT-EA#250)
    mode="Sequence_Export_Marks_Seconds=60\n"+mode; // B60 marks-interval: named, so an export never inherits a hold-up's 3600 from the terminal's tester inputs (GOAT-EA#250)
+   mode="Sequence_Export_Event_Rows=all\n"+mode; // B61 event-rows: named, so an export never inherits a hold-up's live from the terminal's tester inputs (GOAT-EA#250)
    string exports[];
    mode="Chart_Headless=false\n"+mode; // B58 headless: named, so an export run never inherits a comparison's true from the terminal's tester inputs (GOAT-EA#250)
 

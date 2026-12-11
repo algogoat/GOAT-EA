@@ -228,9 +228,9 @@ jobs:
         run: node scripts/test_b60_no_drift.cjs
       - name: B60 marks-interval capture (60 is B58's marks, account, completion and manifest output; 3600 keeps every event and hour-end row byte for byte, the ordinal, the row count, the 1M-row switch and the registered hour-end read, and records the skipped frames in completion and manifest)
         run: node scripts/test_b60_marks_interval.cjs
-      - name: B61 no drift from B60 (every changed line marked; event-rows' sinput at its default all, all or live only, the skip that keeps the ordinal and row count on event frames only, the state flag set by each lifecycle row and cleared after each event frame, the completion and manifest keys written only off the default; Studio readback and child audit accept only the default; inputs and contract are B60's; B61's build ID)
+      - name: B61 no drift from B60 (every changed line marked; event-rows' sinput at its default all, all or live only, the skip that keeps the ordinal and row count on event frames only, the state flag set by each lifecycle row and each deal and cleared after each event frame, the completion and manifest keys written only off the default; Studio readback and child audit accept only the default; inputs and contract are B60's; B61's build ID)
         run: node scripts/test_b61_no_drift.cjs
-      - name: B61 event-rows capture (all is B60's marks, account, completion and manifest output; live writes an event row only for a sequence active, holding lots or starting or ending, keeps every other row byte for byte, the ordinal, the row count and the registered hour-end read, and records the rows not written in completion and manifest)
+      - name: B61 event-rows capture (all is B60's marks, account, completion and manifest output; live writes an event row only for a sequence active, holding lots, or with a lifecycle row or a deal since the previous event frame, keeps every other row byte for byte, the ordinal, the row count and the registered hour-end read, and records the rows not written in completion and manifest)
         run: node scripts/test_b61_event_rows.cjs
       - name: B51 flags-off parity with B50-alpha (converted OnTick region, grid and single fixtures; WriteSet golden)
         run: node scripts/test_b51_parity.cjs

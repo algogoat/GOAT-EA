@@ -2,8 +2,8 @@
 // source_head; its source hashes are committed in candidate-builds/beta17-B60/identity.json, 405c5922) plus one reviewed,
 // marked item, event-rows: a research build for the loss backcast only (Claude-Mac goatai#3136 7601056465). The sinput
 // Sequence_Export_Event_Rows ("all", the default, B60's output; "live" the only other value) lets an event frame write a
-// marks row only for a sequence live in it (logically active, holding lots, or with a lifecycle row since the previous
-// event frame); a row not written advances the ordinal and the row count as if written. Against B60:
+// marks row only for a sequence live in it (logically active, holding lots, or with a lifecycle row or a deal since the
+// previous event frame); a row not written advances the ordinal and the row count as if written. Against B60:
 // - every file of B60's compile closure outside CHANGED is byte-identical to B60; the closure gains no file;
 // - in the CHANGED files every line added or replaced since B60 carries the marker "B61" or sits inside a
 //   "// B61:begin <item>" ... "// B61:end <item>" block; pure deletions are refused; every B60 line removed is in REMOVED;
@@ -140,13 +140,23 @@ checks++;
   // the counter
   assert.deepEqual(body(ls,bs[0]),['ulong g_trace_event_rows_skipped=0;'],'the counter block');
   assert.equal(ls[bs[0][0]-1],'// B60:end marks-interval','after B60\'s counter');
-  // Every lifecycle row sets the flag, on the line after its write: allocated, active, first_real, end.
+  // Every lifecycle row sets the flag, on the line after its write: allocated, active, first_real, end. So does every deal,
+  // unconditionally, on the line after GoatTraceDeal accumulates its profit, commission, fee and swap (before its deals.csv
+  // row): a row's values change only through a deal, a lifecycle row or a position.
   const lifecycle=ls.map((l,i)=>[i,code(l)]).filter(([,c])=>/FileWrite\(g_trace_files\[1\],\+\+g_trace_ordinal,/.test(c));
   assert.equal(lifecycle.length,4,'four lifecycle row writes');
   const sets=ls.map((l,i)=>[i,code(l)]).filter(([,c])=>/state_changed=true;/.test(c));
   const kinds=['allocated','active','first_real','end'];
-  assert.equal(sets.length,4,'four places set the flag');
-  sets.forEach(([i],k)=>{
+  assert.equal(sets.length,5,'five places set the flag: four lifecycle rows and every deal');
+  const accumulated=ls.findIndex(l=>code(l).trimEnd()==='   g_trace_sequences[index].fee+=fee;g_trace_sequences[index].swap+=swap;');
+  assert.ok(accumulated>0&&within(fn('void GoatTraceDeal('),[accumulated,accumulated+1]),'the accumulation is in GoatTraceDeal');
+  assert.equal(code(ls[accumulated-1]).trimEnd(),'   g_trace_sequences[index].profit+=profit;g_trace_sequences[index].commission+=commission;','after the profit and commission');
+  const deal=accumulated+1;
+  assert.equal(code(ls[deal]).trimEnd(),'   g_trace_sequences[index].state_changed=true;','the deal flag: right after the accumulation, at the top level of GoatTraceDeal (every deal)');
+  assert.ok(ls[deal].trimEnd().endsWith('// B61 event-rows: deal'),'marked deal');
+  assert.ok(ls[deal+1].startsWith('   GoatTraceWritten(FileWrite(g_trace_files[3],++g_trace_ordinal,'),'before the deals.csv row');
+  assert.ok(sets.some(([i])=>i===deal),'one of the five');
+  sets.filter(([i])=>i!==deal).forEach(([i],k)=>{
    const write=lifecycle[k][0];let last=write;while(!code(ls[last]).trimEnd().endsWith(';'))last++;
    assert.equal(i,last+1,'the flag is set on the line right after lifecycle write '+(k+1));
    assert.ok(ls.slice(write,last+1).join(' ').includes('"'+kinds[k]+'"'),'lifecycle write '+(k+1)+' is "'+kinds[k]+'"');
@@ -180,11 +190,11 @@ checks++;
   assert.equal(ls[m].trim(),'(Sequence_Export_Event_Rows=="all" ? "" : ",\\"eventRows\\":"+GoatSeqJson(Sequence_Export_Event_Rows)+",\\"eventRowsSkipped\\":"+(string)g_trace_event_rows_skipped)+ // B61 event-rows');
   assert.ok(ls[m-1].trim().startsWith('(Sequence_Export_Marks_Seconds==60 ? "" : ')&&ls[m-1].trim().endsWith('// B60 marks-interval'),'after B60\'s marks-interval line');
   assert.ok(ls[m+1].trim().startsWith('(Sequence_Export_Account_Rows ? "" : ')&&ls[m+1].trim().endsWith('+"},"+ // B58 account-rows'),'before B58\'s account-rows line, which closes the block');
-  // Outside its blocks the item adds the field, the four flag lines and the manifest line; it adds its blocks whole.
-  assert.deepEqual(addedAt['GOAT_SequenceExport.mqh'].filter(i=>!inBlocks(bs,i)),[field,...sets.map(([i])=>i),m].sort((x,y)=>x-y),'outside its blocks: the field, the four flags and the manifest line');
+  // Outside its blocks the item adds the field, the five flag lines and the manifest line; it adds its blocks whole.
+  assert.deepEqual(addedAt['GOAT_SequenceExport.mqh'].filter(i=>!inBlocks(bs,i)),[field,...sets.map(([i])=>i),m].sort((x,y)=>x-y),'outside its blocks: the field, the five flags and the manifest line');
   assert.deepEqual(addedAt['GOAT_SequenceExport.mqh'].filter(i=>inBlocks(bs,i)),bs.flatMap(([a,b])=>Array.from({length:b-a+1},(_,k)=>a+k)),'and its six blocks whole');
   assert.equal(uses(ls,'Sequence_Export_Event_Rows').length,5,'the input is read on five lines: the live-frame flag, the init check, the footers\' condition and value, the manifest');
-  assert.equal(uses(ls,'state_changed').length,7,'the flag: declared, set four times, read once, cleared once');
+  assert.equal(uses(ls,'state_changed').length,8,'the flag: declared, set five times, read once, cleared once');
   assert.equal(uses(ls,'live_frame').length,2,'the live-frame flag: set once, read once');
   assert.equal(ls.filter(l=>/g_trace_event_rows_skipped\+\+/.test(code(l))).length,1,'the skip is the only increment');
   assert.equal(ls.filter(l=>l==='   if(g_trace_bytes>536870912) {GoatTraceFail("512 MiB capture resource limit exceeded");g_trace_enabled=false;}').length,1,'the 512 MiB bound is B60\'s');

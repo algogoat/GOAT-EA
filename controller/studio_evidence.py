@@ -59,10 +59,11 @@ ACCOUNT_HEAD_BYTES = 4096
 # default 60) writes the minute frames and says nothing. Event frames, deals.csv and orders.csv are the same either way.
 MARKS_SECONDS_DEFAULT, MARKS_SECONDS_HOURLY = 60, 3600
 # B61 (Claude-Mac goatai#3136 7601056465): a capture run with Sequence_Export_Event_Rows=live writes an event frame's marks
-# row only for a sequence live in it (logically active, holding lots, or starting or ending in that event) and says so twice,
-# in the manifest's sampling block ("eventRows":"live", "eventRowsSkipped":<n>) and in completion.csv (event_rows,live;
-# event_rows_skipped,<n>). Every other capture (every build before B61, and B61 at its default "all") writes every event
-# frame's rows and says nothing. Minute frames, tester_finished, deinit, deals.csv and orders.csv are the same either way.
+# row only for a sequence live in it (logically active, holding lots, or with a lifecycle row or a deal since the previous
+# event frame) and says so twice, in the manifest's sampling block ("eventRows":"live", "eventRowsSkipped":<n>) and in
+# completion.csv (event_rows,live; event_rows_skipped,<n>). Every other capture (every build before B61, and B61 at its
+# default "all") writes every event frame's rows and says nothing. Minute frames, tester_finished, deinit, deals.csv and
+# orders.csv are the same either way.
 EVENT_ROWS_ALL, EVENT_ROWS_LIVE = 'all', 'live'
 
 

@@ -77,8 +77,8 @@ result from MT5's own single-test report (studio_tester_report), never from EA o
 * **A capture with live event rows** (B61; Claude-Mac goatai#3136 7601056465). A capture test may add
   ``capture_event_rows: "live"`` (a JSON string, "all" or "live"; only beside ``capture: true``; "all" or absent is the
   default capture): its startup config then also sets ``Sequence_Export_Event_Rows=live``, so an event frame writes a
-  marks row only for a sequence live in it (logically active, holding lots, or starting or ending in that event), every
-  row not written keeping its ordinal and row count; deals.csv, orders.csv, lifecycle.csv, account.csv and every minute,
+  marks row only for a sequence live in it (logically active, holding lots, or with a lifecycle row or a deal since the
+  previous event frame), every row not written keeping its ordinal and row count; deals.csv, orders.csv, lifecycle.csv, account.csv and every minute,
   tester_finished and deinit row are the default capture's. Every other run pins all. Refused at prepare, and again
   before its launch, unless the installed EA is a pinned build that declares the input (B61 on). At collection the
   package must say live in its manifest and completion.csv with one count of rows not written (studio_evidence

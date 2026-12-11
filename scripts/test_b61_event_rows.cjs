@@ -1,9 +1,9 @@
 // B61 event-rows (Claude-Mac goatai#3136 7601056465): the sinput Sequence_Export_Event_Rows ("all", the default, B60's
 // output; "live" the only other value). With "live" an event frame (reason "event", or "initial") writes a sequence's marks
-// row only when the sequence is live in it: logically active, or holding lots other than 0 in that frame, or changing state in
-// this event (a lifecycle row, allocated, active, first_real or end, written for it since the previous event frame). A row not
-// written adds no bytes but advances g_trace_ordinal and g_trace_rows exactly as if it were (as B60's skipped frames), so every
-// other file keeps its ordinals. tester_finished and deinit still write every sequence; minute frames are unchanged.
+// row unless the sequence is not logically active, holds no lots in that frame, and had no lifecycle row (allocated, active,
+// first_real, end) and no deal since the previous event frame. A row not written adds no bytes but advances g_trace_ordinal
+// and g_trace_rows exactly as if it were (as B60's skipped frames), so every other file keeps its ordinals. tester_finished
+// and deinit still write every sequence; minute frames are unchanged.
 // This runs the production capture of GOAT_SequenceExport.mqh after the syntax-only MQL-to-JS conversion of
 // scripts/test_b60_marks_interval.cjs: GoatTraceFail, GoatTraceWritten, GoatTraceSequenceIndex, GoatTracePositionSequence,
 // GoatTraceOrderSequence, GoatTraceBindPosition, GoatTraceEnsureSequence, GoatTraceActivate, GoatTraceOrderResult,
@@ -18,14 +18,19 @@
 // 2. "live" against "all": lifecycle, orders, deals and account rows are the "all" run's byte for byte; marks.csv is the "all"
 //    run's rows less exactly the non-live rows of event frames, every kept row byte for byte (same ordinal); the non-live rows
 //    are read from the "all" run's own files (a marks row of an "event"/"initial" frame whose logical_active is false and lots
-//    0, and whose sequence has no lifecycle row since the previous event frame's account row); minute, tester_finished and
-//    deinit rows are all kept; the written and skipped ordinals tile the "all" run's; the ordinal, the row count, the 1M-row
-//    switch and the failure state end where "all"'s end; the bytes are less by exactly the rows not written; the counter is
-//    the number of rows not written.
+//    0, and whose sequence has no lifecycle row and no deal row since the previous event frame's account row); minute,
+//    tester_finished and deinit rows are all kept; the written and skipped ordinals tile the "all" run's; the ordinal, the row
+//    count, the 1M-row switch and the failure state end where "all"'s end; the bytes are less by exactly the rows not written;
+//    the counter is the number of rows not written; every row not written carries exactly the values of the last row written
+//    for its sequence (the read-equality induction: values change only through a deal, a lifecycle row or a position).
 // 3. The registered read: every sequence's hour-end path (the last mark at or before every hour end, its whole value tuple,
 //    the ended flag included) is the "all" run's; for an ended sequence, every later mark of the "all" run carries its ending
 //    row's values, and in the "live" run that ending row is its last mark before tester_finished; tester_finished and deinit
 //    list every sequence. Also with hourly marks (B60 3600) against the minute "all" run.
+// 3b. A deal with no lifecycle row: a closing deal that enters the history only after its sequence's end frame, and a second
+//    fill-and-close of a never-activated sequence (commission changes, no lifecycle row). Each changes the sequence's values in
+//    an event frame where it is not active and holds no lots; "live" writes that row (a lifecycle-only rule would leave it out
+//    and change the registered read), "all" is B60's, and 2 and 3 hold.
 // 4. The 1M-row switch lands at the same frame and time.
 // 5. The 512 MiB bound: a run "all" stops at the bound is not stopped with "live".
 // 6. completion.csv: "all" is B60's lines; "live" is B60's plus event_rows,live and event_rows_skipped,<n> after B60's
@@ -33,7 +38,8 @@
 // 7. manifest.json: "all" is B60's text; "live" is B60's with "eventRows":"live","eventRowsSkipped":<n> inserted in the
 //    sampling block after B60's marks keys and before B58's accountRows keys.
 // 8. GoatTraceInit refuses every value but "all" and "live".
-// 9. Mutants: each edit of the B61 lines below must fail 1-8.
+// 9. Mutants: each edit of the B61 lines below must fail 1-8. The equivalent edits (EQUIVALENT) must pass them: each is shown
+//    to change nothing the proof can see, with the reason, rather than left out unseen.
 // A failing capture (an end committed while its position stands, which the capture already fails) is run too: the row rule
 // holds there as well (a sequence holding lots is written), but no read is claimed for it.
 // Not proven here: the native tester. That is gate 5 on T3 (all vs live on one member), Claude-Mac's ruling.
@@ -159,7 +165,11 @@ function ea({c,s}){
   }
  };
  const end=(r,reason)=>{c.GoatTraceEnd(r.v,reason);r.v=0;};
- return {fill,refuse,reject,virt,close,end};
+ // The positions close now, but their closing deals enter the deal history only at release() (a later tick): the drain that
+ // reads them comes after the sequence's end frame.
+ const closeLate=(id,dir)=>{const n=s.deals.length;close(id,dir);s.held=(s.held||[]).concat(s.deals.splice(n));};
+ const release=()=>{s.deals.push(...(s.held||[]));s.held=[];};
+ return {fill,refuse,reject,virt,close,end,closeLate,release};
 }
 // The main run, 4 h 40 min: every way a sequence starts, holds, ends or stays idle around the event frames.
 const MAIN=(e,q)=>({
@@ -188,9 +198,18 @@ const FAILING=(e,q)=>Object.assign(MAIN(e,q),{
  3350:()=>e.fill(q.s1,0,0.1),                                      // an event frame while ended s8 still holds lots
  3400:()=>e.close(q.s8id,0),
 });
+// 3b. Deals with no lifecycle row, in a complete capture: values change where the sequence is not active and holds no lots.
+const LATE=(e,q)=>Object.assign(MAIN(e,q),{
+ 1800:()=>e.fill(q.s10,0,0.1),                                     // s10 opens
+ 7800:()=>{q.s10id=q.s10.v;e.closeLate(q.s10.v,0);e.end(q.s10,'tp');},   // s10's position closes and the EA ends it; the closing deal is not yet in the history
+ 11400:()=>{e.fill(q.s11,1,0.1,{activate:false});e.close(q.s11.v,1);},     // s11 fills though its open reported failure (never activated), closed in that tick: first_real
+ 12600:()=>e.release(),                                            // s10's closing deal enters the history: drained in an event frame after s10's end frame
+ 13200:()=>{e.fill(q.s11,1,0.2,{activate:false});e.close(q.s11.v,1);},     // s11 again: a fill and a close, its commission changes, no lifecycle row
+});
 function run(src,o,scenario=MAIN){
  const m=capture(src,o),{c,s}=m,e=ea(m);
- const q={};for(const k of ['s1','s2','s3','s4','s5','s6','s7','s8','s9'])q[k]={v:0};
+ const q={};for(const k of ['s1','s2','s3','s4','s5','s6','s7','s8','s9','s10','s11'])q[k]={v:0};
+ m.q=q;
  const events=scenario(e,q);
  c.GoatTraceMarks('initial');                                    // GoatTraceInit's last frame
  for(let k=1;k<=END;k++){
@@ -213,13 +232,14 @@ const ord=l=>Number(l.split(',')[0]);
 const bytesOf=lines=>lines.reduce((t,l)=>t+Buffer.byteLength(l+'\r\n'),0);
 const isEvent=r=>r==='event'||r==='initial';
 // The non-live rows of event frames, read from an "all" run with account rows on (its account rows close each frame): a marks
-// row of an "event"/"initial" frame with logical_active false and lots 0 whose sequence has no lifecycle row since the
-// previous event frame's account row. By ordinal; every other capture of the same run has the same ordinals.
-function nonLive(all){
+// row of an "event"/"initial" frame with logical_active false and lots 0 whose sequence has no lifecycle row and no deal row
+// since the previous event frame's account row. By ordinal; every other capture of the same run has the same ordinals.
+// deals=false reads lifecycle rows alone (the rule before deals counted), to show which rows only a deal makes live.
+function nonLive(all,deals=true){
  const out=new Set(),changed=new Set();
  for(const [h,line] of all.writes){
   const f=line.split(',');
-  if(h===FILES.lifecycle) changed.add(f[2]);
+  if(h===FILES.lifecycle||(deals&&h===FILES.deals)) changed.add(f[2]);
   else if(h===FILES.marks&&isEvent(f[15])&&f[5]!=='true'&&Number(f[7])===0&&!changed.has(f[3])) out.add(Number(f[0]));
   else if(h===FILES.account&&isEvent(f[3])) changed.clear();
  }
@@ -254,6 +274,11 @@ function compare(all,live,skip,label){
  assert.deepEqual({...b,bytes:0},{...a,bytes:0},label+': the ordinal, the row count, the switch, B58\'s and B60\'s counts and the failure state are the all run\'s');
  assert.equal(a.bytes-b.bytes,bytesOf(skipped),label+': only the rows not written are not counted');
  assert.deepEqual([all.c.g_trace_event_rows_skipped,live.c.g_trace_event_rows_skipped],[0,skipped.length],label+': the counter is the number of rows not written');
+ // The read-equality induction: a row not written carries exactly the values of the last row written for its sequence.
+ {const out=new Set(skipped.map(ord)),last=new Map(),value=l=>l.split(',').slice(4,15).join(',');
+  for(const l of ma){const id=l.split(',')[3];
+   if(out.has(ord(l))) assert.equal(value(l),last.get(id),label+': row '+ord(l)+' not written equals sequence '+id+'\'s last written row');
+   else last.set(id,value(l));}}
  return skipped;
 }
 const SETTINGS=[[60,true],[60,false],[3600,true],[3600,false]];
@@ -301,6 +326,35 @@ function verify(src){
   }
   for(const r of ['tester_finished','deinit']) assert.deepEqual(ml.filter(l=>l.endsWith(','+r)).map(l=>l.split(',')[3]).sort(),[...written].sort(),label+': '+r+' lists every sequence');
  }
+ // 3b. A deal with no lifecycle row (a closing deal drained after its sequence's end frame; a never-activated sequence's second
+ // fill and close): live writes the row that carries the change.
+ {const lateAll=run(src,{marks:60,rows:true,events:'all'},LATE);
+  assert.equal(lateAll.c.g_trace_failed,false,'the late-deal run is a complete capture');
+  const lateSkip=nonLive(lateAll),lifecycleOnly=nonLive(lateAll,false);
+  const ma=file(lateAll,FILES.marks),deals=file(lateAll,FILES.deals).map(l=>l.split(','));
+  const s10=String(lateAll.q.s10id),s11=String(lateAll.q.s11.v),value=l=>l.split(',').slice(4,15).join(',');
+  const dealOnly=[];
+  for(const [id,ended] of [[s10,'true'],[s11,'false']]){
+   const lastDeal=Math.max(...deals.filter(f=>f[2]===id).map(f=>Number(f[0])));
+   const rowsOf=ma.filter(l=>l.split(',')[3]===id),i=rowsOf.findIndex(l=>ord(l)>lastDeal),row=rowsOf[i],f=row.split(',');
+   assert.deepEqual([f[15],f[5],f[6],Number(f[7])],['event','false',ended,0],'sequence '+id+': the row after its last deal is an event row, not active, no lots');
+   assert.notEqual(value(row),value(rowsOf[i-1]),'sequence '+id+': the deal changed its values');
+   assert.ok(lifecycleOnly.has(ord(row))&&!lateSkip.has(ord(row)),'sequence '+id+': only the deal makes that row live');
+   dealOnly.push(row);
+  }
+  assert.ok(Number(deals.find(f=>f[2]===s10&&f[8]==='1')[0])>Number(file(lateAll,FILES.lifecycle).map(l=>l.split(',')).find(f=>f[2]===s10&&f[5]==='end')[0]),
+   's10\'s closing deal is drained after its end row');
+  // Without the deal, the registered read would change: those rows carry the value every later hour end reads.
+  assert.notDeepEqual(readPaths(ma.filter(l=>!lifecycleOnly.has(ord(l)))),readPaths(ma),'a lifecycle-only rule would change the registered read');
+  for(const [marks,rows] of SETTINGS){
+   const label='late deals, live, '+marks+' s, account rows '+rows;
+   const all=run(src,{marks,rows,events:'all'},LATE),live=run(src,{marks,rows,events:'live'},LATE);
+   assert.deepEqual(all.writes,run(B60,{marks,rows,events:null},LATE).writes,label+': all is B60\'s, byte for byte');
+   compare(all,live,lateSkip,label);
+   const ml=file(live,FILES.marks);
+   for(const row of dealOnly) assert.ok(ml.includes(row),label+': live writes the row the deal changed, '+row.split(',').slice(0,4).join(','));
+   assert.deepEqual(readPaths(ml),readPaths(file(all,FILES.marks)),label+': every sequence\'s hour-end path is the all run\'s');
+  }}
  // The failing capture: the row rule holds (an ended sequence holding lots is written), no read is claimed.
  {const failSkip=nonLive(run(src,{marks:60,rows:true,events:'all'},FAILING));
   for(const [marks,rows] of SETTINGS){
@@ -393,7 +447,7 @@ const MUTANTS=[
  ['an active sequence is skipped','!g_trace_sequences[i].logical_active && lots[i]==0.0 && !g_trace_sequences[i].state_changed','lots[i]==0.0 && !g_trace_sequences[i].state_changed'],
  ['a state change is ignored','!g_trace_sequences[i].logical_active && lots[i]==0.0 && !g_trace_sequences[i].state_changed','!g_trace_sequences[i].logical_active && lots[i]==0.0'],
  ['an allocation is not a state change','   g_trace_sequences[count].state_changed=true; // B61 event-rows: allocated\n',''],
- ['a first real entry is not a state change','         g_trace_sequences[index].state_changed=true; // B61 event-rows: first_real\n',''],
+ ['a deal is not a state change','   g_trace_sequences[index].state_changed=true; // B61 event-rows: deal\n',''],
  ['an end is not a state change','   g_trace_sequences[index].state_changed=true; // B61 event-rows: end\n',''],
  ['state changes are never consumed','if(reason=="event" || reason=="initial") for(int i=0;i<count;++i) g_trace_sequences[i].state_changed=false;',''],
  ['a minute frame consumes the state changes','if(reason=="event" || reason=="initial") for(int i=0;i<count;++i) g_trace_sequences[i].state_changed=false;','for(int i=0;i<count;++i) g_trace_sequences[i].state_changed=false;'],
@@ -404,14 +458,26 @@ const MUTANTS=[
  ['init accepts any value','if(Sequence_Export_Event_Rows!="all" && Sequence_Export_Event_Rows!="live") {','if(false) {'],
  ['init accepts any spelling of live','if(Sequence_Export_Event_Rows!="all" && Sequence_Export_Event_Rows!="live") {','if(Sequence_Export_Event_Rows!="all" && StringFind(Sequence_Export_Event_Rows,"live")<0) {'],
 ];
-let killed=0;const survivors=[],kills=[];
+// Equivalent edits: each must pass the proof, so it is shown to change nothing, not left out unseen.
+const EQUIVALENT=[
+ // GoatTraceDeal writes first_real only for an entry deal, and the deal flag below it, in the same call with no return
+ // between, sets the flag for every deal: the first_real flag is kept so that every lifecycle row sets it on its own line.
+ ['a first real entry is not a state change','         g_trace_sequences[index].state_changed=true; // B61 event-rows: first_real\n',''],
+ // An activation leaves logical_active true at the next event frame, so the row is written unless the sequence ended in the
+ // same boundary, and the end sets the flag.
+ ['an activation is not a state change','   g_trace_sequences[index].state_changed=true; // B61 event-rows: active\n',''],
+ // GoatTraceInit's initial frame runs before any sequence exists.
+ ['the initial frame never leaves rows out','(Sequence_Export_Event_Rows=="live" && (reason=="event" || reason=="initial"))','(Sequence_Export_Event_Rows=="live" && reason=="event")'],
+];
+let killed=0,equivalent=0;const survivors=[],kills=[];
+const apply=(label,from,to)=>{const n=TREE.split(from).length-1;assert.equal(n,1,'mutant "'+label+'": its anchor occurs exactly once (found '+n+')');return TREE.replace(from,()=>to);};
 for(const [label,from,to] of MUTANTS){
- const n=TREE.split(from).length-1;assert.equal(n,1,'mutant "'+label+'": its anchor occurs exactly once (found '+n+')');
- const mutated=TREE.replace(from,()=>to);
+ const mutated=apply(label,from,to);
  try{verify(mutated);survivors.push(label);}
  catch(error){killed++;kills.push([label,String(error.message).split('\n')[0].slice(0,140)]);}
 }
+for(const [label,from,to] of EQUIVALENT){verify(apply(label,from,to));equivalent++;}
 if(process.env.GOAT_B61_SHOW_KILLS) for(const [label,why] of kills) console.log('killed: '+label+' <- '+why);
 assert.deepEqual(survivors,[],'every mutant is caught');
-console.log(JSON.stringify({test:'b61_event_rows',passed:10,baseline:B60_SOURCE,marksRows:results.rows,eventRowsSkipped:results.skippedRows,
- mutants:{killed,total:MUTANTS.length},nativeTester:false}));
+console.log(JSON.stringify({test:'b61_event_rows',passed:11,baseline:B60_SOURCE,marksRows:results.rows,eventRowsSkipped:results.skippedRows,
+ mutants:{killed,total:MUTANTS.length,equivalentShownEquivalent:equivalent},nativeTester:false}));

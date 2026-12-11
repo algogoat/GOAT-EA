@@ -448,8 +448,8 @@ written on hour ends only, a floating swap up to 59 minutes stale) has its marks
 rule fails and swap, balance and equity are not measured, each naming the hourly marks. An exact reproduction
 reads no marks, so it stays comparable. The same holds for a run whose capture wrote live event rows only (B61:
 `Sequence_Export_Event_Rows=live`, Claude-Mac goatai#3136 7601056465: an event frame writes a row only for a
-sequence logically active, holding lots, or starting or ending in that event; every row not written keeps its
-ordinal). Its latest mark before a cut should equal what every event row would give, the ended sequence's row at
+sequence logically active, holding lots, or with a lifecycle row or a deal since the previous event frame; every
+row not written keeps its ordinal and carries the values of the sequence's last written row). Its latest mark before a cut should equal what every event row would give, the ended sequence's row at
 its ending event being the carry row, but until gate 5 on T3 proves that equality its marks.csv is never read here:
 the capture rule fails and swap, balance and equity are not measured, each naming the live event rows (named after
 the hourly marks when a run has both). Catch-ups and exports pin `all`.

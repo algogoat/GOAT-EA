@@ -1617,8 +1617,8 @@ class HoldupTests(unittest.TestCase):
 
     # ---- B61: a capture with live event rows (Claude-Mac goatai#3136 7601056465) ------------------------------------------
     # capture_event_rows "live" sets Sequence_Export_Event_Rows=live for that capture test only. The EA (B61 on) then writes an
-    # event frame's marks row only for a sequence live in it (logically active, holding lots, or starting or ending in that
-    # event) and says so in completion.csv and manifest.json, as test_studio_catchup_verdict's live_event_rows lays it out;
+    # event frame's marks row only for a sequence live in it (logically active, holding lots, or with a lifecycle row or a
+    # deal since the previous event frame) and says so in completion.csv and manifest.json, as test_studio_catchup_verdict's live_event_rows lays it out;
     # every other file and every minute, tester_finished and deinit row are the default capture's.
     B61 = 'V1.49-BETA17-61'
     EVENTS_GATE = (r'capture_event_rows live needs an EA that declares Sequence_Export_Event_Rows \(build B61 or later\); '

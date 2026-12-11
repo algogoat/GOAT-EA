@@ -8,7 +8,7 @@ struct GOAT_TRACE_SEQUENCE
    int direction;
    bool virtual_sequence,logical_active,ended,has_real_entry;
    double profit,commission,fee,swap;
-   bool state_changed; // B61 event-rows: a lifecycle row (allocated, active, first_real, end) written since the last event frame
+   bool state_changed; // B61 event-rows: a lifecycle row (allocated, active, first_real, end) or a deal for it since the last event frame
   };
 GOAT_TRACE_SEQUENCE g_trace_sequences[];
 ulong g_trace_orders[],g_trace_order_sequences[],g_trace_positions[],g_trace_position_sequences[],g_trace_deals[];
@@ -42,12 +42,14 @@ ulong g_trace_marks_frames_skipped=0;
 // B60:end marks-interval
 // B61:begin event-rows
 // B61 (Claude-Mac goatai#3136 7601056465): Sequence_Export_Event_Rows ("all", the default, B60's output; "live" the only
-// other value). With "live" an event frame (reason "event" or "initial") writes a sequence's marks row only when the
-// sequence is live in it: logically active (logical_active), or holding lots other than 0 in this frame (lots), or changing
-// state in this event (state_changed: a lifecycle row, allocated, active, first_real or end, was written for it since the
-// previous event frame). A row not written adds no bytes but advances g_trace_ordinal and g_trace_rows exactly as if it were
-// (as B60's skipped frames), so every other file's ordinals, the 1M-row marks switch and completion.csv's row count stay
-// those of an "all" run. Minute frames (B44's sparse rule, B60's interval), tester_finished and deinit are unchanged.
+// other value). With "live" an event frame (reason "event" or "initial") writes a sequence's marks row unless the sequence
+// is not logically active (logical_active), holds no lots in this frame (lots 0), and had no lifecycle row (allocated,
+// active, first_real, end) and no deal since the previous event frame (state_changed, set by each and cleared after each
+// event frame). A row's values change only through a deal (profit, commission, fee, swap), a lifecycle row (logical_active,
+// ended) or an open position (lots, floating, position swap), so a row left out equals the sequence's last written row.
+// A row not written adds no bytes but advances g_trace_ordinal and g_trace_rows exactly as if it were (as B60's skipped
+// frames), so every other file's ordinals, the 1M-row marks switch and completion.csv's row count stay those of an "all"
+// run. Minute frames (B44's sparse rule, B60's interval), tester_finished and deinit are unchanged.
 ulong g_trace_event_rows_skipped=0;
 // B61:end event-rows
 ulong g_trace_pending_ends[];
@@ -201,6 +203,7 @@ void GoatTraceDeal(const ulong deal)
    double fee=HistoryDealGetDouble(deal,DEAL_FEE),swap=HistoryDealGetDouble(deal,DEAL_SWAP);
    g_trace_sequences[index].profit+=profit;g_trace_sequences[index].commission+=commission;
    g_trace_sequences[index].fee+=fee;g_trace_sequences[index].swap+=swap;
+   g_trace_sequences[index].state_changed=true; // B61 event-rows: deal
    GoatTraceWritten(FileWrite(g_trace_files[3],++g_trace_ordinal,(long)HistoryDealGetInteger(deal,DEAL_TIME_MSC),sequence,deal,order,position,
       g_trace_sequences[index].direction,type,(int)HistoryDealGetInteger(deal,DEAL_ENTRY),HistoryDealGetDouble(deal,DEAL_VOLUME),HistoryDealGetDouble(deal,DEAL_PRICE),profit,commission,fee,swap,deal_magic,join_basis));
   }
@@ -257,8 +260,8 @@ void GoatTraceMarks(const string reason,const bool skip=false) // B60 marks-inte
       if(skip) {++g_trace_ordinal;g_trace_rows++;continue;}
       // B60:end marks-interval
       // B61:begin event-rows
-      // Not live in this event frame (not logically active, no lots, no lifecycle row since the previous event frame): the
-      // row is not written and adds no bytes, but the ordinal and the row count advance exactly as if it were.
+      // Not live in this event frame (not logically active, no lots, no lifecycle row and no deal since the previous event
+      // frame): the row is not written and adds no bytes, but the ordinal and the row count advance exactly as if it were.
       if(live_frame && !g_trace_sequences[i].logical_active && lots[i]==0.0 && !g_trace_sequences[i].state_changed)
         {++g_trace_ordinal;g_trace_rows++;g_trace_event_rows_skipped++;continue;}
       // B61:end event-rows
@@ -268,7 +271,7 @@ void GoatTraceMarks(const string reason,const bool skip=false) // B60 marks-inte
          floating[i],swap[i],net+floating[i]+swap[i],reason));
      }
    // B61:begin event-rows
-   // Every event frame consumes the lifecycle changes written before it ("all" and "live" alike; only "live" reads them).
+   // Every event frame consumes the lifecycle rows and deals before it ("all" and "live" alike; only "live" reads them).
    if(reason=="event" || reason=="initial") for(int i=0;i<count;++i) g_trace_sequences[i].state_changed=false;
    // B61:end event-rows
    double balance=AccountInfoDouble(ACCOUNT_BALANCE),equity=AccountInfoDouble(ACCOUNT_EQUITY);

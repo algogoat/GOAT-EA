@@ -1,4 +1,4 @@
-"""Keep the forward B58 candidate (B57 plus account-rows, chart-reads, headless and warm), the research B60 (B58 plus marks-interval, for the loss backcast; the tree carries the uncompiled B61 line's marked event-rows lines on top), the retained B57 (B56 plus handle-reset and the BRK_Start_Seq start path), B56 (B55 plus swap-spec), B55 (demo candidate for the dashboard fixes), B54 (research only), B53 (the experiments' final build), B52 (superseded, never installed), B51, B50, B49a, B47, B46, B45, B44, B43, B41, B40, B39, B38, EX33, SM32, SM31 and SP30 ones, distinct from release artifacts."""
+"""Keep the forward B58 candidate (B57 plus account-rows, chart-reads, headless and warm), the research B61 (B60 plus event-rows, for the loss backcast), the research B60 (B58 plus marks-interval, for the loss backcast), the retained B57 (B56 plus handle-reset and the BRK_Start_Seq start path), B56 (B55 plus swap-spec), B55 (demo candidate for the dashboard fixes), B54 (research only), B53 (the experiments' final build), B52 (superseded, never installed), B51, B50, B49a, B47, B46, B45, B44, B43, B41, B40, B39, B38, EX33, SM32, SM31 and SP30 ones, distinct from release artifacts."""
 import hashlib
 import json
 from pathlib import Path
@@ -8,6 +8,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
 CANDIDATE = ROOT / 'candidate-builds/beta17-B58'
+RESEARCH_B61 = ROOT / 'candidate-builds/beta17-B61'
 RESEARCH_B60 = ROOT / 'candidate-builds/beta17-B60'
 RETAINED_B57 = ROOT / 'candidate-builds/beta17-B57'
 RETAINED_B56 = ROOT / 'candidate-builds/beta17-B56'
@@ -37,13 +38,14 @@ B56_COMMIT = '5a07056fce93b00656d5a45d7fe36d543660032d'
 B57_COMMIT = '63b7876c2f28c2ee0543aaa730b0088c94ed802f'   # claude-pc/b57-line after GOAT-EA#368 (the B57 assembly): the compiled tree
 B58_COMMIT = 'd237c16c519af973a723c3211ea0cf27cbc25def'   # claude-pc/b57-line after GOAT-EA#398 (the B58 assembly): the compiled tree
 B60_COMMIT = 'c6cad38c82e74cc8ae7c49ac501746d5b0b33803'   # claude-pc/b60-hourly-marks after GOAT-EA#403's controller fix: the compiled tree
+B61_COMMIT = '9ece4a5003535e09c4e1748a751afb0aa3ededce'   # claude-pc/b61-event-rows after Codex's controller clearance 7606012572: the compiled tree
 
 
 def _b61_changed():
     """The files the B61 line changes (scripts/test_b61_no_drift.cjs CHANGED: event-rows, Claude-Mac goatai#3136 7601056465,
     and its identity lines). The tree is B60 plus marked B61 lines in these files, and every other B60 source is
     byte-identical (proven there, against B60's compiled commit). They carry B61's lines by design, so for B60 and every
-    earlier build each is checked at its own commit. B61 has no candidate folder: it is not compiled here."""
+    earlier build each is checked at its own commit."""
     guard = (ROOT / 'scripts/test_b61_no_drift.cjs').read_text(encoding='utf-8')
     return set(json.loads('[' + re.search(r"^const CHANGED=\[([^\]]*)\]", guard, re.M)[1].replace("'", '"') + ']'))
 
@@ -132,6 +134,44 @@ class StartProtocolCandidateTests(unittest.TestCase):
         for host in ('C:\\', 'G:\\', 'AppData'):
             self.assertNotIn(host, serialized)
 
+    def test_research_b61_candidate_binds_to_exact_source(self):
+        # B61 (goatai#3136 7601056465; rulings 1 and 2 and EA second read 7604950775; controller clearance 7606012572 at
+        # 9ece4a50): B60 plus event-rows (GOAT-EA#404), with its own identity in the same PR. A research build for the loss
+        # backcast: B58 stays the forward demo candidate, and nothing runs B61 before Claude-Mac's admission and gate 5 on T3.
+        # The tree IS B61: every source hashes to it and to the compiled commit, its build ID and marker are the tree's, and
+        # its compile receipt names that commit. It differs from B60 in exactly the files scripts/test_b61_no_drift.cjs marks;
+        # the input header is B60's. Compiled on MetaEditor 6380, as B60, and the receipt says so.
+        b61 = json.loads((RESEARCH_B61 / 'identity.json').read_text(encoding='utf-8'))
+        b61_changed = _b61_changed()
+        self.assertEqual(b61_changed, {'GOAT V1.49.mq5', 'GOATPortfolioChildAudit.mqh', 'GOATStudioSettingCompare.mqh',
+                                       'GOAT_SequenceExport.mqh', 'GOAT_SequencePackage.mqh'})
+        text = (ROOT / 'GOAT V1.49.mq5').read_text(encoding='utf-8-sig')
+        self.assertIn('#define   GOAT_VERSION_LABEL "1.49"', text)
+        self.assertIn('#define   GOAT_BUILD_ID "' + b61['build_id'] + '"', text)
+        self.assertIn('#define   GOAT_BUILD_MARKER "' + b61['build_marker'] + '"', text)
+        self.assertEqual((b61['build_id'], b61['build_marker']), ('V1.49-BETA17-61', 'B61'))
+        self.assertIsNone(b61['supersedes_candidate'])
+        self.assertEqual(b61['source_base'], B60_COMMIT, 'B61 is built on B60\'s compiled commit')
+        self.assertEqual(b61['consolidates'], ['B61.e'])
+        self.assertEqual(list(b61['consolidated_heads']), b61['consolidates'])
+        for relative, expected in b61['sources'].items():
+            self.assertEqual(hashlib.sha256((ROOT / relative).read_bytes()).hexdigest(), expected, relative)
+            self.assertEqual(hashlib.sha256(_checked_out_blob(B61_COMMIT, relative)).hexdigest(), expected, relative + ' (B61 commit)')
+        receipt = json.loads((RESEARCH_B61 / 'compile-receipt.json').read_text(encoding='utf-8'))
+        self.assertEqual(receipt['source_head'], B61_COMMIT, 'the receipt names the compiled commit, not prose')
+        self.assertIn('MetaEditor 5.0.0.6380', receipt['compiler_mode'])
+        self.assertEqual(receipt['output']['sha256'], b61['binary']['sha256'])
+        self.assertEqual(hashlib.sha256((RESEARCH_B61 / b61['binary']['name']).read_bytes()).hexdigest(), b61['binary']['sha256'])
+        b60 = json.loads((RESEARCH_B60 / 'identity.json').read_text(encoding='utf-8'))
+        self.assertEqual(list(b61['sources']), list(b60['sources']), 'same compile closure as B60')
+        self.assertEqual(sorted(name for name in b61['sources'] if b61['sources'][name] != b60['sources'][name]), sorted(b61_changed),
+                         'B61 differs from B60 in exactly the files scripts/test_b61_no_drift.cjs marks')
+        self.assertEqual(b61['sources']['GOAT_Inputs_Definitions.mqh'], b60['sources']['GOAT_Inputs_Definitions.mqh'], 'B60\'s input header')
+        self.assertFalse(b61['native_qualified'])
+        self.assertFalse(b61['customer_delivery'])
+        serialized = json.dumps(b61)
+        for host in ('C:\\', 'G:\\', 'AppData'):
+            self.assertNotIn(host, serialized)
     def test_research_b60_candidate_binds_to_exact_source(self):
         # B60 (goatai#3136 7579454537; EA second read 7593959734; controller clearance 7594637481): B58 plus marks-interval
         # (GOAT-EA#403), with its own identity in the same PR. A research build for the loss backcast: B58 stays the forward
@@ -147,7 +187,6 @@ class StartProtocolCandidateTests(unittest.TestCase):
                                        'GOAT_SequenceExport.mqh', 'GOAT_SequencePackage.mqh'})
         b61_changed = _b61_changed()
         self.assertEqual(b61_changed, b60_changed, 'B61 changes the same five files as B60')
-        self.assertFalse((ROOT / 'candidate-builds/beta17-B61').exists(), 'B61 is not compiled here: no candidate folder')
         text = _checked_out_blob(B60_COMMIT, 'GOAT V1.49.mq5').decode('utf-8-sig')
         self.assertIn('#define   GOAT_VERSION_LABEL "1.49"', text)
         self.assertIn('#define   GOAT_BUILD_ID "' + b60['build_id'] + '"', text)

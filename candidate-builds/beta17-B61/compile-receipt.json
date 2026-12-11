@@ -1,0 +1,25 @@
+{
+  "schema": "goat-ea-hotfix-build-v1",
+  "compile_started_at": "2026-12-11T01:04:37.4974673Z",
+  "compiler_sha256": "0f1f2386d27b3996dbad4d2cbf2b060ac1f3d536fcd38d4885d92b7a4e46c9af",
+  "compiler_mode": "/portable, IDLE, outside every terminal folder; MetaEditor 5.0.0.6380 (a portable copy of Terminal 3's MetaEditor64.exe, sha256 equal to the installed one); B58's include root copied (308 files, include_tree_digest a1e277210b3a924fc17a8ee467d3165b59fc2fb25fe3d60b30ab9a7ff2327215) (tools/compile-ea.ps1 5f6af306)",
+  "source_head": "9ece4a5003535e09c4e1748a751afb0aa3ededce",
+  "source_sha256": "d3156c4a8ef26259c1e92e762b1886446608810c92b80c948a559ea2b0e8f232",
+  "staged_source_sha256": "d3156c4a8ef26259c1e92e762b1886446608810c92b80c948a559ea2b0e8f232",
+  "header_sha256": "e3490885868ea81ba679a59daf0097f3e878a62282bb243f62967a6c04a08fca",
+  "closure_files": 42,
+  "outcome": "COMPILE_OK",
+  "result_line": "Result: 0 errors, 0 warnings, 39412 ms elapsed, cpu='X64 Regular'",
+  "compile_log": "compile.log",
+  "compile_log_sha256": "5909608b4d9414eee6f52a0aa89e498528bd1d31abc61835afaadda8babaacfc",
+  "compile_log_bytes": 61408,
+  "metaeditor_process_exit_code": 1,
+  "stage_cleaned": true,
+  "runtime_output_overwritten": false,
+  "output": {
+    "sha256": "547da58cecae12dfc0dedcb49fe9128a8cd02e12341c29c1f55dea9fa4b3a463",
+    "bytes": 2750898
+  },
+  "reproducibility": "MetaEditor output is not byte-reproducible; this is the one binary to use. Its closure is B60's 42 files; 5 differ from B60 (GOAT V1.49.mq5, GOATPortfolioChildAudit.mqh, GOATStudioSettingCompare.mqh, GOAT_SequenceExport.mqh, GOAT_SequencePackage.mqh: event-rows and the two identity lines), each changed line marked B61 or inside a marked block, the two identity lines apart (scripts/test_b61_no_drift.cjs). The full compile log is kept beside it (compile.log; scripts/candidate_compile_receipt.py). Compiled on MetaEditor 6380, as B60; the standard-library files it includes are byte-identical in the include root and in Terminal 3's 6380 data folder.",
+  "native_qualification": "NONE: not run in the tester or on a chart yet. Owed first: Claude-Mac's admission for the loss backcast, then gate 5 on T3 (XAGUSD, the all and live captures compared; goatai loser-backcast prereg section 15 entry 9)."
+}

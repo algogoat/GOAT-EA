@@ -174,14 +174,16 @@ copy as production does and prepares the native `RSI_TF_=1||0||1||1||Y` through 
 `controller/test_studio_ea_init_rules.py` `SeedLaneTesterTests`: a tester-refused job fails at
 `seed-validate` and `seed-prepare` naming the job, and nothing is prepared; allowed jobs
 validate; the rule that reads the test start uses the seed job's own `FromDate`.
+`controller/test_studio_seed.py` covers #347. After a complete legacy SET validates,
+the frozen copy must add exactly the omitted, optimizable non-string inputs in
+`self_named_inputs` at their declared defaults with fixed flags. Preserve every
+stated trading value, literal string and active axis. Only the seed description is retagged.
 
 **Not covered.** A schema that is already key-sorted when it is handed to the store cannot be
 told from the contract there; `contracts()` is the only loader. Other test fixtures still
 assign the schema object straight onto the store (`test_goat_studio.PortableControllerTests`).
 A seed batch prepared before `check_tester_init` joined the seed lane is not checked again
-when it starts or resumes. On the v149 contract the seed lane refuses a SET that omits the
-appended optimization axes (`Pinned seed inputs changed a template trading value`,
-`studio_seed._freeze`), which `prepare-batch` accepts: the lanes still differ there.
+when it starts or resumes.
 Whether the EA's `OnTesterInit` range check accepts `EMA_Mode` 0..2 in a Prove batch is not
 shown by a run; it is the form the rule calls native.
 

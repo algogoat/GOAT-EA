@@ -18,10 +18,10 @@ from campaign_ledger import sha
 from studio_bridge import write_json
 from studio_installation import read_json
 from studio_native_gate import GateBusy,exclusive_gate
-from studio_optimization_inputs import explicit_optimization_inputs,verify_explicit_inputs
+from studio_optimization_inputs import explicit_optimization_inputs,self_named_inputs,verify_explicit_inputs
 from studio_research_launch import ResearchLaunchRefused
 from studio_settings import validate_tester
-from studio_strategy_settings import read_values,numeric
+from studio_strategy_settings import appended_default,read_values,numeric
 from studio_template_tools import source_bytes,validate_raw
 from studio_seed_results import collect,read_seed_json,MAX_MANIFEST_BYTES,MAX_STATE_BYTES,MAX_RESULT_BYTES,MAX_XML_BYTES
 from studio_seed_slot import guard_active_seed
@@ -48,6 +48,28 @@ UNOWNED_BETWEEN_MEMBERS='Unowned selected-terminal process appeared between seed
 # inventory has finished, which can run through a full WMI stall retry (about 2 minutes) before the launch.
 REIDENTIFY_EARLY_SECONDS=2
 REIDENTIFY_LATE_SECONDS=240
+
+
+def verify_seed_pins(original, values, schema, axes, description):
+    """Check the exact additions allowed after validation of a complete template (#347)."""
+    if any(values.get(name) != original[name] for name in axes):
+        raise ValueError('Pinned seed inputs changed the frozen template axes')
+    added = set(self_named_inputs(schema)) - original.keys()
+    if values.keys() != (original.keys() | added) or values.get('EA_Desc') != description:
+        raise ValueError('Pinned seed inputs changed the template input set or description')
+    for name in added:
+        default = appended_default(schema['inputs'][name])
+        if values[name] != '||'.join((default, default, '0', default, 'N')):
+            raise ValueError('Pinned seed inputs changed an appended default: ' + name)
+    for name, before in original.items():
+        if name == 'EA_Desc':
+            continue
+        after = values[name]
+        if schema['inputs'][name]['type'] != 'string':
+            before, after = before.split('||', 1)[0], after.split('||', 1)[0]
+        if before != after:
+            raise ValueError('Pinned seed inputs changed a template trading value')
+    verify_explicit_inputs(values, schema, axes)
 
 
 def digest(path):return hashlib.sha256(Path(path).read_bytes()).hexdigest()
@@ -252,13 +274,9 @@ class SeedRunner:
             frozen=b'\xff\xfe'+explicit_optimization_inputs(tagged,self.c.schema).encode('utf-16-le')
             values=read_values(frozen)
             pinned=validate_raw(frozen,self.c.schema,self.c.policy,require_optimization=True)
-            if pinned['active_axes']!=valid['active_axes'] or any(values[name]!=original_values[name] for name in valid['active_axes']):
+            if pinned['active_axes']!=valid['active_axes']:
                 raise ValueError('Pinned seed inputs changed the frozen template axes')
-            if set(values)!=set(original_values) or any(values[name].split('||')[0]!=original_values[name].split('||')[0]
-                    for name in values if name!='EA_Desc' and self.c.schema['inputs'][name]['type']!='string') or any(
-                    values[name]!=original_values[name] for name in values if name!='EA_Desc' and self.c.schema['inputs'][name]['type']=='string'):
-                raise ValueError('Pinned seed inputs changed a template trading value')
-            verify_explicit_inputs(values,self.c.schema,valid['active_axes'])
+            verify_seed_pins(original_values,values,self.c.schema,valid['active_axes'],desc)
             # Every input the template omits runs at the build's compiled default, never at the terminal's last-used value
             # (GOAT-EA#250; Claude-Mac goatai#2587 6247162261), and optimizable pins carry an explicit N flag, so no stale
             # flag adds an axis. The frozen SET bytes are unchanged; only the startup config carries the pins.

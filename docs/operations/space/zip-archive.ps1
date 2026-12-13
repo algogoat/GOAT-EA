@@ -3,7 +3,14 @@
 #
 #   1. refuse: a source or destination on E: or F: (Vince's own drives); a source on the needs-live list (or inside, or
 #      containing, a listed path); a source holding a junction or symlink; an existing zip (create-only); an empty source;
-#      a reserved device name or a name ending in a dot or space, in the source or on the source or destination path
+#      a reserved device name or a name ending in a dot or space, in the source or on the source or destination path;
+#      and with -RemoveSource only (Claude-Mac goatai#3136 7668088558 ruling 2; Codex PC 7668147693):
+#      - a destination on the source's PHYSICAL disk (Get-Partition disk numbers; C: and G: are both disk 3 on this PC),
+#        or a disk that cannot be read;
+#      - an <DestRoot>\INDEX.csv that is not in archive-copy.ps1's form (it must take this archive's row, step 5a2);
+#      - a source that research records cite, that holds a cited folder or lies inside one (the run-time needs-live list;
+#        see "Citations" below), or a citation set that cannot be trusted (an unreadable or malformed citation file, a
+#        link inside the citations root, a hold-up root that cannot be listed). The source stays exactly where it is.
 #   2. hash every source file (SHA-256) into a manifest
 #   3. zip to <DestRoot>\<leaf>.zip, the manifest beside it as <leaf>.zip.manifest.csv
 #   4. open the zip and hash every entry; the entry set must equal the manifest and every hash must match; on any mismatch
@@ -11,6 +18,9 @@
 #   5. only with -RemoveSource (Codex on #332: a source written after the zip must never be deleted):
 #      a. every source file is hashed again; any file that changed, went missing or appeared since the manifest deletes
 #         the zip, removes nothing, exit 3;
+#      a2. one row (path, source, row, archived_utc, newest_utc, files, bytes, manifest sha256, cited_by) is appended to
+#         <DestRoot>\INDEX.csv in archive-copy.ps1's form and read back; if it cannot be, nothing is removed (the verified
+#         zip and manifest are kept), exit 3;
 #      b. each file is opened with read and delete rights and no sharing at all (nobody else can read, write, rename or
 #         replace it meanwhile), hashed through that handle, and deleted THROUGH THAT HANDLE (never by path) only when it
 #         still equals its manifest row; a file that changed stays, the removal stops there (the zip, which holds every
@@ -18,10 +28,30 @@
 #      c. the empty folders go, and a 'complete' row is appended to <DestRoot>\ARCHIVE-INDEX.csv. A file that appeared
 #         after a stays with its folders ('partial' row), exit 3.
 #   A manifest or zip that fails while being written (disk full, an unreadable file) is removed by the run, exit 3.
-# Exit 0 = archived (or planned with -DryRun), 2 = refused before any write, 3 = verification failed or the source changed
-# (nothing of the changed source is removed).
+# Exit 0 = archived (or planned with -DryRun), 2 = refused before any write, 3 = verification failed, the source changed
+# (nothing of the changed source is removed) or the index row could not be written (nothing is removed).
+#
+# Citations (12-12 21:40Z: a -RemoveSource run zipped 16 suite hold-ups and removed them; 7 were cited by 196 research
+# *.result.json deals_path fields, and the month-old static -NeedsLive list named none of them). With -RemoveSource the set
+# of folders research records cite is built at run time, before any write:
+#   - every *.result.json under -CitationsRoot: ONLY its deals_path and mt5_report_path fields are used. A field that is
+#     present must be a path; the cited folder is the hold-up the file lies in (the child of a -HoldupRoot, else
+#     <...>\holdups\<id>), otherwise the file's own folder;
+#   - every parity*.json under -CitationsRoot: every string value that is a path under a hold-up root cites that hold-up,
+#     and every string value naming a hold-up id as a whole word (no letter, digit, '-' or '_' joined to it) cites it;
+#   - a folder or file with a protected name (sealed, held-out or holdout data, the sealed bcs1 b02/b09 hold-ups) and the
+#     -CitationsSkip folders are never opened, only counted;
+#   - paths are compared case-insensitively after '/', the \\?\ forms, '.', '..' and, through the file system, links,
+#     subst drives and 8.3 names in every parent are resolved; the source itself is resolved in full. A cited folder itself
+#     and anything protected are never opened.
+# The cited folders form the run-time needs-live list; the static -NeedsLive list is still required with -RemoveSource and
+# is checked as before, so the two are a union. Only counts and the refused folder ids with their citation counts print.
 param([Parameter(Mandatory)][string]$Source, [Parameter(Mandatory)][string]$DestRoot, [string]$NeedsLive = '',
       [switch]$RemoveSource, [switch]$DryRun,
+      [string]$CitationsRoot = 'G:\GOAT-Build-Artifacts\claude-pc-ops\research',            # research records (-RemoveSource only)
+      [string[]]$HoldupRoot = @('C:\Users\web\AppData\Local\GOAT Portfolio Desktop\suite\*\holdups'),   # wildcards resolved at run time
+      [string[]]$CitationsSkip = @('loser-model\backcast-s0\*\s1-run\b09'),               # folders under -CitationsRoot never opened
+      [scriptblock]$DiskOf = $null,         # TEST HOOK ONLY (the physical disk of a path; a production run reads Get-Partition)
       [scriptblock]$AfterZip = $null,       # TEST HOOK ONLY (corrupt or truncate the zip, or change a source file); a production run never passes it
       [scriptblock]$BeforeRemove = $null,   # TEST HOOK ONLY (change or add a source file between 5a and 5b); a production run never passes it
       [scriptblock]$BeforeZip = $null,      # TEST HOOK ONLY (make the zip's creation fail after the manifest is written)
@@ -96,6 +126,261 @@ $OddName = '^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[0-9¹²³]|LPT[0-9¹²³])(\.
 foreach ($p in $Source, $DestRoot) {
   foreach ($seg in ($p -split '[\\/]')) { if ($seg -and $seg -ne '.' -and $seg -ne '..' -and $seg -ne '?' -and $seg -match $OddName) { Refuse "the path $p has the segment '$seg', a reserved device name or a name ending in a dot or space" } }
 }
+# ---- Citations, the run-time needs-live list, the physical-disk rule and the index row (Claude-Mac goatai#3136 7668088558
+# ruling 2; Codex PC 7668147693). The Cite functions read only; tests and probes may load them alone from this file's AST.
+$CiteIndexHeader = 'path,source,row,archived_utc,newest_utc,files,bytes,manifest_sha256,cited_by'
+function Test-CiteClosedName([string]$Name) {
+  # A name the citation walk never opens (archive-copy.ps1's protected names, plus the sealed b09 hold-up): sealed data,
+  # held-out or holdout data in any spelling (not inside a longer word), the sealed bcs1 b02 and b09 hold-ups.
+  return ($Name -match '(?i)(sealed|(?<![a-z])(held|hold)[-_. ]?out|bcs1-b0[29]-t3-1211)')
+}
+function Initialize-CiteNative {
+  # FinalPath: GetFinalPathNameByHandle on a folder opened with NO access rights (attributes only), so links, subst drives
+  # and 8.3 names resolve; $null when it cannot be opened.
+  if ('ZipArchiveCites1' -as [type]) { return }
+  Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices; using System.Text; using Microsoft.Win32.SafeHandles;
+public static class ZipArchiveCites1 {
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr sa, uint disp, uint flags, IntPtr tmpl);
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  static extern uint GetFinalPathNameByHandleW(SafeFileHandle h, StringBuilder buf, uint len, uint flags);
+  public static string FinalPath(string dir) {
+    if (dir.Length == 2 && dir[1] == ':') dir += @"\";
+    string p = dir.StartsWith(@"\\?\") ? dir : (dir.StartsWith(@"\\") ? @"\\?\UNC\" + dir.Substring(2) : @"\\?\" + dir);
+    using (SafeFileHandle h = CreateFileW(p, 0, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero)) {
+      if (h.IsInvalid) return null;
+      StringBuilder sb = new StringBuilder(1024);
+      uint n = GetFinalPathNameByHandleW(h, sb, (uint)sb.Capacity, 0);
+      if (n >= (uint)sb.Capacity) { sb = new StringBuilder((int)n + 1); n = GetFinalPathNameByHandleW(h, sb, (uint)sb.Capacity, 0); if (n >= (uint)sb.Capacity) return null; }
+      if (n == 0) return null;
+      string r = sb.ToString();
+      if (r.StartsWith(@"\\?\UNC\")) r = @"\\" + r.Substring(8); else if (r.StartsWith(@"\\?\")) r = r.Substring(4);
+      return r.TrimEnd('\\');
+    }
+  }
+}
+'@
+}
+function ConvertTo-CiteLexical([string]$Path) {
+  # '/' to '\', the \\?\ and \\?\UNC\ forms dropped, '.' and '..' resolved, no trailing '\'. Throws on a path that is not valid.
+  $q = $Path.Trim().Replace('/', '\')
+  if ($q.StartsWith('\\?\UNC\', [StringComparison]::OrdinalIgnoreCase)) { $q = '\\' + $q.Substring(8) } elseif ($q.StartsWith('\\?\')) { $q = $q.Substring(4) }
+  return [IO.Path]::GetFullPath($q).TrimEnd('\')
+}
+function Join-CiteSegments([string[]]$Parts, [int]$Take) {
+  # The first $Take segments as a path; a bare drive keeps its root backslash.
+  $upTo = $Take - 1
+  $joined = ($Parts[0..$upTo]) -join '\'
+  if ($joined -match '^[A-Za-z]:$') { $joined += '\' }
+  return $joined
+}
+function Test-CiteSkipped([string]$Lexical, [string]$RootLex, [string[]]$Skip) {
+  # True when the path is, or lies inside, a -CitationsSkip folder under the citations root.
+  if (-not $RootLex -or -not $Skip) { return $false }
+  $pre = $RootLex + '\'
+  if (-not $Lexical.StartsWith($pre, [StringComparison]::OrdinalIgnoreCase)) { return $false }
+  $rel = $Lexical.Substring($pre.Length)
+  foreach ($pat in $Skip) { if (-not $pat) { continue }; $inside = $pat.TrimEnd('\') + '\*'; if ($rel -like $pat -or $rel -like $inside) { return $true } }
+  return $false
+}
+function Resolve-CiteFolder([string]$Lexical, [string]$RootLex, [string[]]$Skip) {
+  # The canonical form of a lexical path: its parents are resolved through the file system (links, subst drives, 8.3
+  # names) down to the last one before a closed folder (a protected name or a -CitationsSkip folder); the path's own name
+  # and everything from the first closed parent down are kept as written. So the path itself and anything closed are never
+  # opened, and a parent only with no access rights. Results are cached per run in $script:CiteFinal.
+  if ($null -eq $script:CiteFinal) { $script:CiteFinal = @{} }
+  $segs = $Lexical.Split('\')
+  $last = $segs.Count - 1
+  $minimum = 1; if ($Lexical.StartsWith('\\')) { $minimum = 4 }
+  $open = $last
+  for ($kk = 1; $kk -le $last; $kk++) {
+    $pre = Join-CiteSegments $segs $kk; $nm = $segs[$kk - 1]; $preLex = $pre.TrimEnd('\')
+    if (($kk -gt 1 -and (Test-CiteClosedName $nm)) -or (Test-CiteSkipped $preLex $RootLex $Skip)) { $open = $kk - 1; break }
+  }
+  for ($kk = $open; $kk -ge $minimum; $kk--) {
+    $pre = Join-CiteSegments $segs $kk
+    if (-not $script:CiteFinal.ContainsKey($pre)) {
+      $fin = $null
+      if ([IO.Directory]::Exists($pre)) { $fin = [ZipArchiveCites1]::FinalPath($pre); if (-not $fin) { $fin = $pre.TrimEnd('\') } }
+      $script:CiteFinal[$pre] = $fin
+    }
+    $fin = $script:CiteFinal[$pre]
+    if ($fin) { $rest = $segs[$kk..$last] -join '\'; return ($fin + '\' + $rest) }
+  }
+  return $Lexical
+}
+function Get-CiteHoldupFolder([string]$Canon, [string[]]$HoldRoots) {
+  # The hold-up folder a canonical path lies in: the child of a hold-up root, else <...>\holdups\<id> by its first
+  # 'holdups' segment; $null when it lies in neither.
+  foreach ($hr in $HoldRoots) {
+    $pre = $hr + '\'
+    if ($Canon.StartsWith($pre, [StringComparison]::OrdinalIgnoreCase)) { $tail = $Canon.Substring($pre.Length); return ($pre + $tail.Split('\')[0]) }
+  }
+  $at = $Canon.IndexOf('\holdups\', [StringComparison]::OrdinalIgnoreCase)
+  if ($at -lt 0) { return $null }
+  $cut = $at + 9; $tail = $Canon.Substring($cut)
+  return ($Canon.Substring(0, $cut) + $tail.Split('\')[0])
+}
+function Test-CiteOverlap([string]$One, [string]$Two) {
+  # The same folder, or one inside the other (case-insensitive).
+  $oneIn = $One + '\'; $twoIn = $Two + '\'
+  return ($One -ieq $Two -or $One.StartsWith($twoIn, [StringComparison]::OrdinalIgnoreCase) -or $Two.StartsWith($oneIn, [StringComparison]::OrdinalIgnoreCase))
+}
+function Add-Cite([hashtable]$Map, [string]$Folder, [string]$By) {
+  # Records that the citation file $By (relative to the citations root) cites $Folder; each file counts once per folder.
+  if (-not $Map.ContainsKey($Folder)) { $Map[$Folder] = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase) }
+  [void]$Map[$Folder].Add($By)
+}
+function Get-CiteStrings($Node, [Collections.ArrayList]$Into) {
+  # Every string value in a parsed JSON document (property names are not values).
+  if ($null -eq $Node) { return }
+  if ($Node -is [string]) { [void]$Into.Add($Node); return }
+  if ($Node -is [Management.Automation.PSCustomObject]) { foreach ($pp in $Node.PSObject.Properties) { Get-CiteStrings $pp.Value $Into }; return }
+  if ($Node -is [Array]) { foreach ($el in $Node) { Get-CiteStrings $el $Into } }
+}
+function Get-CiteHoldupRoots([string[]]$Patterns) {
+  # The hold-up roots that exist now (wildcards resolved at run time), each as its final path.
+  $found = [Collections.ArrayList]::new()
+  foreach ($pat in $Patterns) {
+    if (-not $pat) { continue }
+    foreach ($hit in @(Get-Item -Path $pat -Force -ErrorAction SilentlyContinue)) {
+      if (-not $hit.PSIsContainer) { continue }
+      $fin = [ZipArchiveCites1]::FinalPath($hit.FullName); if (-not $fin) { $fin = $hit.FullName.TrimEnd('\') }
+      if (-not ($found -contains $fin)) { [void]$found.Add($fin) }
+    }
+  }
+  return $found.ToArray()
+}
+function Get-CitationSet([string]$Root, [string[]]$Skip, [string[]]$HoldRoots) {
+  # Walks $Root by name (never opening a closed folder or file; a link inside refuses) and reads every *.result.json
+  # (deals_path and mt5_report_path only) and parity*.json (string values only). Returns Cited (canonical cited folder ->
+  # the citing files, relative to $Root), ParityTexts (relative file, its string values joined), the counts, and Bad (why
+  # the set cannot be trusted; then nothing else in it may be used).
+  Initialize-CiteNative
+  $set = [pscustomobject]@{ Cited = @{}; ParityTexts = [Collections.ArrayList]::new(); Results = 0; ResultsCiting = 0; Parity = 0; NotOpened = 0; Bad = $null }
+  try { $citeRootLex = ConvertTo-CiteLexical $Root } catch { $set.Bad = "the citations root $Root is not a valid path"; return $set }
+  if (-not [IO.Directory]::Exists($citeRootLex)) { $set.Bad = "the citations root $citeRootLex cannot be read"; return $set }
+  $walk = [Collections.Stack]::new(); $walk.Push((New-Object IO.DirectoryInfo $citeRootLex))
+  $relFrom = $citeRootLex.Length + 1
+  while ($walk.Count -gt 0) {
+    $dir = $walk.Pop()
+    try { $subs = @($dir.EnumerateDirectories()); $leaves = @($dir.EnumerateFiles()) } catch { $set.Bad = "the citations folder $($dir.FullName) cannot be listed ($($_.Exception.Message))"; return $set }
+    foreach ($sd in $subs) {
+      $rel = $sd.FullName.Substring($relFrom)
+      if ((Test-CiteClosedName $sd.Name) -or (Test-CiteSkipped $sd.FullName $citeRootLex $Skip)) { $set.NotOpened++; continue }
+      if ($sd.Attributes -band [IO.FileAttributes]::ReparsePoint) { $set.Bad = "the citations root holds a link ($rel), whose target could hold citations the walk would miss"; return $set }
+      $walk.Push($sd)
+    }
+    foreach ($lf in $leaves) {
+      $isResult = $lf.Name -like '*.result.json'; $isParity = $lf.Name -like 'parity*.json'
+      if (-not ($isResult -or $isParity)) { continue }
+      $rel = $lf.FullName.Substring($relFrom)
+      if (Test-CiteClosedName $lf.Name) { $set.NotOpened++; continue }
+      $doc = $null
+      try { $doc = [IO.File]::ReadAllText($lf.FullName) | ConvertFrom-Json } catch { $set.Bad = "the citation file $rel cannot be read as JSON"; return $set }
+      if ($null -eq $doc) { $set.Bad = "the citation file $rel is empty or not JSON"; return $set }
+      if ($isResult) {
+        $set.Results++
+        if ($doc -isnot [Management.Automation.PSCustomObject]) { $set.Bad = "the citation file $rel is not a JSON object"; return $set }
+        $citing = $false
+        foreach ($key in 'deals_path', 'mt5_report_path') {
+          $prop = $doc.PSObject.Properties[$key]
+          if (-not $prop -or $null -eq $prop.Value -or ($prop.Value -is [string] -and -not $prop.Value)) { continue }
+          if ($prop.Value -isnot [string]) { $set.Bad = "the $key of the citation file $rel is not a string"; return $set }
+          try {
+            $pv = $prop.Value; if (-not [IO.Path]::IsPathRooted($pv.Replace('/', '\'))) { $pv = Join-Path $lf.DirectoryName $pv }
+            $parentLex = [IO.Path]::GetDirectoryName((ConvertTo-CiteLexical $pv))
+          } catch { $set.Bad = "the $key of the citation file $rel is not a valid path"; return $set }
+          if (-not $parentLex) { $set.Bad = "the $key of the citation file $rel names no folder"; return $set }
+          $citedCanon = Resolve-CiteFolder $parentLex $citeRootLex $Skip
+          $hold = Get-CiteHoldupFolder $citedCanon $HoldRoots; if ($hold) { $citedCanon = $hold }
+          Add-Cite $set.Cited $citedCanon $rel; $citing = $true
+        }
+        if ($citing) { $set.ResultsCiting++ }
+      } else {
+        $set.Parity++
+        $strs = [Collections.ArrayList]::new(); Get-CiteStrings $doc $strs
+        foreach ($sv in $strs) {
+          # A path under a hold-up root cites that hold-up; a string that is not a valid path is read for ids only.
+          if ($sv -notmatch '(?i)holdups' -or $sv -notmatch '^\s*([A-Za-z]:[\\/]|[\\/]{2})') { continue }
+          $hold = $null
+          try { $hold = Get-CiteHoldupFolder (Resolve-CiteFolder (ConvertTo-CiteLexical $sv) $citeRootLex $Skip) $HoldRoots } catch { $hold = $null }
+          if ($hold) { Add-Cite $set.Cited $hold $rel }
+        }
+        [void]$set.ParityTexts.Add(@($rel, ($strs -join "`n")))
+      }
+    }
+  }
+  return $set
+}
+function Get-CiteLiveList($CiteSet, [string[]]$HoldRoots, [string]$SourceCanon) {
+  # The run-time needs-live list: every cited folder, plus every hold-up folder (each child of a hold-up root now, and the
+  # source when its parent is a hold-up root or a 'holdups' folder) whose id a parity file names as a whole word. Sets
+  # $CiteSet.Bad when a hold-up root cannot be listed.
+  $liveFolders = $CiteSet.Cited
+  $holds = [Collections.ArrayList]::new()
+  foreach ($hr in $HoldRoots) {
+    try { foreach ($child in [IO.Directory]::GetDirectories($hr)) { $childPath = $hr + '\' + [IO.Path]::GetFileName($child); [void]$holds.Add($childPath) } } catch { $CiteSet.Bad = "the hold-up root $hr cannot be listed ($($_.Exception.Message))"; return $liveFolders }
+  }
+  $srcParent = [IO.Path]::GetDirectoryName($SourceCanon)
+  if ($srcParent -and (([IO.Path]::GetFileName($srcParent) -ieq 'holdups') -or ($HoldRoots -contains $srcParent))) { [void]$holds.Add($SourceCanon) }
+  foreach ($hf in $holds) {
+    $id = [IO.Path]::GetFileName($hf)
+    $rx = '(?i)(?<![A-Za-z0-9_-])' + [regex]::Escape($id) + '(?![A-Za-z0-9_-])'
+    foreach ($pt in $CiteSet.ParityTexts) { if ($pt[1] -match $rx) { Add-Cite $liveFolders $hf $pt[0] } }
+  }
+  return $liveFolders
+}
+function Get-CiteHits([hashtable]$LiveMap, [string]$SourceCanon) {
+  # 'id (n)' for every cited folder the source is, holds or lies inside; n = the citation files that cite it.
+  foreach ($cf in @($LiveMap.Keys | Sort-Object)) { if (Test-CiteOverlap $cf $SourceCanon) { '{0} ({1})' -f [IO.Path]::GetFileName($cf), $LiveMap[$cf].Count } }
+}
+function Get-CiteDisk([string]$PathOnDisk) {
+  # The physical disk number (Get-Partition) of the volume a drive-letter path is on, as text; $null when it cannot be read.
+  if ($DiskOf) { $hooked = & $DiskOf $PathOnDisk; if ($null -eq $hooked) { return $null }; return [string]$hooked }
+  $driveRoot = [IO.Path]::GetPathRoot($PathOnDisk)
+  if ($driveRoot -notmatch '^[A-Za-z]:\\?$') { return $null }
+  try { $partitions = @(Get-Partition -DriveLetter $driveRoot[0] -ErrorAction Stop) } catch { return $null }
+  $nums = @($partitions | ForEach-Object { $_.DiskNumber } | Sort-Object -Unique)
+  if ($nums.Count -ne 1) { return $null }
+  return [string]$nums[0]
+}
+function Get-CiteIndexRefusal([byte[]]$Raw) {
+  # $null when the bytes are an index in archive-copy.ps1's form (strict UTF-8, no byte-order mark, the exact header, LF
+  # line ends only, a final line feed, every row nine CSV fields) or empty, else what is wrong. Throws on bytes that are
+  # not UTF-8.
+  if (-not $Raw.Length) { return $null }
+  $text = (New-Object Text.UTF8Encoding($false, $true)).GetString($Raw)
+  if ($text[0] -eq [char]0xFEFF) { return 'it starts with a byte-order mark' }
+  if ($text.IndexOf("`r") -ge 0) { return 'it holds a carriage return (rows are LF-only)' }
+  if (-not $text.EndsWith("`n")) { return 'it does not end with a line feed (its last row is incomplete)' }
+  $cut = $text.Length - 1
+  $idxLines = $text.Substring(0, $cut).Split("`n")
+  if ($idxLines[0] -cne $CiteIndexHeader) { return "its header is not $CiteIndexHeader" }
+  $fieldRx = '(?:"(?:[^"]|"")*"|[^",]*)'; $rowRx = '^' + $fieldRx + '(?:,' + $fieldRx + '){8}$'
+  for ($ln = 1; $ln -lt $idxLines.Count; $ln++) { if ($idxLines[$ln] -cnotmatch $rowRx) { return "its row $ln is not nine CSV fields" } }
+  return $null
+}
+function Add-CiteIndexRow([string]$IndexPath, [string[]]$RowFields) {
+  # Appends one row (every field quoted) through an exclusive handle after re-checking the whole index, then reads the file
+  # back: it must still be in form and end with exactly this row. Throws on any failure.
+  $quoted = foreach ($fv in $RowFields) { '"' + ([string]$fv).Replace('"', '""') + '"' }
+  $rowText = ($quoted -join ',') + "`n"
+  $utf = New-Object Text.UTF8Encoding($false, $true)
+  $ifs = New-Object IO.FileStream($IndexPath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+  try {
+    $have = New-Object byte[] $ifs.Length; $got = 0
+    while ($got -lt $have.Length) { $ask = $have.Length - $got; $n2 = $ifs.Read($have, $got, $ask); if ($n2 -le 0) { throw "short read of $IndexPath" }; $got += $n2 }
+    $why2 = Get-CiteIndexRefusal $have; if ($why2) { throw "the index changed after the check: $why2" }
+    $add = $rowText; if (-not $have.Length) { $add = $CiteIndexHeader + "`n" + $rowText }
+    $addBytes = $utf.GetBytes($add)
+    [void]$ifs.Seek(0, [IO.SeekOrigin]::End); $ifs.Write($addBytes, 0, $addBytes.Length); $ifs.Flush($true)
+  } finally { $ifs.Dispose() }
+  $back = [IO.File]::ReadAllBytes($IndexPath)
+  $why3 = Get-CiteIndexRefusal $back; if ($why3) { throw "the index does not read back: $why3" }
+  if (-not $utf.GetString($back).EndsWith($rowText)) { throw 'the index does not end with this row on read-back' }
+}
 $src = [IO.Path]::GetFullPath($Source).TrimEnd('\'); $dst = [IO.Path]::GetFullPath($DestRoot).TrimEnd('\')
 foreach ($p in $src, $dst) { if ($p -match '^[EeFf]:') { Refuse "$p is on E: or F:, which are Vince's own drives" } }
 if (-not (Test-Path -LiteralPath $src -PathType Container)) { Refuse "no source folder $src" }
@@ -116,6 +401,31 @@ if ($NeedsLive) {
     $n = [IO.Path]::GetFullPath($l.Trim()).TrimEnd('\')
     if ($src -ieq $n -or $src.StartsWith($n + '\', 'OrdinalIgnoreCase') -or $n.StartsWith($src + '\', 'OrdinalIgnoreCase')) { Refuse "$src is needed live ($n on $NeedsLive)" }
   }
+}
+if ($RemoveSource) {
+  # Codex PC 7668147693 (a): a removal only onto another PHYSICAL disk (C: and G: are both disk 3 on this PC; H: is disk 4).
+  $diskSrc = Get-CiteDisk $src; $diskDst = Get-CiteDisk $dst
+  if (-not $diskSrc -or -not $diskDst) { Refuse "-RemoveSource needs the physical disk of the source and of the destination, and one could not be read (source '$diskSrc', destination '$diskDst'); nothing was zipped or removed" }
+  if ($diskSrc -eq $diskDst) { Refuse "-RemoveSource needs the destination on another physical disk, and $src and $dst are both on disk $diskSrc (copy-only, without -RemoveSource, is allowed); nothing was zipped or removed" }
+  # (b) the archive's index row must be writable: an index already there must be in archive-copy.ps1's form (read only here).
+  $citeIdx = Join-Path $dst 'INDEX.csv'
+  if (Test-Path -LiteralPath $citeIdx) {
+    $idxWhy = $null; try { $idxWhy = Get-CiteIndexRefusal ([IO.File]::ReadAllBytes($citeIdx)) } catch { $idxWhy = $_.Exception.Message }
+    if ($idxWhy) { Refuse "the index $citeIdx cannot take this archive's row ($idxWhy); nothing was zipped or removed" }
+  }
+  # Claude-Mac 7668088558 ruling 2: the citation set and the run-time needs-live list, built now over the research records
+  # and the suite's hold-ups. A cited source stays exactly where it is.
+  Initialize-CiteNative; $script:CiteFinal = @{}
+  $suiteHoldRoots = @(Get-CiteHoldupRoots $HoldupRoot)
+  $cites = Get-CitationSet $CitationsRoot $CitationsSkip $suiteHoldRoots
+  if ($cites.Bad) { Refuse "the citation set cannot be trusted: $($cites.Bad); nothing was zipped or removed" }
+  $srcCanon = [ZipArchiveCites1]::FinalPath($src); if (-not $srcCanon) { $srcCanon = Resolve-CiteFolder $src '' @() }
+  $neededLive = Get-CiteLiveList $cites $suiteHoldRoots $srcCanon
+  if ($cites.Bad) { Refuse "the run-time needs-live list cannot be built: $($cites.Bad); nothing was zipped or removed" }
+  Say ("citations: {0} result.json read ({1} cite a path), {2} parity*.json read, {3} closed folder(s) or file(s) not opened; {4} hold-up root(s); run-time needs-live list: {5} cited folder(s)" -f $cites.Results, $cites.ResultsCiting, $cites.Parity, $cites.NotOpened, $suiteHoldRoots.Count, $neededLive.Keys.Count)
+  $citeHits = @(Get-CiteHits $neededLive $srcCanon)
+  if ($citeHits.Count) { Refuse ("cited by research records, so the source stays where it is (nothing zipped, nothing removed); {0} cited folder(s): {1}{2}" -f $citeHits.Count, (($citeHits | Select-Object -First 20) -join ', '), $(if ($citeHits.Count -gt 20) { ', ...' } else { '' })) }
+  $citedBy = 'none: {0} result.json and {1} parity*.json read under {2}; {3} closed folder(s) or file(s) not opened' -f $cites.Results, $cites.Parity, $CitationsRoot, $cites.NotOpened
 }
 $leaf = Split-Path $src -Leaf; $zip = Join-Path $dst "$leaf.zip"; $man = "$zip.manifest.csv"
 if ((Test-Path -LiteralPath $zip) -or (Test-Path -LiteralPath $man)) { Refuse "$zip or its manifest exists (create-only)" }
@@ -184,6 +494,13 @@ if ($RemoveSource) {
   }
   foreach ($k in $now.Keys) { if (-not $want.ContainsKey($k)) { [void]$changed.Add("new $k") } }
   if ($changed.Count) { Remove-Item -LiteralPath $zip, $man -Force -ErrorAction SilentlyContinue; Say ("SOURCE CHANGED after the zip ({0}): {1}; the zip was deleted, nothing was removed" -f $changed.Count, (($changed | Select-Object -First 3) -join '; ')); exit 3 }
+  # 5a2 (Codex PC 7668147693 b): the archive's row goes into <DestRoot>\INDEX.csv in archive-copy.ps1's form and is read back
+  # before anything is removed; if it cannot be, nothing is removed and the verified zip and manifest are kept (exit 3).
+  $inv = [Globalization.CultureInfo]::InvariantCulture; $utcForm = "yyyy-MM-dd'T'HH:mm:ss'Z'"
+  $newestUtc = [DateTime]::MinValue; foreach ($fi in $files) { if ($fi.LastWriteTimeUtc -gt $newestUtc) { $newestUtc = $fi.LastWriteTimeUtc } }
+  $citeRow = @($zip, $src, '', [DateTime]::UtcNow.ToString($utcForm, $inv), $newestUtc.ToString($utcForm, $inv), ([string]@($rows).Count), ([int64]$bytes).ToString($inv), $mh, $citedBy)
+  try { Add-CiteIndexRow $citeIdx $citeRow } catch { Say ("INDEX FAILED: the archive's row could not be written to {0} or read back ({1}); nothing was removed; the verified zip and manifest are kept" -f $citeIdx, $_.Exception.Message); exit 3 }
+  Say "index row written to $citeIdx and read back"
   if ($BeforeRemove) { & $BeforeRemove $src }
   # One index row per run that removed anything: status complete, or partial when 5b stopped part-way (Claude-Mac on #332).
   $idx = Join-Path $dst 'ARCHIVE-INDEX.csv'

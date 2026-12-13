@@ -28,16 +28,59 @@ symlink inside the source, an existing zip, and an empty source. It also refuses
 or a space, as a file or folder in the source or as a segment of the source or destination path: Win32 resolves a plain
 path to such a name to the device, or trims it to a different file or folder.
 
+### -RemoveSource: citations, another disk, the index row
+
+On 2026-12-12 at 21:40Z a `-RemoveSource` run zipped 16 Strategy Tester hold-ups from the suite's `holdups\` root and
+removed them; 7 of them were cited by research records (196 `*.result.json` `deals_path` fields), and the static
+`-NeedsLive` list, a month old, named none of them (goatai#3136 7668079444). Since Claude-Mac's ruling 2 (7668088558) and
+Codex PC's rules (7668147693), `-RemoveSource` also refuses (exit 2, nothing zipped or removed, the source exactly where it
+is):
+
+- a source that research records cite, that holds a cited folder, or that lies inside one. The citation set is built at
+  run time over `-CitationsRoot` (default `G:\GOAT-Build-Artifacts\claude-pc-ops\research`): from every `*.result.json`
+  only its `deals_path` and `mt5_report_path` fields (the cited folder is the hold-up the file lies in, else the file's own
+  folder), and from every `parity*.json` every string value that is a path under a hold-up root or names a hold-up id as a
+  whole word. The cited folders are the run-time needs-live list over the suite's hold-up roots (`-HoldupRoot`, default
+  `C:\Users\web\AppData\Local\GOAT Portfolio Desktop\suite\*\holdups`, resolved at run time); the static `-NeedsLive` list
+  is still required and checked as before, so the two are a union. Paths are compared case-insensitively after `/`, the
+  `\\?\` forms, `.` and `..`, links, subst drives and 8.3 names are resolved;
+- a citation set that cannot be trusted: an unreadable or malformed citation file (named), a `deals_path` that is not a
+  path, a link inside the citations root, a hold-up root that cannot be listed, a missing citations root. Folders and files
+  with a protected name (sealed, held-out or holdout data, the sealed bcs1 b02 and b09 hold-ups) and the `-CitationsSkip`
+  folders (default `loser-model\backcast-s0\*\s1-run\b09`) are never opened, only counted;
+- a destination on the source's physical disk (Get-Partition disk numbers; C: and G: are both disk 3 on this PC), or a disk
+  that cannot be read;
+- an `INDEX.csv` in the destination that is not in `archive-copy.ps1`'s form.
+
+After the zip verifies and the source is re-hashed, one row (`path,source,row,archived_utc,newest_utc,files,bytes,
+manifest_sha256,cited_by`, every field quoted, UTF-8, LF) is appended to `<DestRoot>\INDEX.csv` and read back before any
+file is removed; if it cannot be, nothing is removed and the verified zip and manifest are kept (exit 3). The output gives
+counts and, for a refusal, the cited folder ids with their citation counts only. Copy-only runs (without `-RemoveSource`)
+are unchanged.
+
 For a finished catch-up's evidence in the suite, or a native run folder, use the product's own `evidence-archive` verb
 instead (`--run-folders` for run folders; a keep-list of what preregs and the book cite): it moves to another volume with a
 pointer every reader follows. This tool is for Ops' own folders the product does not own.
 
 ```
 powershell -NoProfile -File docs\operations\space\zip-archive.ps1 -Source <folder> -DestRoot G:\<archive root> -NeedsLive <list> [-DryRun] [-RemoveSource]
+    [-CitationsRoot <research root>] [-HoldupRoot <suite holdups root, wildcards>] [-CitationsSkip <relative folders never opened>]
 powershell -NoProfile -File docs\operations\space\zip-archive.test.ps1
 ```
 
-The 38 tests cover the round trip, a corrupted member, a short write, a missing entry, E:/F:, the needs-live list,
+The citation tests (21 checks) run a sandbox copy of 12-12 21:40Z: 16 hold-ups, 7 of them cited by 196 result.json
+files (49, 15, 15, 15, 34, 34, 34) are refused and stay, every file in place, each named with its citation count; the 9
+uncited ones (one a prefix of a cited id) are archived to another disk and removed, each with its `INDEX.csv` row. They
+also cover a malformed result.json, a `deals_path` that is not a string, a malformed parity file, a parity-only citation
+by id and by path (and an id that is only a prefix of named ids, which is archived), a citation through a junction in
+upper case with forward slashes, one in the `\\?\` form with `..`, a source given by its 8.3 name, a same-disk destination
+refused with the real disk reader while copy-only to it is unchanged, the real reader passing another disk in a dry run
+(nothing written there), an index not in form (refused before any write), an index that breaks after the zip (exit 3,
+nothing removed, the zip kept), closed folders and files never opened, a link inside the citations root and a missing
+citations root. The test harness gives every earlier case an empty sandbox research root and a two-disk view unless the
+case sets its own, so their assertions are unchanged.
+
+The earlier 38 tests (50 checks) cover the round trip, a corrupted member, a short write, a missing entry, E:/F:, the needs-live list,
 create-only, a junction inside the source, an empty source, a dry run, `-RemoveSource` without `-NeedsLive`, a junction as
 the source root, as the destination root and above the source, a source changed after the zip, changed during the removal
 (with its `partial` index row), grown by a file after the check and grown by a file after the manifest, a rename-and-replace

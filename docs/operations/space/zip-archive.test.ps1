@@ -1,5 +1,7 @@
 # Ops 2026-11-13: tests of zip-archive.ps1 on fixture folders in TEMP (no live folder, nothing on E: or F: is written).
-# Exit 0 = all pass.
+# Ops 2026-12-13: the citation refusal, the physical-disk rule and the index row (cases 44-56); a junction as the cited folder
+# and the final citation check after the zip (cases 57-62, Codex PC goatai#3136 7669478830). The only other volume read
+# is a disk other than C:'s, by a dry run that writes nothing there (case 50; skipped when there is none). Exit 0 = all pass.
 param([string]$Work = (Join-Path $env:TEMP ("zip-archive-test-" + [Guid]::NewGuid().ToString('N'))))
 $ErrorActionPreference = 'Stop'
 $tool = Join-Path (Split-Path $MyInvocation.MyCommand.Path) 'zip-archive.ps1'
@@ -14,12 +16,23 @@ function Fixture([string]$name) {
   $b = New-Object byte[] 3000; $rng.NextBytes($b); [IO.File]::WriteAllBytes((Join-Path $d 'deploy\blob.bin'), $b)
   return $d
 }
+function New-DiskView([string[]]$Other) {
+  # A test disk reader for the tool's -DiskOf hook: a path under any of $Other is disk 2, every other path disk 1.
+  $otherRoots = $Other
+  return { param($pathArg) foreach ($o in $otherRoots) { if ($pathArg.StartsWith($o, [StringComparison]::OrdinalIgnoreCase)) { return 2 } }; return 1 }.GetNewClosure()
+}
 function Run([hashtable]$a) {   # a tool that throws (not an exit code) counts as code 99, so the remaining cases still run
+  # Claude-Mac 7668088558 / Codex PC 7668147693: with -RemoveSource the tool reads the real research root and needs another
+  # physical disk by default. Every case runs on an empty sandbox research root, no hold-up root and a two-disk view (the
+  # archive root is disk 2) unless the case sets its own.
+  foreach ($dk in @($RunDefaults.Keys)) { if (-not $a.ContainsKey($dk)) { $a[$dk] = $RunDefaults[$dk] } }
   $ErrorActionPreference = 'Continue'; $global:LASTEXITCODE = 0
   try { $o = & $tool @a 2>&1 | ForEach-Object { "$_" }; $c = $LASTEXITCODE } catch { $o = @("THREW: $($_.Exception.Message)"); $c = 99 }
   @{ code = $c; out = ($o -join ' ') }
 }
 $dest = Join-Path $Work 'archive'
+$citeNone = Join-Path $Work 'research-none'; $null = New-Item -ItemType Directory -Path $citeNone -Force
+$RunDefaults = @{ CitationsRoot = $citeNone; HoldupRoot = @(Join-Path $Work 'suite-none\*\holdups'); CitationsSkip = @(); DiskOf = (New-DiskView @($dest)) }
 # 1. Happy path with -RemoveSource: verified, source gone, zip and manifest present, index row written, every file round-trips.
 $s1 = Fixture 'R111111111111'; $before = @{}; foreach ($f in Get-ChildItem $s1 -Recurse -File) { $before[$f.FullName.Substring($s1.Length + 1)] = (Get-FileHash $f.FullName).Hash }
 $nlEmpty = Join-Path $Work 'needs-live-empty.txt'; [IO.File]::WriteAllText($nlEmpty, "# nothing needed live in the fixtures
@@ -216,6 +229,171 @@ Check 'a destination path through a space-ending folder refuses; the source stay
 foreach ($x in $s41, (Join-Path $Work 'Rmid.')) { if ([IO.Directory]::Exists("\\?\$x")) { [IO.Directory]::Delete("\\?\$x", $true) } }
 $c1 = @(Import-Csv (Join-Path $dest 'ARCHIVE-INDEX.csv') | Where-Object { $_.source -eq $s1 })
 Check 'a full removal has a complete index row' ($c1.Count -eq 1 -and $c1[0].status -eq 'complete' -and [int]$c1[0].files_removed -eq 3) ($c1 | ConvertTo-Json -Compress)
+# ---- 44-56 (Claude-Mac goatai#3136 7668088558 ruling 2; Codex PC 7668147693): the citation refusal, the run-time needs-live
+#      list, the physical-disk rule and the index row. 44: a sandbox copy of 12-12 21:40Z - 16 hold-ups under a suite hold-up
+#      root; 7 of them cited by 196 result.json deals_path fields (49, 15, 15, 15, 34, 34, 34, as on the real research root)
+#      and the matching mt5_report_path fields; a parity.json naming other ids; a result.json with no deals_path; one citing a
+#      research-local deals file; a static needs-live list that names none of them (as the month-old list did).
+function New-Holdup([string]$Root, [string]$Id) {
+  $hd = Join-Path $Root $Id; $null = New-Item -ItemType Directory -Path (Join-Path $hd 'reports') -Force
+  [IO.File]::WriteAllText((Join-Path $hd 'WS30 00001.deals.csv'), "time,deal`r`n1,2`r`n"); [IO.File]::WriteAllText((Join-Path $hd 'reports\WS30 00001.htm'), '<html></html>')
+  return $hd
+}
+function Write-Result([string]$Dir, [string]$Leaf, [hashtable]$Fields) {
+  $null = New-Item -ItemType Directory -Path $Dir -Force
+  [IO.File]::WriteAllText((Join-Path $Dir "$Leaf.result.json"), ([pscustomobject]$Fields | ConvertTo-Json -Compress))
+}
+function Get-FileCount([string]$Dir) { if (-not (Test-Path -LiteralPath $Dir)) { return -1 }; return @(Get-ChildItem -LiteralPath $Dir -Recurse -File -Force).Count }
+$cSuite = Join-Path $Work 'suite\1ce0sandbox\holdups'; $null = New-Item -ItemType Directory -Path $cSuite -Force
+$cResearch = Join-Path $Work 'research'; $cCold = Join-Path $Work 'cold'
+$cited7 = [ordered]@{ 'o6b2-parity-t3-b58-1212r3' = 49; 'o6b2-week-t3-b54-1212' = 15; 'o6b2-week-t3-b54-1212r2' = 15; 'o6b2-week-t3-b54-1212r3' = 15; 'o6b2-week-t3-b56-1212' = 34; 'o6b2-week-t3-b56-1212r2' = 34; 'o6b2-week-t3-b56-1212r3' = 34 }
+$uncited9 = @('o6b2-week-t3-b54-12', 'o6b2-cu-old-1205', 'fex5-b57-t3-old1-1203', 'fex5-b57-t3-old2-1203', 'cal-t3-1201', 'cal-t3-1202', 'cal-t3-1203', 'smoke-t3-1130', 'bcs0x-probe-t3-1205')
+foreach ($cid in @($cited7.Keys) + $uncited9) { $null = New-Holdup $cSuite $cid }
+foreach ($ce in $cited7.GetEnumerator()) {
+  for ($ci = 1; $ci -le $ce.Value; $ci++) {
+    $alias = 'WS30 {0:D5}' -f $ci
+    Write-Result (Join-Path $cResearch "o6-book2-1205\screen-w1207\$($ce.Key)") ('H{0:D5}' -f $ci) @{ status = 'ok'; alias = $alias; deals_path = (Join-Path $cSuite "$($ce.Key)\$alias.deals.csv"); mt5_report_path = (Join-Path $cSuite "$($ce.Key)\reports\$alias.htm") }
+  }
+}
+Write-Result (Join-Path $cResearch 'o6-book2-1205\screen-proof\fail1') 'H00001' @{ status = 'ok'; deals_path = (Join-Path $cResearch 'o6-book2-1205\screen-proof\fail1\H00001.deals.csv') }
+Write-Result (Join-Path $cResearch 'misc') 'no-path' @{ status = 'skipped' }
+$null = New-Item -ItemType Directory -Path (Join-Path $cResearch 'o6-book2-1205\screen-w1207\parity-1212r3') -Force
+[IO.File]::WriteAllText((Join-Path $cResearch 'o6-book2-1205\screen-w1207\parity-1212r3\parity.json'), (@{ kind = 'o6b2-parity-v1'; files = @(@{ catchup = 'o6b2-cu-u1'; file = 'WS30 00001' }, @{ catchup = 'o6b2-cu-u2'; file = 'WS30 00002' }) } | ConvertTo-Json -Depth 5))
+$cNeedsLive = Join-Path $Work 'needs-live-20261113.txt'; [IO.File]::WriteAllText($cNeedsLive, "# the static list`r`n$(Join-Path $Work 'some-live-run')`r`n")
+$cCommon = @{ DestRoot = $cCold; RemoveSource = $true; NeedsLive = $cNeedsLive; CitationsRoot = $cResearch; HoldupRoot = @(Join-Path $Work 'suite\*\holdups'); CitationsSkip = @(); DiskOf = (New-DiskView @($cCold)) }
+$cRefused = 0; $cNamed = 0; $cIntact = 0; $cOuts = @()
+foreach ($ce in $cited7.GetEnumerator()) {
+  $hd = Join-Path $cSuite $ce.Key; $cBefore = Get-FileCount $hd
+  $ca = $cCommon.Clone(); $ca.Source = $hd; $r = Run $ca; $cOuts += $r.out
+  if ($r.code -eq 2 -and $r.out -match 'cited by research records') { $cRefused++ }
+  if ($r.out -match ([regex]::Escape("$($ce.Key) ($($ce.Value))"))) { $cNamed++ }
+  if ($cBefore -eq 2 -and (Get-FileCount $hd) -eq 2 -and -not (Test-Path (Join-Path $cCold "$($ce.Key).zip")) -and -not (Test-Path (Join-Path $cCold "$($ce.Key).zip.manifest.csv"))) { $cIntact++ }
+}
+Check '12-12 sandbox: the 7 cited hold-ups refuse (exit 2), each named with its citation count (49, 15, 15, 15, 34, 34, 34)' ($cRefused -eq 7 -and $cNamed -eq 7) "refused=$cRefused named=$cNamed | $($cOuts[0])"
+Check '12-12 sandbox: the 7 cited hold-ups stay exactly where they are, every file; no zip or manifest' ($cIntact -eq 7) "intact=$cIntact"
+$cDone = 0
+foreach ($cu in $uncited9) { $hd = Join-Path $cSuite $cu; $ca = $cCommon.Clone(); $ca.Source = $hd; $r = Run $ca; if ($r.code -eq 0 -and -not (Test-Path -LiteralPath $hd) -and (Test-Path (Join-Path $cCold "$cu.zip"))) { $cDone++ } else { "      ($cu) $($r.out)" } }
+Check 'positive control: the 9 uncited hold-ups (one a prefix of a cited id) are archived to the other disk and removed' ($cDone -eq 9) "done=$cDone"
+$cIdx = Join-Path $cCold 'INDEX.csv'; $cRows = @(); $cRowsOk = 0; $cIdxText = ''
+if (Test-Path $cIdx) { $cRows = @(Import-Csv -LiteralPath $cIdx); $cIdxText = [IO.File]::ReadAllText($cIdx) }
+foreach ($cu in $uncited9) { $cr = @($cRows | Where-Object { $_.source -eq (Join-Path $cSuite $cu) }); if ($cr.Count -eq 1 -and $cr[0].path -eq (Join-Path $cCold "$cu.zip") -and $cr[0].cited_by -like 'none:*' -and $cr[0].files -eq '2' -and $cr[0].manifest_sha256 -cmatch '^[0-9a-f]{64}$' -and $cr[0].archived_utc -cmatch '^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$') { $cRowsOk++ } }
+Check 'positive control: each has its INDEX.csv row (path, source, cited_by none) in archive-copy form; no row for a refused one' ($cRowsOk -eq 9 -and $cRows.Count -eq 9 -and $cIdxText.StartsWith("path,source,row,archived_utc,newest_utc,files,bytes,manifest_sha256,cited_by`n") -and $cIdxText.IndexOf("`r") -lt 0) "rows=$($cRows.Count) ok=$cRowsOk"
+# 45-46. An unreadable or malformed citation file refuses, naming the file, before any write: a truncated result.json, a
+#     deals_path that is not a string, a parity file that is not JSON.
+$h45 = New-Holdup $cSuite 'uncited-45'
+$cR45 = Join-Path $Work 'research45'; Write-Result (Join-Path $cR45 'a') 'fine' @{ deals_path = 'C:\nowhere\x.csv' }
+[IO.File]::WriteAllText((Join-Path $cR45 'a\broken.result.json'), '{"deals_path": "C:\\x\\y.csv", ')
+$ca = $cCommon.Clone(); $ca.Source = $h45; $ca.CitationsRoot = $cR45; $r = Run $ca
+Check 'a malformed result.json refuses -RemoveSource, naming the file; the source stays, nothing written' ($r.code -eq 2 -and $r.out -match 'broken\.result\.json' -and (Get-FileCount $h45) -eq 2 -and -not (Test-Path (Join-Path $cCold 'uncited-45.zip'))) $r.out
+$cR45b = Join-Path $Work 'research45b'; $null = New-Item -ItemType Directory -Path $cR45b; [IO.File]::WriteAllText((Join-Path $cR45b 'n.result.json'), '{"deals_path": 5}')
+$ca = $cCommon.Clone(); $ca.Source = $h45; $ca.CitationsRoot = $cR45b; $r = Run $ca
+Check 'a deals_path that is not a string refuses, naming the file' ($r.code -eq 2 -and $r.out -match 'deals_path of the citation file n\.result\.json' -and (Get-FileCount $h45) -eq 2) $r.out
+$cR46 = Join-Path $Work 'research46'; $null = New-Item -ItemType Directory -Path $cR46; [IO.File]::WriteAllText((Join-Path $cR46 'parity-x.json'), '{ not json')
+$ca = $cCommon.Clone(); $ca.Source = $h45; $ca.CitationsRoot = $cR46; $r = Run $ca
+Check 'a malformed parity*.json refuses, naming the file' ($r.code -eq 2 -and $r.out -match 'parity-x\.json' -and (Get-FileCount $h45) -eq 2) $r.out
+# 47. A parity.json-only citation (no result.json): a hold-up named by id refuses, one named by a path under its hold-up root
+#     refuses; a hold-up whose id is only a prefix of both (joined by '-') is not cited and is archived.
+$h47a = New-Holdup $cSuite 'parity-only-a'; $h47b = New-Holdup $cSuite 'parity-only-b'; $h47c = New-Holdup $cSuite 'parity-only'
+$cR47 = Join-Path $Work 'research47'; $null = New-Item -ItemType Directory -Path (Join-Path $cR47 'p') -Force
+[IO.File]::WriteAllText((Join-Path $cR47 'p\parity.json'), (@{ kind = 'o6b2-parity-v1'; files = @(@{ catchup = 'parity-only-a'; file = 'WS30 00001' }, @{ catchup = 'x'; deals = "$h47b\WS30 00001.deals.csv" }) } | ConvertTo-Json -Depth 5))
+$ca = $cCommon.Clone(); $ca.Source = $h47a; $ca.CitationsRoot = $cR47; $r = Run $ca
+Check 'a hold-up named by id only in a parity.json refuses (1 citation)' ($r.code -eq 2 -and $r.out -match 'parity-only-a \(1\)' -and (Get-FileCount $h47a) -eq 2) $r.out
+$ca = $cCommon.Clone(); $ca.Source = $h47b; $ca.CitationsRoot = $cR47; $r = Run $ca
+Check 'a hold-up named by a path in a parity.json refuses (1 citation)' ($r.code -eq 2 -and $r.out -match 'parity-only-b \(1\)' -and (Get-FileCount $h47b) -eq 2) $r.out
+$ca = $cCommon.Clone(); $ca.Source = $h47c; $ca.CitationsRoot = $cR47; $r = Run $ca
+Check 'an id that is only a prefix of named ids is not cited: archived and removed' ($r.code -eq 0 -and -not (Test-Path -LiteralPath $h47c) -and (Test-Path (Join-Path $cCold 'parity-only.zip'))) $r.out
+# 48. Case and alias: three hold-ups cited through other spellings of their paths - a junction to the suite folder in upper
+#     case with forward slashes; the \\?\ form with a '..' segment; and a source given by its 8.3 short name.
+$cAliasJ = Join-Path $Work 'suite-alias'; $null = New-Item -ItemType Junction -Path $cAliasJ -Target (Join-Path $Work 'suite\1ce0sandbox')
+$h48a = New-Holdup $cSuite 'alias-junction-1213'; $h48b = New-Holdup $cSuite 'alias-extended-1213'; $h48c = New-Holdup $cSuite 'Alias Short Name 1213'
+$cR48 = Join-Path $Work 'research48'
+Write-Result (Join-Path $cR48 'x') 'j1' @{ deals_path = (Join-Path $cAliasJ 'holdups\alias-junction-1213\WS30 00001.deals.csv').ToUpperInvariant().Replace('\', '/') }
+Write-Result (Join-Path $cR48 'x') 'e1' @{ deals_path = ('\\?\' + (Join-Path $cSuite 'alias-extended-1213\reports\..\WS30 00001.deals.csv')) }
+Write-Result (Join-Path $cR48 'x') 's1' @{ deals_path = (Join-Path $cSuite 'Alias Short Name 1213\WS30 00001.deals.csv') }
+$ca = $cCommon.Clone(); $ca.Source = $h48a; $ca.CitationsRoot = $cR48; $r = Run $ca
+Check 'a citation through a junction alias, upper case, forward slashes still refuses' ($r.code -eq 2 -and $r.out -match 'alias-junction-1213 \(1\)' -and (Get-FileCount $h48a) -eq 2) $r.out
+$ca = $cCommon.Clone(); $ca.Source = $h48b; $ca.CitationsRoot = $cR48; $r = Run $ca
+Check 'a citation in the \\?\ form with a .. segment still refuses' ($r.code -eq 2 -and $r.out -match 'alias-extended-1213 \(1\)' -and (Get-FileCount $h48b) -eq 2) $r.out
+$cShort48 = (New-Object -ComObject Scripting.FileSystemObject).GetFolder($h48c).ShortPath
+if ($cShort48 -ne $h48c) {   # a volume with 8.3 names off (a CI runner's temp disk can be one) has no short form to test
+  $ca = $cCommon.Clone(); $ca.Source = $cShort48; $ca.CitationsRoot = $cR48; $r = Run $ca
+  Check 'a source given by its 8.3 short name is still matched to its citation' ($r.code -eq 2 -and $r.out -match 'Alias Short Name 1213 \(1\)' -and (Get-FileCount $h48c) -eq 2) $r.out
+} else { 'SKIP  a source given by its 8.3 short name: this volume makes no 8.3 names' }
+cmd /c "rmdir `"$cAliasJ`""
+# 49. The physical-disk rule with the REAL disk reader (Get-Partition): a destination on the source's disk refuses
+#     -RemoveSource before any write; copy-only to the same disk is unchanged (archived, the source stays, no index row).
+$h49 = New-Holdup $cSuite 'same-disk-1213'; $cSame = Join-Path $Work 'same-disk-dest'
+$ca = $cCommon.Clone(); $ca.Source = $h49; $ca.DestRoot = $cSame; $ca.DiskOf = $null; $r = Run $ca
+Check 'a same-disk destination refuses -RemoveSource (real disk reader); nothing written, the source stays' ($r.code -eq 2 -and $r.out -match 'another physical disk' -and -not (Test-Path $cSame) -and (Get-FileCount $h49) -eq 2) $r.out
+$r = Run @{ Source = $h49; DestRoot = $cSame; DiskOf = $null }
+Check 'copy-only to the same disk is unchanged: archived, the source stays, no index row' ($r.code -eq 0 -and (Test-Path (Join-Path $cSame 'same-disk-1213.zip')) -and (Get-FileCount $h49) -eq 2 -and -not (Test-Path (Join-Path $cSame 'INDEX.csv'))) $r.out
+# 50. The real disk reader on another disk, in a dry run (nothing is written there): the first mounted letter from G: on
+#     whose disk differs from C:'s (never D:, E: or F:).
+$cDiskC = @(Get-Partition -DriveLetter C)[0].DiskNumber; $cOther = $null
+foreach ($dl in [char[]]'GHIJKLMNOPQRSTUVWXYZ') { try { $pp = @(Get-Partition -DriveLetter $dl -ErrorAction Stop)[0]; if ($pp.DiskNumber -ne $cDiskC) { $cOther = $dl; break } } catch { $null = $_ } }
+if ($cOther) {
+  $cOtherDest = "${cOther}:\zip-archive-test-" + [Guid]::NewGuid().ToString('N')
+  $ca = $cCommon.Clone(); $ca.Source = (New-Holdup $cSuite 'other-disk-dry-1213'); $ca.DestRoot = $cOtherDest; $ca.DiskOf = $null; $ca.DryRun = $true; $r = Run $ca
+  Check "the real disk reader passes a destination on another disk ($cOther`:) in a dry run; nothing is written there" ($r.code -eq 0 -and $r.out -match 'DRY RUN' -and -not (Test-Path -LiteralPath $cOtherDest)) $r.out
+} else { 'SKIP  the real disk reader on another disk: no other disk is mounted' }
+# 51-52. The index: one already there that is not in archive-copy form refuses before any write; one that breaks after the
+#     zip (before the row) stops the removal: exit 3, nothing removed, the verified zip and manifest kept.
+$cCold51 = Join-Path $Work 'cold51'; $null = New-Item -ItemType Directory -Path $cCold51; [IO.File]::WriteAllText((Join-Path $cCold51 'INDEX.csv'), "path,source`n")
+$h51 = New-Holdup $cSuite 'index-form-1213'; $ca = $cCommon.Clone(); $ca.Source = $h51; $ca.DestRoot = $cCold51; $ca.DiskOf = (New-DiskView @($cCold51)); $r = Run $ca
+Check 'an INDEX.csv not in archive-copy form refuses -RemoveSource before any write' ($r.code -eq 2 -and $r.out -match 'cannot take this archive' -and -not (Test-Path (Join-Path $cCold51 'index-form-1213.zip')) -and (Get-FileCount $h51) -eq 2) $r.out
+$h52 = New-Holdup $cSuite 'index-late-1213'; $cCold52 = Join-Path $Work 'cold52'
+$cSpoil = { param($zp) [IO.File]::WriteAllText((Join-Path (Split-Path $zp -Parent) 'INDEX.csv'), 'not an index') }
+$ca = $cCommon.Clone(); $ca.Source = $h52; $ca.DestRoot = $cCold52; $ca.DiskOf = (New-DiskView @($cCold52)); $ca.AfterZip = $cSpoil; $r = Run $ca
+Check 'an index row that cannot be written after the zip: exit 3, nothing removed, the verified zip and manifest kept' ($r.code -eq 3 -and $r.out -match 'INDEX FAILED' -and (Get-FileCount $h52) -eq 2 -and (Test-Path (Join-Path $cCold52 'index-late-1213.zip')) -and (Test-Path (Join-Path $cCold52 'index-late-1213.zip.manifest.csv')) -and -not (Test-Path (Join-Path $cCold52 'ARCHIVE-INDEX.csv'))) $r.out
+# 53-55. Closed folders and files are never opened (a malformed file in each would refuse): the -CitationsSkip folder, a
+#     sealed folder, a holdout folder, a copy of the sealed bcs1 b02 hold-up, and a sealed parity file; a link inside the
+#     citations root refuses; a missing citations root refuses.
+$cR53 = Join-Path $Work 'research53'
+foreach ($cl in 'loser-model\backcast-s0\b61-1211\s1-run\b09', 'o6\sealed-w1207', 'o6\holdout-set', 'o6\proof\holdups\bcs1-b02-t3-1211') { $null = New-Item -ItemType Directory -Path (Join-Path $cR53 $cl) -Force; [IO.File]::WriteAllText((Join-Path $cR53 "$cl\x.result.json"), '{ broken') }
+[IO.File]::WriteAllText((Join-Path $cR53 'o6\parity-sealed.json'), '{ broken')
+$h53 = New-Holdup $cSuite 'closed-1213'; $ca = $cCommon.Clone(); $ca.Source = $h53; $ca.CitationsRoot = $cR53; $ca.CitationsSkip = @('loser-model\backcast-s0\*\s1-run\b09'); $r = Run $ca
+Check 'closed folders and files are never opened, only counted (5); the uncited source is archived' ($r.code -eq 0 -and $r.out -match '5 closed folder' -and -not (Test-Path -LiteralPath $h53)) $r.out
+$cR54 = Join-Path $Work 'research54'; $null = New-Item -ItemType Directory -Path $cR54; $cLink54 = Join-Path $cR54 'elsewhere'; $null = New-Item -ItemType Junction -Path $cLink54 -Target $cR45
+$h54 = New-Holdup $cSuite 'link-1213'; $ca = $cCommon.Clone(); $ca.Source = $h54; $ca.CitationsRoot = $cR54; $r = Run $ca
+Check 'a link inside the citations root refuses' ($r.code -eq 2 -and $r.out -match 'holds a link' -and (Get-FileCount $h54) -eq 2) $r.out
+cmd /c "rmdir `"$cLink54`""
+$ca = $cCommon.Clone(); $ca.Source = $h54; $ca.CitationsRoot = (Join-Path $Work 'no-such-research'); $r = Run $ca
+Check 'a missing citations root refuses' ($r.code -eq 2 -and $r.out -match 'cannot be read' -and (Get-FileCount $h54) -eq 2) $r.out
+# 57-58 (Codex PC goatai#3136 7669478830 (1); PR finding 4903061375): a junction AS the cited file's own folder is followed,
+#     not only one above it: one pointing at the hold-up itself, and one pointing at it that is reached through a junction above.
+$h57 = New-Holdup $cSuite 'term-junction-1213'; $cTermJ = Join-Path $Work 'term-alias'; $null = New-Item -ItemType Junction -Path $cTermJ -Target $h57
+$cR57 = Join-Path $Work 'research57'; Write-Result (Join-Path $cR57 'x') 't1' @{ deals_path = (Join-Path $cTermJ 'WS30 00001.deals.csv') }
+$ca = $cCommon.Clone(); $ca.Source = $h57; $ca.CitationsRoot = $cR57; $r = Run $ca
+Check 'a citation through a junction AS the cited folder (the hold-up itself) refuses; every file stays' ($r.code -eq 2 -and $r.out -match 'term-junction-1213 \(1\)' -and (Get-FileCount $h57) -eq 2 -and -not (Test-Path (Join-Path $cCold 'term-junction-1213.zip'))) $r.out
+$h58 = New-Holdup $cSuite 'term-junction-up-1213'; $cLinks58 = Join-Path $Work 'links58'; $null = New-Item -ItemType Directory -Path $cLinks58
+$cTerm58 = Join-Path $cLinks58 'term2'; $null = New-Item -ItemType Junction -Path $cTerm58 -Target $h58
+$cUp58 = Join-Path $Work 'up58'; $null = New-Item -ItemType Junction -Path $cUp58 -Target $cLinks58
+$cR58 = Join-Path $Work 'research58'; Write-Result (Join-Path $cR58 'x') 'u1' @{ mt5_report_path = (Join-Path $cUp58 'term2\WS30 00001.htm') }
+$ca = $cCommon.Clone(); $ca.Source = $h58; $ca.CitationsRoot = $cR58; $r = Run $ca
+Check 'a citation through a junction above AND a junction as the cited folder refuses; every file stays' ($r.code -eq 2 -and $r.out -match 'term-junction-up-1213 \(1\)' -and (Get-FileCount $h58) -eq 2) $r.out
+foreach ($jl in $cTermJ, $cUp58, $cTerm58) { cmd /c "rmdir `"$jl`"" }
+# 59-62 (Codex PC 7669478830 (2)): the citation set is built again after the zip verifies and before the index row and any
+#     removal. A citation written after the zip (AfterZip), a citation file that turns unreadable after the zip, and a
+#     citation file written while the final check runs (AfterFinalScan) each stop the run with exit 3: the zip and manifest
+#     this run made deleted, every source file in place, no index row. The positive control passes the final check.
+$h59 = New-Holdup $cSuite 'late-cite-1213'; $cR59 = Join-Path $Work 'research59'; Write-Result (Join-Path $cR59 'a') 'other' @{ deals_path = 'C:\nowhere\x.csv' }
+$cCold59 = Join-Path $Work 'cold59'
+$cLate59 = { param($zp) [IO.File]::WriteAllText((Join-Path $cR59 'a\late.result.json'), ('{"deals_path": ' + ((Join-Path $h59 'WS30 00001.deals.csv') | ConvertTo-Json) + '}')) }
+$ca = $cCommon.Clone(); $ca.Source = $h59; $ca.CitationsRoot = $cR59; $ca.DestRoot = $cCold59; $ca.DiskOf = (New-DiskView @($cCold59)); $ca.AfterZip = $cLate59; $r = Run $ca
+Check 'a citation written after the zip stops it: exit 3, named, every file stays, the zip and manifest deleted, no index row' ($r.code -eq 3 -and $r.out -match 'CITED AFTER THE ZIP' -and $r.out -match 'late-cite-1213 \(1\)' -and (Get-FileCount $h59) -eq 2 -and -not (Test-Path (Join-Path $cCold59 'late-cite-1213.zip')) -and -not (Test-Path (Join-Path $cCold59 'late-cite-1213.zip.manifest.csv')) -and -not (Test-Path (Join-Path $cCold59 'INDEX.csv')) -and -not (Test-Path (Join-Path $cCold59 'ARCHIVE-INDEX.csv'))) $r.out
+$h60 = New-Holdup $cSuite 'late-broken-1213'; $cR60 = Join-Path $Work 'research60'; Write-Result (Join-Path $cR60 'a') 'other' @{ deals_path = 'C:\nowhere\x.csv' }
+$cCold60 = Join-Path $Work 'cold60'
+$cBreak60 = { param($zp) [IO.File]::WriteAllText((Join-Path $cR60 'a\other.result.json'), '{ broken') }
+$ca = $cCommon.Clone(); $ca.Source = $h60; $ca.CitationsRoot = $cR60; $ca.DestRoot = $cCold60; $ca.DiskOf = (New-DiskView @($cCold60)); $ca.AfterZip = $cBreak60; $r = Run $ca
+Check 'a citation file that turns unreadable after the zip stops it: exit 3, named, every file stays, the zip deleted, no index row' ($r.code -eq 3 -and $r.out -match 'FINAL CITATION CHECK FAILED' -and $r.out -match 'other\.result\.json' -and (Get-FileCount $h60) -eq 2 -and -not (Test-Path (Join-Path $cCold60 'late-broken-1213.zip')) -and -not (Test-Path (Join-Path $cCold60 'INDEX.csv'))) $r.out
+$h61 = New-Holdup $cSuite 'busy-writer-1213'; $cR61 = Join-Path $Work 'research61'; Write-Result (Join-Path $cR61 'a') 'other' @{ deals_path = 'C:\nowhere\x.csv' }
+$cCold61 = Join-Path $Work 'cold61'
+$cBusy61 = { param($sp) [IO.File]::WriteAllText((Join-Path $cR61 'a\new-run.result.json'), '{"deals_path": "C:\\nowhere\\y.csv"}') }
+$ca = $cCommon.Clone(); $ca.Source = $h61; $ca.CitationsRoot = $cR61; $ca.DestRoot = $cCold61; $ca.DiskOf = (New-DiskView @($cCold61)); $ca.AfterFinalScan = $cBusy61; $r = Run $ca
+Check 'a citation file written while the final check runs stops it: exit 3, every file stays, the zip deleted, no index row' ($r.code -eq 3 -and $r.out -match 'written, added or removed while the final check ran' -and (Get-FileCount $h61) -eq 2 -and -not (Test-Path (Join-Path $cCold61 'busy-writer-1213.zip')) -and -not (Test-Path (Join-Path $cCold61 'INDEX.csv'))) $r.out
+$h62 = New-Holdup $cSuite 'final-ok-1213'; $cCold62 = Join-Path $Work 'cold62'
+$ca = $cCommon.Clone(); $ca.Source = $h62; $ca.CitationsRoot = $cR61; $ca.DestRoot = $cCold62; $ca.DiskOf = (New-DiskView @($cCold62)); $r = Run $ca
+Check 'positive control: an uncited source passes the final check (counts printed), is archived and removed, with its index row' ($r.code -eq 0 -and $r.out -match 'final citation check after the zip: 2 result\.json read' -and -not (Test-Path -LiteralPath $h62) -and (Test-Path (Join-Path $cCold62 'final-ok-1213.zip')) -and @(Import-Csv (Join-Path $cCold62 'INDEX.csv')).Count -eq 1) $r.out
 Remove-Item -LiteralPath $Work -Recurse -Force -ErrorAction SilentlyContinue
 "RESULT: $(if ($fail) { "$fail FAILED" } else { 'all passed' })"
 exit $fail

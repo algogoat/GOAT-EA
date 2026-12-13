@@ -75,6 +75,60 @@ class SeedTests(unittest.TestCase):
         ini=Path(m['config_path']).read_text(encoding='utf-16');self.assertIn('ShutdownTerminal=1',ini);self.assertIn('AllowLiveTrading=0',ini);self.assertNotIn('Password',ini)
         self.assertNotIn('BatchOnGoing',ini)
 
+    def test_legacy_seed_pins_only_missing_optimizable_defaults(self):
+        self.controller.schema['inputs'].update(
+            BRK_Bars=dict(type='int', optimizable=True, default_expression='20'),
+            BRK_TF_=dict(type='int', optimizable=True, default_expression='H1', enum_choices={'H1':60}),
+            NY_Session=dict(type='string', optimizable=False, default_expression='"09:00-13:00"'))
+        original = self.source.read_bytes()
+        validated = self.runner.validate(self.plan)
+        self.assertEqual(validated['jobs'][0]['axes'], {'Period':3})
+        self.assertFalse(self.runner.path('batch').exists())
+        self.prepare()
+        member = self.member()
+        frozen = studio_seed.read_values(Path(member['set_path']).read_bytes())
+        self.assertEqual(self.source.read_bytes(), original)
+        self.assertEqual(frozen['Period'], '10||10||5||20||Y')
+        self.assertEqual(frozen['Size'], '1.5||1.5||0||1.5||N')
+        self.assertEqual(frozen['BRK_Bars'], '20||20||0||20||N')
+        self.assertEqual(frozen['BRK_TF_'], '60||60||0||60||N')
+        self.assertNotIn('NY_Session', frozen)
+        ini = Path(member['config_path']).read_text(encoding='utf-16')
+        self.assertIn('BRK_Bars=20||20||0||20||N', ini)
+        self.assertIn('BRK_TF_=60||60||0||60||N', ini)
+        self.assertFalse(self.starts)
+
+    def test_pins_do_not_override_stated_appended_values_or_strings(self):
+        self.controller.schema['inputs'].update(
+            BRK_Bars=dict(type='int', optimizable=True, default_expression='20'),
+            Label=dict(type='string', optimizable=False))
+        self.source.write_bytes((self.source.read_text(encoding='utf-16').replace('\n','\r\n') +
+                                 'BRK_Bars=21\r\nLabel=literal||tail\r\n').encode('utf-16'))
+        self.runner.validate(self.plan)
+        render = studio_seed.explicit_optimization_inputs
+        for before, after in [('BRK_Bars=21||21||0||21||N', 'BRK_Bars=20||20||0||20||N'),
+                              ('literal||tail', 'literal||other'), ('Size=1.5', 'Size=2.5'),
+                              ('Period=10||10||5||20||Y', 'Period=10||15||5||25||Y')]:
+            with self.subTest(field=before), patch.object(studio_seed, 'explicit_optimization_inputs',
+                    side_effect=lambda text,schema: render(text,schema).replace(before,after)):
+                with self.assertRaisesRegex(ValueError, 'Pinned seed inputs changed'):
+                    self.runner.validate(self.plan)
+        self.assertFalse(self.starts)
+
+    def test_missing_changed_or_extra_pins_refuse_before_prepare(self):
+        self.controller.schema['inputs'].update(
+            BRK_Bars=dict(type='int', optimizable=True, default_expression='20'),
+            NY_Session=dict(type='string', optimizable=False, default_expression='"09:00-13:00"'))
+        render = studio_seed.explicit_optimization_inputs
+        for replacement in ['', 'BRK_Bars=21||21||0||21||N', 'BRK_Bars=20||10||1||30||N',
+                            'BRK_Bars=20||10||1||30||Y', 'BRK_Bars=20||20||0||20||N\r\nNY_Session=09:00-13:00']:
+            with self.subTest(pin=replacement), patch.object(studio_seed, 'explicit_optimization_inputs',
+                    side_effect=lambda text,schema: render(text,schema).replace('BRK_Bars=20||20||0||20||N',replacement)):
+                with self.assertRaisesRegex(ValueError, 'Pinned seed inputs changed'):
+                    self.prepare()
+                self.assertFalse(self.runner.path('batch').exists())
+        self.assertFalse(self.starts)
+
     def test_matrix_complete_with_exact_candidate_values(self):
         second=copy.deepcopy(self.plan['jobs'][0]);second['tester']['Symbol']='GBPUSD';self.plan['jobs'].append(second)
         self.prepare();self.auto=True;state=self.runner.start('batch',10)

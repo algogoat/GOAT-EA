@@ -42,8 +42,12 @@
 #   - a folder or file with a protected name (sealed, held-out or holdout data, the sealed bcs1 b02/b09 hold-ups) and the
 #     -CitationsSkip folders are never opened, only counted;
 #   - paths are compared case-insensitively after '/', the \\?\ forms, '.', '..' and, through the file system, links,
-#     subst drives and 8.3 names in every parent are resolved; the source itself is resolved in full. A cited folder itself
-#     and anything protected are never opened.
+#     subst drives and 8.3 names in the cited folder itself and every parent are resolved (each opened with no access
+#     rights, for its final path only); the source itself is resolved in full. Anything protected is never opened; an
+#     existing folder whose final path cannot be read refuses (an alias of it cannot be ruled out);
+#   - the set is built twice: before any write, and again after the zip is verified and before the index row and any
+#     removal (a citation written meanwhile refuses then, exit 3, the zip deleted); citation writers must be quiet from that
+#     final check to the end of the removal, and a citation file written while the final check runs refuses the run.
 # The cited folders form the run-time needs-live list; the static -NeedsLive list is still required with -RemoveSource and
 # is checked as before, so the two are a union. Only counts and the refused folder ids with their citation counts print.
 param([Parameter(Mandatory)][string]$Source, [Parameter(Mandatory)][string]$DestRoot, [string]$NeedsLive = '',
@@ -56,7 +60,8 @@ param([Parameter(Mandatory)][string]$Source, [Parameter(Mandatory)][string]$Dest
       [scriptblock]$BeforeRemove = $null,   # TEST HOOK ONLY (change or add a source file between 5a and 5b); a production run never passes it
       [scriptblock]$BeforeZip = $null,      # TEST HOOK ONLY (make the zip's creation fail after the manifest is written)
       [scriptblock]$DuringRemove = $null,   # TEST HOOK ONLY (try to rename or replace a file while 5b holds it)
-      [scriptblock]$AfterCheck = $null)     # TEST HOOK ONLY (another run takes the same zip and manifest names after the create-only check)
+      [scriptblock]$AfterCheck = $null,     # TEST HOOK ONLY (another run takes the same zip and manifest names after the create-only check)
+      [scriptblock]$AfterFinalScan = $null) # TEST HOOK ONLY (a citation writer writes while the final citation check runs)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
 # Codex on #332 (P1, 4562087122): a verified file is deleted through the very handle it was hashed through, never by path, so
@@ -185,16 +190,19 @@ function Test-CiteSkipped([string]$Lexical, [string]$RootLex, [string[]]$Skip) {
   return $false
 }
 function Resolve-CiteFolder([string]$Lexical, [string]$RootLex, [string[]]$Skip) {
-  # The canonical form of a lexical path: its parents are resolved through the file system (links, subst drives, 8.3
-  # names) down to the last one before a closed folder (a protected name or a -CitationsSkip folder); the path's own name
-  # and everything from the first closed parent down are kept as written. So the path itself and anything closed are never
-  # opened, and a parent only with no access rights. Results are cached per run in $script:CiteFinal.
+  # The canonical form of a lexical folder path: the deepest open folder on it - the folder itself, else its nearest parent
+  # - is resolved through the file system (links, subst drives, 8.3 names); everything from the first closed segment (a
+  # protected name or a -CitationsSkip folder) down is kept as written and never opened. A folder is opened only with no
+  # access rights, for its final path. Codex PC goatai#3136 7669478830 (1) and the PR finding 4903061375: the cited folder
+  # itself is resolved too, so a junction AS the cited file's own folder (not only above it) is followed. A folder that exists
+  # but whose final path cannot be read sets $script:CiteUncertain, and the caller refuses: an alias of it cannot be ruled
+  # out. Results are cached per run in $script:CiteFinal.
   if ($null -eq $script:CiteFinal) { $script:CiteFinal = @{} }
   $segs = $Lexical.Split('\')
   $last = $segs.Count - 1
   $minimum = 1; if ($Lexical.StartsWith('\\')) { $minimum = 4 }
-  $open = $last
-  for ($kk = 1; $kk -le $last; $kk++) {
+  $open = $segs.Count
+  for ($kk = 1; $kk -le $segs.Count; $kk++) {
     $pre = Join-CiteSegments $segs $kk; $nm = $segs[$kk - 1]; $preLex = $pre.TrimEnd('\')
     if (($kk -gt 1 -and (Test-CiteClosedName $nm)) -or (Test-CiteSkipped $preLex $RootLex $Skip)) { $open = $kk - 1; break }
   }
@@ -202,11 +210,15 @@ function Resolve-CiteFolder([string]$Lexical, [string]$RootLex, [string[]]$Skip)
     $pre = Join-CiteSegments $segs $kk
     if (-not $script:CiteFinal.ContainsKey($pre)) {
       $fin = $null
-      if ([IO.Directory]::Exists($pre)) { $fin = [ZipArchiveCites1]::FinalPath($pre); if (-not $fin) { $fin = $pre.TrimEnd('\') } }
+      if ([IO.Directory]::Exists($pre)) { $fin = [ZipArchiveCites1]::FinalPath($pre); if (-not $fin) { $fin = '?' } }
       $script:CiteFinal[$pre] = $fin
     }
     $fin = $script:CiteFinal[$pre]
-    if ($fin) { $rest = $segs[$kk..$last] -join '\'; return ($fin + '\' + $rest) }
+    if ($fin -eq '?') { $script:CiteUncertain = $pre.TrimEnd('\'); $fin = $pre.TrimEnd('\') }
+    if ($fin) {
+      if ($kk -gt $last) { return $fin }   # the whole path resolved ($segs[$kk..$last] would count DOWN here)
+      $rest = $segs[$kk..$last] -join '\'; return ($fin + '\' + $rest)
+    }
   }
   return $Lexical
 }
@@ -258,7 +270,8 @@ function Get-CitationSet([string]$Root, [string[]]$Skip, [string[]]$HoldRoots) {
   # the citing files, relative to $Root), ParityTexts (relative file, its string values joined), the counts, and Bad (why
   # the set cannot be trusted; then nothing else in it may be used).
   Initialize-CiteNative
-  $set = [pscustomobject]@{ Cited = @{}; ParityTexts = [Collections.ArrayList]::new(); Results = 0; ResultsCiting = 0; Parity = 0; NotOpened = 0; Bad = $null }
+  $script:CiteUncertain = $null
+  $set = [pscustomobject]@{ Cited = @{}; ParityTexts = [Collections.ArrayList]::new(); Results = 0; ResultsCiting = 0; Parity = 0; NotOpened = 0; Bad = $null; Seen = [Collections.ArrayList]::new() }
   try { $citeRootLex = ConvertTo-CiteLexical $Root } catch { $set.Bad = "the citations root $Root is not a valid path"; return $set }
   if (-not [IO.Directory]::Exists($citeRootLex)) { $set.Bad = "the citations root $citeRootLex cannot be read"; return $set }
   $walk = [Collections.Stack]::new(); $walk.Push((New-Object IO.DirectoryInfo $citeRootLex))
@@ -277,6 +290,7 @@ function Get-CitationSet([string]$Root, [string[]]$Skip, [string[]]$HoldRoots) {
       if (-not ($isResult -or $isParity)) { continue }
       $rel = $lf.FullName.Substring($relFrom)
       if (Test-CiteClosedName $lf.Name) { $set.NotOpened++; continue }
+      [void]$set.Seen.Add(('{0}|{1}|{2}' -f $rel, $lf.Length, $lf.LastWriteTimeUtc.Ticks))
       $doc = $null
       try { $doc = [IO.File]::ReadAllText($lf.FullName) | ConvertFrom-Json } catch { $set.Bad = "the citation file $rel cannot be read as JSON"; return $set }
       if ($null -eq $doc) { $set.Bad = "the citation file $rel is empty or not JSON"; return $set }
@@ -312,7 +326,32 @@ function Get-CitationSet([string]$Root, [string[]]$Skip, [string[]]$HoldRoots) {
       }
     }
   }
+  if ($script:CiteUncertain) { $set.Bad = "the cited folder $($script:CiteUncertain) exists but its final path cannot be read, so an alias of it cannot be ruled out"; return $set }
   return $set
+}
+function Get-CiteFingerprint([string]$Root, [string[]]$Skip) {
+  # The citation inputs as Get-CitationSet sees them, listed only (never read): 'relative|length|write ticks' for every
+  # *.result.json and parity*.json, closed folders and files skipped the same way, sorted. $null when the root cannot be
+  # walked the same way (a link, an unlistable folder). Two equal fingerprints = no citation file was written in between.
+  try { $fpRoot = ConvertTo-CiteLexical $Root } catch { return $null }
+  if (-not [IO.Directory]::Exists($fpRoot)) { return $null }
+  $seen = [Collections.Generic.List[string]]::new(); $walk = [Collections.Stack]::new(); $walk.Push((New-Object IO.DirectoryInfo $fpRoot))
+  $relFrom = $fpRoot.Length + 1
+  while ($walk.Count -gt 0) {
+    $dir = $walk.Pop()
+    try { $subs = @($dir.EnumerateDirectories()); $leaves = @($dir.EnumerateFiles()) } catch { return $null }
+    foreach ($sd in $subs) {
+      if ((Test-CiteClosedName $sd.Name) -or (Test-CiteSkipped $sd.FullName $fpRoot $Skip)) { continue }
+      if ($sd.Attributes -band [IO.FileAttributes]::ReparsePoint) { return $null }
+      $walk.Push($sd)
+    }
+    foreach ($lf in $leaves) {
+      if (-not ($lf.Name -like '*.result.json' -or $lf.Name -like 'parity*.json') -or (Test-CiteClosedName $lf.Name)) { continue }
+      $seen.Add(('{0}|{1}|{2}' -f $lf.FullName.Substring($relFrom), $lf.Length, $lf.LastWriteTimeUtc.Ticks))
+    }
+  }
+  $seen.Sort([StringComparer]::Ordinal)
+  return ($seen -join "`n")
 }
 function Get-CiteLiveList($CiteSet, [string[]]$HoldRoots, [string]$SourceCanon) {
   # The run-time needs-live list: every cited folder, plus every hold-up folder (each child of a hold-up root now, and the
@@ -419,7 +458,7 @@ if ($RemoveSource) {
   $suiteHoldRoots = @(Get-CiteHoldupRoots $HoldupRoot)
   $cites = Get-CitationSet $CitationsRoot $CitationsSkip $suiteHoldRoots
   if ($cites.Bad) { Refuse "the citation set cannot be trusted: $($cites.Bad); nothing was zipped or removed" }
-  $srcCanon = [ZipArchiveCites1]::FinalPath($src); if (-not $srcCanon) { $srcCanon = Resolve-CiteFolder $src '' @() }
+  $srcCanon = [ZipArchiveCites1]::FinalPath($src); if (-not $srcCanon) { $script:CiteUncertain = $null; $srcCanon = Resolve-CiteFolder $src '' @(); if ($script:CiteUncertain) { Refuse "the source's final path cannot be read ($($script:CiteUncertain)), so its citations cannot be matched; nothing was zipped or removed" } }
   $neededLive = Get-CiteLiveList $cites $suiteHoldRoots $srcCanon
   if ($cites.Bad) { Refuse "the run-time needs-live list cannot be built: $($cites.Bad); nothing was zipped or removed" }
   Say ("citations: {0} result.json read ({1} cite a path), {2} parity*.json read, {3} closed folder(s) or file(s) not opened; {4} hold-up root(s); run-time needs-live list: {5} cited folder(s)" -f $cites.Results, $cites.ResultsCiting, $cites.Parity, $cites.NotOpened, $suiteHoldRoots.Count, $neededLive.Keys.Count)
@@ -494,6 +533,30 @@ if ($RemoveSource) {
   }
   foreach ($k in $now.Keys) { if (-not $want.ContainsKey($k)) { [void]$changed.Add("new $k") } }
   if ($changed.Count) { Remove-Item -LiteralPath $zip, $man -Force -ErrorAction SilentlyContinue; Say ("SOURCE CHANGED after the zip ({0}): {1}; the zip was deleted, nothing was removed" -f $changed.Count, (($changed | Select-Object -First 3) -join '; ')); exit 3 }
+  # 5a1 (Codex PC goatai#3136 7669478830 (2)): the citation set built at the start cannot see a citation written while the
+  # zip was made and verified, and the source's own hash cannot either. So it is built again now, from nothing (the alias
+  # cache too), after the verification and before the index row and any removal. A new overlap, or a citation input that
+  # cannot be read now, refuses: the zip and manifest this run made are deleted and nothing is removed (exit 3). Citation
+  # writers must be quiet from this check to the end of the removal (README): the inputs are listed again right after the
+  # check, and any citation file written, added or removed while it ran refuses the run the same way.
+  $script:CiteFinal = @{}
+  $finalHoldRoots = @(Get-CiteHoldupRoots $HoldupRoot)
+  $finalCites = Get-CitationSet $CitationsRoot $CitationsSkip $finalHoldRoots
+  $finalWhy = $finalCites.Bad
+  $finalHits = @()
+  if (-not $finalWhy) { $finalLive = Get-CiteLiveList $finalCites $finalHoldRoots $srcCanon; $finalWhy = $finalCites.Bad }
+  if (-not $finalWhy) { $finalHits = @(Get-CiteHits $finalLive $srcCanon) }
+  if ($AfterFinalScan) { & $AfterFinalScan $src }
+  if (-not $finalWhy) {
+    $readPrint = [Collections.Generic.List[string]]::new(); foreach ($sn in $finalCites.Seen) { $readPrint.Add($sn) }; $readPrint.Sort([StringComparer]::Ordinal)
+    $nowPrint = Get-CiteFingerprint $CitationsRoot $CitationsSkip
+    if ($null -eq $nowPrint) { $finalWhy = 'the citations root cannot be listed again after the final check' }
+    elseif ($nowPrint -cne ($readPrint -join "`n")) { $finalWhy = 'a citation file was written, added or removed while the final check ran (citation writers must be quiet until the removal ends)' }
+  }
+  if ($finalWhy) { Remove-Item -LiteralPath $zip, $man -Force -ErrorAction SilentlyContinue; Say ("FINAL CITATION CHECK FAILED: the citation set cannot be trusted now: {0}; the zip was deleted, nothing was removed" -f $finalWhy); exit 3 }
+  if ($finalHits.Count) { Remove-Item -LiteralPath $zip, $man -Force -ErrorAction SilentlyContinue; Say ("CITED AFTER THE ZIP: research records cite the source now, so it stays where it is; {0} cited folder(s): {1}{2}; the zip was deleted, nothing was removed" -f $finalHits.Count, (($finalHits | Select-Object -First 20) -join ', '), $(if ($finalHits.Count -gt 20) { ', ...' } else { '' })); exit 3 }
+  Say ("final citation check after the zip: {0} result.json read ({1} cite a path), {2} parity*.json read; no overlap; no citation file written while it ran" -f $finalCites.Results, $finalCites.ResultsCiting, $finalCites.Parity)
+  $citedBy = 'none: {0} result.json and {1} parity*.json read under {2} at the final check; {3} closed folder(s) or file(s) not opened' -f $finalCites.Results, $finalCites.Parity, $CitationsRoot, $finalCites.NotOpened
   # 5a2 (Codex PC 7668147693 b): the archive's row goes into <DestRoot>\INDEX.csv in archive-copy.ps1's form and is read back
   # before anything is removed; if it cannot be, nothing is removed and the verified zip and manifest are kept (exit 3).
   $inv = [Globalization.CultureInfo]::InvariantCulture; $utcForm = "yyyy-MM-dd'T'HH:mm:ss'Z'"

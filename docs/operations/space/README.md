@@ -43,7 +43,9 @@ is):
   whole word. The cited folders are the run-time needs-live list over the suite's hold-up roots (`-HoldupRoot`, default
   `C:\Users\web\AppData\Local\GOAT Portfolio Desktop\suite\*\holdups`, resolved at run time); the static `-NeedsLive` list
   is still required and checked as before, so the two are a union. Paths are compared case-insensitively after `/`, the
-  `\\?\` forms, `.` and `..`, links, subst drives and 8.3 names are resolved;
+  `\\?\` forms, `.` and `..`, links, subst drives and 8.3 names are resolved, in the cited folder itself as well as its
+  parents (a junction as the cited file's own folder is followed; each folder is opened with no access rights, for its
+  final path only). An existing folder whose final path cannot be read refuses, since an alias of it cannot be ruled out;
 - a citation set that cannot be trusted: an unreadable or malformed citation file (named), a `deals_path` that is not a
   path, a link inside the citations root, a hold-up root that cannot be listed, a missing citations root. Folders and files
   with a protected name (sealed, held-out or holdout data, the sealed bcs1 b02 and b09 hold-ups) and the `-CitationsSkip`
@@ -52,7 +54,16 @@ is):
   that cannot be read;
 - an `INDEX.csv` in the destination that is not in `archive-copy.ps1`'s form.
 
-After the zip verifies and the source is re-hashed, one row (`path,source,row,archived_utc,newest_utc,files,bytes,
+A citation written while the zip is made is invisible to the set built at the start, and the source's own hash cannot see
+it either (Codex PC 7669478830). So after the zip verifies and the source is re-hashed, the citation set is built again from
+nothing, before the index row and any removal. A new citation of the source (`CITED AFTER THE ZIP`), or a citation input
+that cannot be read now (`FINAL CITATION CHECK FAILED`), stops the run with exit 3: the zip and manifest this run made are
+deleted and nothing is removed. **Citation writers (hold-up reports, parity comparators) must be quiet from that final check
+to the end of the removal**: the inputs are listed again right after the check, and a citation file written, added or
+removed while it ran also stops the run that way. The removal that follows takes seconds; run `-RemoveSource` when no
+research job is writing records.
+
+After the final citation check, one row (`path,source,row,archived_utc,newest_utc,files,bytes,
 manifest_sha256,cited_by`, every field quoted, UTF-8, LF) is appended to `<DestRoot>\INDEX.csv` and read back before any
 file is removed; if it cannot be, nothing is removed and the verified zip and manifest are kept (exit 3). The output gives
 counts and, for a refusal, the cited folder ids with their citation counts only. Copy-only runs (without `-RemoveSource`)
@@ -77,7 +88,9 @@ upper case with forward slashes, one in the `\\?\` form with `..`, a source give
 refused with the real disk reader while copy-only to it is unchanged, the real reader passing another disk in a dry run
 (nothing written there), an index not in form (refused before any write), an index that breaks after the zip (exit 3,
 nothing removed, the zip kept), closed folders and files never opened, a link inside the citations root and a missing
-citations root. The test harness gives every earlier case an empty sandbox research root and a two-disk view unless the
+citations root. Since Codex PC 7669478830 they also cover a junction AS the cited file's own folder (the hold-up itself, and
+the same through a junction above it), a citation written after the zip (exit 3, the zip deleted, nothing removed, no
+index row), a citation file that turns unreadable after the zip, and a citation file written while the final check runs. The test harness gives every earlier case an empty sandbox research root and a two-disk view unless the
 case sets its own, so their assertions are unchanged.
 
 The earlier 38 tests (50 checks) cover the round trip, a corrupted member, a short write, a missing entry, E:/F:, the needs-live list,

@@ -194,7 +194,7 @@ def prepare(plan_path, registry_path, output):
         # Frozen at creation (Claude-Mac goatai#2587 6247436506): this campaign's startup config pins every input
         # declared outside the contract to its compiled default (GOAT-EA#250), so the session never inherits the
         # terminal's last-used values. Campaigns prepared before this field keep their recorded startup bytes.
-        receipt['startup_runtime_pins'] = 1
+        receipt['startup_runtime_pins'] = 2  # DW1R2 adds Decision_Windows to fresh configurations.
         receipt['export_settings'] = export_settings
         if evidence_end_setting(native) is not None:
             receipt['export_evidence_end'] = evidence_end_setting(native)

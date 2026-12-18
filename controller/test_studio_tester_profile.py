@@ -353,7 +353,7 @@ class NativeConfigStartProfileTests(unittest.TestCase):
             fixture.stack.enter_context(patch.object(studio_config_start, '_tester_profile', REAL_NATIVE_PROFILE))
         data = fixture.c.root / 'data'
         fixture.c.install = dict(terminal_data_root=str(data), ea_relative_path='GOAT-EA\\GOAT V1.49.ex5')
-        raw, receipt = startup_config(NativeStartupRuntimePinTests().material(startup_runtime_pins=1))
+        raw, receipt = startup_config(NativeStartupRuntimePinTests().material(startup_runtime_pins=2))
         fixture.material['startup_raw'] = raw
         fixture.material['startup_receipt']['sha256'] = receipt['sha256']
         fixture.arm_fields['startup_sha256'] = receipt['sha256']

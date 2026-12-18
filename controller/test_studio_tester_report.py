@@ -242,6 +242,29 @@ class ReportTests(unittest.TestCase):
                     self.assertEqual(declared, default, '%s declares %s=%s; the table says %s' % (source, name, declared, default))
                     self.assertEqual(keyword == 'input', bool(definition.get('optimizable')), '%s declares %s as %s' % (source, name, keyword))
 
+    def test_decision_window_default_and_legacy_packages(self):
+        from unittest.mock import patch
+        import studio_installed_build
+
+        name = 'Decision_Windows'
+        pins = tr.pinned_tester_inputs({}, dict(inputs={}))
+        self.assertEqual(pins.pop(name), 'true')
+        self.assertIsNone(tr._unset_input_problem(name, 'true', {}, None))
+        self.assertIn('default true', tr._unset_input_problem(name, 'false', {}, None))
+        old = ('[TesterInputs]\r\n' + ''.join('%s=%s\r\n' % pair for pair in pins.items())).encode('utf-16')
+        root, sha = Path(self.tmp.name), 'a' * 64
+        install = dict(terminal_data_root=str(root / 'terminal'), common_files_root=str(root / 'common'),
+                       ea_relative_path='GOAT-EA\\GOAT V1.49.ex5', ea_sha256=sha)
+        for build, declares in (('V1.49-BETA17-61', False), ('V1.49-DW1R2', True), ('unrecognized', None), (None, None)):
+            with self.subTest(build=build), patch.dict(studio_installed_build.PINNED_BUILDS, {sha: build} if build else {}):
+                self.assertEqual(tr.declares_runtime_input(install, name)[0], declares)
+                if build == 'V1.49-DW1R2':
+                    for inherited in ('Sequence_Export_Account_Rows', 'Chart_Headless',
+                                      'Sequence_Export_Marks_Seconds', 'Sequence_Export_Event_Rows'):
+                        self.assertEqual(tr.declares_runtime_input(install, inherited), (True, build))
+                missing = tr.unpinned_inputs(old, dict(inputs={}), tr.undeclared_runtime_inputs(install))
+                self.assertEqual(missing, [] if declares is False else [name])
+
     def test_a_pin_added_later_is_required_only_where_the_installed_ea_declares_it(self):
         """Second reader P1-1 on GOAT-EA#387: Sequence_Export_Account_Rows (B58) is the first pin added since the pins
         shipped, so every package prepared before it lacks it. A pinned build before B58 does not declare the input: nothing
@@ -288,7 +311,8 @@ class ReportTests(unittest.TestCase):
             with self.subTest(build=build), patch.dict(studio_installed_build.PINNED_BUILDS, {sha: build} if build else {}):
                 self.assertEqual([tr.declares_runtime_input(install, name) for name in rows], [(declared, build)] * len(rows))
                 undeclared = tr.undeclared_runtime_inputs(install)
-                marks = frozenset(['Sequence_Export_Marks_Seconds', 'Sequence_Export_Event_Rows'] if build else [])   # B60, B61: every pinned build here predates both
+                marks = frozenset(['Sequence_Export_Marks_Seconds', 'Sequence_Export_Event_Rows',
+                                   'Decision_Windows'] if build else [])  # These builds predate all three.
                 self.assertEqual(undeclared, (frozenset(rows) if declared is False else frozenset()) | marks)
                 self.assertEqual(tr.unpinned_inputs(configs['head'].read_bytes(), schema, undeclared), [])
                 self.assertEqual(tr.unpinned_inputs(configs['base'].read_bytes(), schema, undeclared), [] if declared is False else rows)

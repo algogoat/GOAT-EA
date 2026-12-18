@@ -19,7 +19,7 @@
 // file): in deploy mode it is a Print plus a deployment journal line, anywhere else it is the same Alert as before.
 void GoatDeployNotice(const string goat_notice_text);
 #define Alert(goat_alert_text) GoatDeployNotice(goat_alert_text)
-#define   GOAT_BUILD_ID "V1.49-BETA17-61"
+#define   GOAT_BUILD_ID "V1.49-DW1R2"
 #define GOAT_CANCEL_ORIGIN_V149
 #define GOAT_CONFIG_REPORT_START_V149
 // FU35: bounded idle confirmation before CANCELLED_RECONCILE, and the
@@ -34,7 +34,7 @@ void GoatDeployNotice(const string goat_notice_text);
 sinput bool Dashboard_Resume_Saved=false; // Resume saved dashboard without startup prompts
 input long GOAT_FitnessRunNonce=0;         // Internal: per-run tester fitness key, set by OnTesterInit
 long g_goat_fitness_nonce=0;
-#define   GOAT_BUILD_MARKER "B61"
+#define   GOAT_BUILD_MARKER "DW1R2"
 //----------------------------------------------------------------------------------------------------------------------------------------------------
 #property copyright        "GOATedge.ai"
 #property link             "https://www.goatedge.ai"//"https://www.Biiionic.com"
@@ -85,6 +85,7 @@ long g_goat_fitness_nonce=0;
 #define GOAT_AI_WIRE_V2_RELEASE_ADMITTED_POINTER 1
 #define GOAT_AI_WIRE_V2_DEMO_RAW_SUPPORTED 1
 #include "GOATAIWireV2.mqh"
+#include "GOAT_DecisionWindows.mqh"
 #include "GOATStudioUI.mqh"
 #include "GOATStudioCompletion.mqh"
 #undef PANEL_WIDTH
@@ -4531,6 +4532,7 @@ int OnInit()
    Strat = ExtractFunctionKeysFromInputString(EA_Desc,names,values);
    _Symbol_ = ConvertToGOATsymbol(_Symbol); Print("Symbol="+_Symbol+" GOAT_Symbol="+_Symbol_);
    bool test_context=(MQLInfoInteger(MQL_TESTER) || MQLInfoInteger(MQL_OPTIMIZATION) || MQLInfoInteger(MQL_FORWARD));
+   if(test_context && !GoatWindowInit()) return INIT_FAILED; // validate before claiming an export ID
    if(test_context && Mode_Bias!=Bias_Disabled && GOATUsingControlTowerBias())
      {
       Print("Live Control Tower bias is unavailable in tester, optimization, and forward contexts. Select BiasProtocol_LegacyRecorded or disable AI bias.");
@@ -5369,6 +5371,7 @@ int OnInit()
    if(MQLInfoInteger(MQL_VISUAL_MODE)) {AllDisplaySettings(); FastSpeed_Flag=false;}
 //-------------------------------------------------------------------------
    //if(Mode_Operation!=Operation_Batch) return INIT_PARAMETERS_INCORRECT;
+   if(!test_context && !GoatWindowInit()) return INIT_FAILED;
    GoatTraceInit(); // Evidence failure never changes trading decisions.
    g_GoatSingleInitTick=true;  // B51 (section 8.3): this tick is OnInit's own, on quotes that may be cached
    OnTick(); Sleep(50);
@@ -5393,6 +5396,7 @@ void GoatFileCloseReset(int &handle)
 // B57:end handle-reset
 void OnDeinit(const int reason)
   {
+   if(g_dw_file!=INVALID_HANDLE) {FileClose(g_dw_file);g_dw_file=INVALID_HANDLE;}
    GoatTraceClose(reason);
    GoatDirectionGuardDeinit();
    GoatLiveStampClear(reason); // B58 chart-reads: the stamp goes when the EA leaves the chart
@@ -7526,6 +7530,7 @@ void GoatTimerBody(void)
        GlobalVariableSet(GoatChildGVName(MAGIC1,Symbol(),"EA_TRADE_ALLOWED"),(double)MQLInfoInteger(MQL_TRADE_ALLOWED));
       }
      }
+   GoatWindowRefresh(); // after protective management and dashboard commands
    timer++;
    }
 //----------------------------------------------------------------------------------------------------------------------------------------------------
@@ -10606,6 +10611,13 @@ int OpenPosition(int OP,int magic,double lots,double Level_SL,double Size_SL,dou
   //request.position_by = ;                              // The ticket of an opposite position
 
     if(!GoatDirectionGuardBegin(OP,guard_previously_traded)) {g_direction_guard_denied=true;return 0;}
+    if(GoatWindowVeto(request))
+      {
+       // Release the durable reservation as a definite rejection. No broker send or fill.
+       GoatDirectionGuardResult(OP,10006,false,guard_previously_traded);
+       g_direction_guard_denied=true;
+       return 0;
+      }
     g_direction_guard_send_attempted=true;
     bool sent = OrderSend(request,result);
     GoatTraceOrderResult(OP,request,result,sent);
@@ -10660,6 +10672,13 @@ int OpenPosition(int OP,int magic,double lots,double Level_SL,double Size_SL,dou
   //request.position_by = ;                              // The ticket of an opposite position
 
     if(!GoatDirectionGuardBegin(OP,guard_previously_traded)) {g_direction_guard_denied=true;return 0;}
+    if(GoatWindowVeto(request))
+      {
+       // Release the durable reservation as a definite rejection. No broker send or fill.
+       GoatDirectionGuardResult(OP,10006,false,guard_previously_traded);
+       g_direction_guard_denied=true;
+       return 0;
+      }
     g_direction_guard_send_attempted=true;
     bool sent = OrderSend(request,result);
     GoatTraceOrderResult(OP,request,result,sent);

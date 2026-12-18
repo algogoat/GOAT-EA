@@ -301,6 +301,13 @@ bool GoatChildAuditMaps(const string source,const int mode,const int threshold,c
       {if(!GoatChildAuditAdd(names,values,"Sequence_Export_Event_Rows","all")) return false;b61_found=true;}
    }
    // B61:end event-rows
+   // An old SET cannot silently adopt an off switch from the terminal.
+   {
+      bool specified=false;
+      for(int i=0;i<ArraySize(names);i++) if(names[i]=="Decision_Windows") specified=true;
+      for(int j=0;j<ArraySize(actual_names) && !specified;j++) if(actual_names[j]=="Decision_Windows")
+      {if(!GoatChildAuditAdd(names,values,"Decision_Windows","true")) return false;specified=true;}
+   }
    // B58:begin headless
    // B58 (Claude-Mac goatai#2943 7470056613): Chart_Headless is the chart's own display switch, which the live install sets
    // on each chart and WriteSet never writes. A child that carries it is taken at the value it holds, true or false (it

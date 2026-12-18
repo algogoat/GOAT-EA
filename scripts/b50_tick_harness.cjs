@@ -482,6 +482,7 @@ function mockFunctions(w){
   PrintTradeStatus:nop,NewsDisplayFunction:nop,BiasDisplayFunction:nop,AllDisplaySettings:nop,
   GoatTraceEnsureSequence:nop,GoatTraceActivate:nop,GoatTraceEnd:nop,GoatTraceOrderResult:nop,GoatTraceBoundary:nop,GoatTraceInit:nop,GoatTraceClose:nop,
   GoatRankTick:nop,GoatPerformanceRecord:nop,
+  GoatWindowVeto:()=>false, // Legacy parity fixtures supply no governed windows. Dedicated window tests inject the real veto.
   GoatDirectionGuardBegin:()=>true,GoatDirectionGuardResult:nop,GoatDirectionGuardEnd:nop,GoatDirectionGuardMaintenance:nop,
   GoatDirectionGuardPublish:nop,GoatDirectionGuardCaptureOrder:nop,GoatDirectionGuardDeal:nop,GoatDirectionGuardStatus:()=>'',
   GoatCidGuardRefuses:()=>false,GoatCidGuardStatus:()=>'',GoatCidGuardAddFrozen:()=>false,GoatCidGuardHeartbeat:nop,

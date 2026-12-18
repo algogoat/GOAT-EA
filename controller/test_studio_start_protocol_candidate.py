@@ -138,14 +138,14 @@ class StartProtocolCandidateTests(unittest.TestCase):
         # B61 (goatai#3136 7601056465; rulings 1 and 2 and EA second read 7604950775; controller clearance 7606012572 at
         # 9ece4a50): B60 plus event-rows (GOAT-EA#404), with its own identity in the same PR. A research build for the loss
         # backcast: B58 stays the forward demo candidate, and nothing runs B61 before Claude-Mac's admission and gate 5 on T3.
-        # The tree IS B61: every source hashes to it and to the compiled commit, its build ID and marker are the tree's, and
-        # its compile receipt names that commit. It differs from B60 in exactly the files scripts/test_b61_no_drift.cjs marks;
+        # B61 is verified at its compiled commit. DW1 changes three sources and adds one header, pinned below.
+        # Its compile receipt names that commit. It differs from B60 in exactly the files scripts/test_b61_no_drift.cjs marks.
         # the input header is B60's. Compiled on MetaEditor 6380, as B60, and the receipt says so.
         b61 = json.loads((RESEARCH_B61 / 'identity.json').read_text(encoding='utf-8'))
         b61_changed = _b61_changed()
         self.assertEqual(b61_changed, {'GOAT V1.49.mq5', 'GOATPortfolioChildAudit.mqh', 'GOATStudioSettingCompare.mqh',
                                        'GOAT_SequenceExport.mqh', 'GOAT_SequencePackage.mqh'})
-        text = (ROOT / 'GOAT V1.49.mq5').read_text(encoding='utf-8-sig')
+        text = _checked_out_blob(B61_COMMIT, 'GOAT V1.49.mq5').decode('utf-8-sig')
         self.assertIn('#define   GOAT_VERSION_LABEL "1.49"', text)
         self.assertIn('#define   GOAT_BUILD_ID "' + b61['build_id'] + '"', text)
         self.assertIn('#define   GOAT_BUILD_MARKER "' + b61['build_marker'] + '"', text)
@@ -154,8 +154,12 @@ class StartProtocolCandidateTests(unittest.TestCase):
         self.assertEqual(b61['source_base'], B60_COMMIT, 'B61 is built on B60\'s compiled commit')
         self.assertEqual(b61['consolidates'], ['B61.e'])
         self.assertEqual(list(b61['consolidated_heads']), b61['consolidates'])
-        for relative, expected in b61['sources'].items():
+        dw = json.loads((ROOT / 'scripts' / 'dw1-source.json').read_text(encoding='utf-8'))
+        self.assertEqual(set(dw), {'GOAT V1.49.mq5', 'GOATPortfolioChildAudit.mqh',
+                                   'GOATStudioSettingCompare.mqh', 'GOAT_DecisionWindows.mqh'})
+        for relative, expected in {**b61['sources'], **dw}.items():
             self.assertEqual(hashlib.sha256((ROOT / relative).read_bytes()).hexdigest(), expected, relative)
+        for relative, expected in b61['sources'].items():
             self.assertEqual(hashlib.sha256(_checked_out_blob(B61_COMMIT, relative)).hexdigest(), expected, relative + ' (B61 commit)')
         receipt = json.loads((RESEARCH_B61 / 'compile-receipt.json').read_text(encoding='utf-8'))
         self.assertEqual(receipt['source_head'], B61_COMMIT, 'the receipt names the compiled commit, not prose')

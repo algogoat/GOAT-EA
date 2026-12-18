@@ -29,7 +29,10 @@ const REMOVED={
 };
 const IDENTITY_LINES=['#define   GOAT_BUILD_ID "V1.49-BETA17-61"','#define   GOAT_BUILD_MARKER "B61"'];
 const B60_IDENTITY_LINES=['#define   GOAT_BUILD_ID "V1.49-BETA17-60"','#define   GOAT_BUILD_MARKER "B60"'];
-const read=f=>fs.readFileSync(path.join(ROOT,f));
+// Preserve B61's own closure at its compiled tree. The DW1 guard below
+// compares every current input with the development base independently.
+const B61_TREE='9ece4a5003535e09c4e1748a751afb0aa3ededce';
+const read=f=>checkedOut(f,git(['show',B61_TREE+':'+f]));
 const sha=buf=>crypto.createHash('sha256').update(buf).digest('hex');
 const git=args=>execFileSync('git',args,{cwd:ROOT,maxBuffer:64<<20,stdio:['ignore','pipe','ignore']});
 // .mq5/.mqh check out as CRLF (.gitattributes), so a blob hashes as the tree would.
@@ -46,8 +49,9 @@ assert.equal(b60.build_id+' '+b60.build_marker,'V1.49-BETA17-60 B60');
 assert.equal(JSON.parse(bom(read('candidate-builds/beta17-B60/compile-receipt.json').toString('utf8'))).source_head,B60_SOURCE,'B60 was compiled from '+B60_SOURCE.slice(0,8));
 assert.deepEqual(JSON.parse(bom(read('candidate-builds/beta17-B60/identity.json').toString('utf8'))),b60,'B60\'s identity file is unchanged');
 // The B61 candidate folder, added after the one compile as B60's was (ed63479): B61 built on B60's compiled commit.
+git(['merge-base','--is-ancestor',B61_TREE,'HEAD']);
 if(fs.existsSync(path.join(ROOT,'candidate-builds','beta17-B61'))){
- const b61=JSON.parse(bom(read('candidate-builds/beta17-B61/identity.json').toString('utf8')));
+ const b61=JSON.parse(bom(fs.readFileSync(path.join(ROOT,'candidate-builds/beta17-B61/identity.json')).toString('utf8')));
  assert.equal(b61.build_id+' '+b61.build_marker,'V1.49-BETA17-61 B61');
  assert.equal(b61.source_base,B60_SOURCE,'B61 is built on B60\'s compiled commit');
 }
@@ -93,7 +97,7 @@ const addedLines={},addedAt={};
 for(const f of CHANGED){
  const lines=bom(read(f).toString('utf8')).split(/\r\n/);
  const inBlock=markedBlocks(lines);
- const diff=git(['diff','--no-color','--no-ext-diff','-U0',B60_SOURCE,'--',f]).toString('utf8').split('\n');
+ const diff=git(['diff','--no-color','--no-ext-diff','-U0',B60_SOURCE,B61_TREE,'--',f]).toString('utf8').split('\n');
  let newLine=0,hunk=null;const hunks=[],removedLines=[];
  for(const line of diff){
   const h=line.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
@@ -245,3 +249,7 @@ assert.deepEqual(JSON.parse(bom(read('controller/contracts/v149/inputs.json').to
 checks++;
 
 console.log('b61_no_drift: '+checks+' checks passed (B60 '+B60_SOURCE.slice(0,8)+', changed: '+CHANGED.join(', ')+'; event-rows: sinput default all, all or live, a skipped row keeps ordinal and rows, footers and sampling keys only off the default; identity V1.49-BETA17-61 B61)');
+
+// Continue from the preserved B61 tree to the DW1 source and decision trace.
+require('./test_decision_windows.cjs');
+require('./test_decision_windows_exact.cjs');

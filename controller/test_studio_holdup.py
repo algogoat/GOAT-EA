@@ -1084,13 +1084,15 @@ class HoldupTests(unittest.TestCase):
                                      (tr.PACKAGE_PREDATES_INPUT_PINNING, prefix, self.B58_PINS))
 
     LATER_PINS = ('Sequence_Export_Account_Rows=true\r\nChart_Headless=false\r\nSequence_Export_Marks_Seconds=60\r\n'
-                  'Sequence_Export_Event_Rows=all\r\n')   # B61: its pin last
+                  'Sequence_Export_Event_Rows=all\r\n')   # Last pin before DW1R2
 
     def as_prepared_by_the_base(self, batch_id, pins=LATER_PINS):
-        """The batch as 27cc1f0 prepared it: each member config without its two B58 pins, B60's and B61's (the last four
+        """The batch as 27cc1f0 prepared it: each member config without its two B58 pins, B60's, B61's and DW1R2's (the last five
         [TesterInputs] lines this head adds), the hashes re-bound in the manifest and the state. B60: ``pins`` (the
-        config's last lines) strips fewer, e.g. B60's and B61's, as 6b49b6a prepared it, or B61's alone, as ad315b9 did."""
+        config's last lines) strips fewer, e.g. B60's and B61's, as 6b49b6a prepared it, or B61's, as ad315b9 did."""
         from studio_bridge import write_json
+        # None of these historical packages contained the later DW1R2 pin.
+        pins += 'Decision_Windows=true\r\n'
         root = self.runner.path(batch_id)
         manifest = read_json(root / 'manifest.json')
         for member in manifest['members']:

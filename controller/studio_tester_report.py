@@ -285,6 +285,8 @@ RUNTIME_INPUT_DEFAULTS = {
     # asks for it sets live (studio_holdup capture_event_rows); every other run pins all, so no run inherits a live a hold-up
     # left in the terminal's tester inputs.
     'Sequence_Export_Event_Rows': ('all', dict(type='string')),
+    # DW1R2. Never inherit a disabled window guard from another test.
+    'Decision_Windows': ('true', dict(type='bool')),
 }
 
 # The first EA build that declares an entry added to RUNTIME_INPUT_DEFAULTS after the pins shipped (GOAT-EA#250/#252,
@@ -302,21 +304,35 @@ def declares_runtime_input(install, name):
     PINNED_BUILDS, a pre-B38 EA, an activation status that disagrees, an unreadable receipt) or carries no number.
     The one build test behind the pin rule (undeclared_runtime_inputs) and studio_holdup's capture_account_rows,
     chart_headless, capture_marks_seconds and capture_event_rows gates."""
+    build = _runtime_build(install)
+    return _declares(build, name), build
+
+
+def _runtime_build(install):
     from studio_installed_build import build_id
     try:
-        build = build_id(install, strict=False)
-    except (KeyError, TypeError, AttributeError):        # an unreadable receipt states no build (studio_installed_build.public)
-        build = None
+        return build_id(install, strict=False)
+    except (KeyError, TypeError, AttributeError):  # Unreadable receipt.
+        return None
+
+
+def _declares(build, name):
+    if name == 'Decision_Windows':
+        # DW1R2 branched from B61 outside the numbered beta series. Only
+        # verified pre-window releases can safely omit this pin.
+        if build == 'V1.49-DW1R2':
+            return True
+        prior = re.fullmatch(r'V1\.49-(?:BETA17|EA-EXPERIENCE|NDX-SYMBOL-MAP|START-PROTOCOL-ROUTE|TERMINAL-ISOLATION)-(\d+)', build or '')
+        return False if prior and int(prior[1]) <= 61 else None
     number = re.fullmatch(r'.*-(\d+)', build or '')
-    if number is None:
-        return None, build
-    return int(number[1]) >= RUNTIME_INPUT_FIRST_BUILD[name], build
+    return int(number[1]) >= RUNTIME_INPUT_FIRST_BUILD[name] if number else None
 
 
 def undeclared_runtime_inputs(install):
-    """The RUNTIME_INPUT_FIRST_BUILD inputs the installed EA provably does not declare (a pinned build before the input's
-    first build). An EA whose build cannot be stated declares none provably, so every pin stays required (fail closed)."""
-    return frozenset(name for name in RUNTIME_INPUT_FIRST_BUILD if declares_runtime_input(install, name)[0] is False)
+    """Only exempt pins the verified installed build provably lacks."""
+    build = _runtime_build(install)
+    return frozenset(name for name in (*RUNTIME_INPUT_FIRST_BUILD, 'Decision_Windows')
+                     if _declares(build, name) is False)
 
 
 def omitted_input_defaults(values, schema):

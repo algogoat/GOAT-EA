@@ -19,7 +19,7 @@
 // file): in deploy mode it is a Print plus a deployment journal line, anywhere else it is the same Alert as before.
 void GoatDeployNotice(const string goat_notice_text);
 #define Alert(goat_alert_text) GoatDeployNotice(goat_alert_text)
-#define   GOAT_BUILD_ID "V1.49-DW1"
+#define   GOAT_BUILD_ID "V1.49-DW1R2"
 #define GOAT_CANCEL_ORIGIN_V149
 #define GOAT_CONFIG_REPORT_START_V149
 // FU35: bounded idle confirmation before CANCELLED_RECONCILE, and the
@@ -34,7 +34,7 @@ void GoatDeployNotice(const string goat_notice_text);
 sinput bool Dashboard_Resume_Saved=false; // Resume saved dashboard without startup prompts
 input long GOAT_FitnessRunNonce=0;         // Internal: per-run tester fitness key, set by OnTesterInit
 long g_goat_fitness_nonce=0;
-#define   GOAT_BUILD_MARKER "DW1"
+#define   GOAT_BUILD_MARKER "DW1R2"
 //----------------------------------------------------------------------------------------------------------------------------------------------------
 #property copyright        "GOATedge.ai"
 #property link             "https://www.goatedge.ai"//"https://www.Biiionic.com"
@@ -4532,6 +4532,7 @@ int OnInit()
    Strat = ExtractFunctionKeysFromInputString(EA_Desc,names,values);
    _Symbol_ = ConvertToGOATsymbol(_Symbol); Print("Symbol="+_Symbol+" GOAT_Symbol="+_Symbol_);
    bool test_context=(MQLInfoInteger(MQL_TESTER) || MQLInfoInteger(MQL_OPTIMIZATION) || MQLInfoInteger(MQL_FORWARD));
+   if(test_context && !GoatWindowInit()) return INIT_FAILED; // validate before claiming an export ID
    if(test_context && Mode_Bias!=Bias_Disabled && GOATUsingControlTowerBias())
      {
       Print("Live Control Tower bias is unavailable in tester, optimization, and forward contexts. Select BiasProtocol_LegacyRecorded or disable AI bias.");
@@ -5370,7 +5371,7 @@ int OnInit()
    if(MQLInfoInteger(MQL_VISUAL_MODE)) {AllDisplaySettings(); FastSpeed_Flag=false;}
 //-------------------------------------------------------------------------
    //if(Mode_Operation!=Operation_Batch) return INIT_PARAMETERS_INCORRECT;
-   GoatWindowInit();
+   if(!test_context && !GoatWindowInit()) return INIT_FAILED;
    GoatTraceInit(); // Evidence failure never changes trading decisions.
    g_GoatSingleInitTick=true;  // B51 (section 8.3): this tick is OnInit's own, on quotes that may be cached
    OnTick(); Sleep(50);
@@ -7309,7 +7310,6 @@ void OnTimer(void)
   {
    ulong timing_timer=GoatTimingStart(); // B49b (LAG-T)
    GoatTimerBody();
-   GoatWindowRefresh();
    GoatTraceTimer();
    GoatTimingSlot(6,timing_timer); // B49b (LAG-T)
   }
@@ -7530,6 +7530,7 @@ void GoatTimerBody(void)
        GlobalVariableSet(GoatChildGVName(MAGIC1,Symbol(),"EA_TRADE_ALLOWED"),(double)MQLInfoInteger(MQL_TRADE_ALLOWED));
       }
      }
+   GoatWindowRefresh(); // after protective management and dashboard commands
    timer++;
    }
 //----------------------------------------------------------------------------------------------------------------------------------------------------

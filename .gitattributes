@@ -29,3 +29,6 @@ controller/fixtures/build-set/** -text
 # never normalise them (goatai#2943 7377135933, 7363668676 item 10).
 docs/operations/queue/fixtures/** -text
 docs/operations/queue/hold-reader.v1-20261203.ps1 -text
+
+# Tester kit: UTF-8 JSON lines, explicit CRLF in every checkout.
+scripts/decision-windows/GOAT_DecisionWindows_v1.jsonl text eol=crlf

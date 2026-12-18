@@ -21,7 +21,9 @@ GoatWindowBook g_dw;
 bool g_dw_tester=false,g_dw_active=false;
 long g_dw_login=0,g_dw_epoch=0,g_dw_uncertainty=0;
 ulong g_dw_mark=0,g_dw_retry=0;
-string g_dw_path="";
+string g_dw_path="",g_dw_reject="";
+ulong g_dw_log_after=0;
+bool g_dw_warned=false;
 int g_dw_offset=0,g_dw_dst=0;
 
 // Consume every byte in the v1 canonical order. Never pick a substring out
@@ -111,8 +113,62 @@ public:
         }
       // Offline fixtures and cold starts also have to prove quiet days.
       // Publisher midnights. Coverage is bounded by the versioned registry.
-      if(b.first<1767193200 || b.last>=1829055600) return false;
       matched=0;
+      if(g_dw_tester)
+        {
+         // The runner kit reconstructs publisher dates only. Live coverage is independent.
+         if(b.first<1577804400 || b.last>=1830265200) return false;
+         if(!Meeting(b,1579532400)) return false; // 2020-01-21
+         if(!Meeting(b,1584284400)) return false; // 2020-03-16
+         if(!Meeting(b,1587913200)) return false; // 2020-04-27
+         if(!Meeting(b,1590073200)) return false; // 2020-05-22
+         if(!Meeting(b,1592233200)) return false; // 2020-06-16
+         if(!Meeting(b,1594738800)) return false; // 2020-07-15
+         if(!Meeting(b,1600268400)) return false; // 2020-09-17
+         if(!Meeting(b,1603897200)) return false; // 2020-10-29
+         if(!Meeting(b,1608217200)) return false; // 2020-12-18
+         if(!Meeting(b,1611154800)) return false; // 2021-01-21
+         if(!Meeting(b,1616079600)) return false; // 2021-03-19
+         if(!Meeting(b,1619449200)) return false; // 2021-04-27
+         if(!Meeting(b,1623942000)) return false; // 2021-06-18
+         if(!Meeting(b,1626361200)) return false; // 2021-07-16
+         if(!Meeting(b,1632236400)) return false; // 2021-09-22
+         if(!Meeting(b,1635346800)) return false; // 2021-10-28
+         if(!Meeting(b,1639666800)) return false; // 2021-12-17
+         if(!Meeting(b,1642431600)) return false; // 2022-01-18
+         if(!Meeting(b,1647529200)) return false; // 2022-03-18
+         if(!Meeting(b,1651071600)) return false; // 2022-04-28
+         if(!Meeting(b,1655391600)) return false; // 2022-06-17
+         if(!Meeting(b,1658329200)) return false; // 2022-07-21
+         if(!Meeting(b,1663772400)) return false; // 2022-09-22
+         if(!Meeting(b,1666882800)) return false; // 2022-10-28
+         if(!Meeting(b,1671462000)) return false; // 2022-12-20
+         if(!Meeting(b,1673967600)) return false; // 2023-01-18
+         if(!Meeting(b,1678374000)) return false; // 2023-03-10
+         if(!Meeting(b,1682607600)) return false; // 2023-04-28
+         if(!Meeting(b,1686841200)) return false; // 2023-06-16
+         if(!Meeting(b,1690470000)) return false; // 2023-07-28
+         if(!Meeting(b,1695308400)) return false; // 2023-09-22
+         if(!Meeting(b,1698678000)) return false; // 2023-10-31
+         if(!Meeting(b,1702911600)) return false; // 2023-12-19
+         if(!Meeting(b,1705935600)) return false; // 2024-01-23
+         if(!Meeting(b,1710774000)) return false; // 2024-03-19
+         if(!Meeting(b,1714057200)) return false; // 2024-04-26
+         if(!Meeting(b,1718290800)) return false; // 2024-06-14
+         if(!Meeting(b,1722351600)) return false; // 2024-07-31
+         if(!Meeting(b,1726758000)) return false; // 2024-09-20
+         if(!Meeting(b,1730300400)) return false; // 2024-10-31
+         if(!Meeting(b,1734534000)) return false; // 2024-12-19
+         if(!Meeting(b,1737644400)) return false; // 2025-01-24
+         if(!Meeting(b,1742310000)) return false; // 2025-03-19
+         if(!Meeting(b,1746025200)) return false; // 2025-05-01
+         if(!Meeting(b,1750086000)) return false; // 2025-06-17
+         if(!Meeting(b,1753887600)) return false; // 2025-07-31
+         if(!Meeting(b,1758207600)) return false; // 2025-09-19
+         if(!Meeting(b,1761750000)) return false; // 2025-10-30
+         if(!Meeting(b,1766070000)) return false; // 2025-12-19
+        }
+      else if(b.first<1767193200 || b.last>=1829055600) return false;
       if(!Meeting(b,1769094000)) return false; // 2026-01-23
       if(!Meeting(b,1773846000)) return false; // 2026-03-19
       if(!Meeting(b,1777302000)) return false; // 2026-04-28
@@ -152,7 +208,13 @@ bool GoatWindowAccept(const string raw,const long now,const bool live=false)
   {
    GoatWindowBook next;
    GoatWindowReader reader;
-   if(!reader.Parse(raw,next) || (!live && next.readAt>now) || (live && MathAbs(now-next.readAt)>60) || next.last<now) return false;
+   g_dw_reject="PARSE";
+   if(!reader.Parse(raw,next)) return false;
+   g_dw_reject="CLOCK_SKEW_OVER_60S";
+   if(live && MathAbs(now-next.readAt)>60) return false;
+   g_dw_reject="COVERAGE";
+   if((!live && next.readAt>now) || next.last<now) return false;
+   g_dw_reject="ROLLBACK_OR_NARROWING";
    long check=live ? next.readAt : now;
    if(g_dw.readAt>next.readAt || g_dw.revision>next.revision) return false;
    // Never silently lose a known meeting during an overlapping refresh.
@@ -170,6 +232,7 @@ bool GoatWindowAccept(const string raw,const long now,const bool live=false)
            }
       if(!found) return false;
      }
+   g_dw_reject="";
    g_dw=next;
    return true;
   }
@@ -210,24 +273,46 @@ void GoatWindowSave(const string raw)
       Print("GOAT decision window cache not persisted");
   }
 
+// Renewal by 2027-10-01. First live 15-day horizon refusal is 2027-12-03 15:00 UTC.
+void GoatWindowRenewal(const long utc)
+  {
+   if(!g_dw_warned && utc>=1822662000) // 60 days before the first refusal
+     {
+      Print("GOAT decision windows RENEWAL_DUE renew calendar and EA registry by 2027-10-01, first uncovered horizon 2027-12-03 15:00 UTC");
+      g_dw_warned=true;
+     }
+  }
+
+void GoatWindowFailure(const string reason)
+  {
+   ulong tick=GetTickCount64();
+   if(tick<g_dw_log_after) return;
+   g_dw_log_after=tick+3600000;
+   PrintFormat("GOAT decision window refresh failed reason=%s coverage_end_utc=%I64d",reason,g_dw.last);
+  }
+
 // Timer only. No network, disk write or backoff sleep inside the send guard.
 // Uptime keeps the authenticated UTC anchor advancing between responses.
 // A restart uses UTC and the verified disk copy until first successful sync.
 void GoatWindowRefresh()
   {
-   if(!g_dw_active || g_dw_tester || g_dw_login!=AccountInfoInteger(ACCOUNT_LOGIN)) return;
+   if(!g_dw_active || g_dw_tester) return;
+   if(g_dw_login!=AccountInfoInteger(ACCOUNT_LOGIN)) {GoatWindowFailure("ACCOUNT_CHANGED");return;}
    ulong started=GetTickCount64();
    if(started<g_dw_retry) return;
    g_dw_retry=started+60000;
+   GoatWindowRenewal((long)TimeGMT());
    string headers;
-   if(!GOATBuildAuthenticatedRequestHeaders(headers)) return;
+   if(!GOATBuildAuthenticatedRequestHeaders(headers)) {GoatWindowFailure("AUTH_UNAVAILABLE");return;}
    char empty[],result[];
    string response;
    int status=WebRequest("GET",URL_API+"/api/ea/calendar-windows?id="+(string)g_dw_login,headers,1500,empty,result,response);
-   if(status!=200 || ArraySize(result)>8192) return;
+   if(status!=200) {GoatWindowFailure("HTTP_"+(string)status);return;}
+   if(ArraySize(result)>8192) {GoatWindowFailure("SIZE");return;}
    string raw=CharArrayToString(result,0,ArraySize(result),CP_UTF8);
    long utc=(long)TimeGMT();
-   if(StringLen(raw)!=ArraySize(result) || !GoatWindowAccept(raw,utc,true)) return;
+   if(StringLen(raw)!=ArraySize(result)) {GoatWindowFailure("ENCODING");return;}
+   if(!GoatWindowAccept(raw,utc,true)) {GoatWindowFailure(g_dw_reject);return;}
    g_dw_epoch=g_dw.readAt;
    g_dw_mark=GetTickCount64();
    // readAt and elapsed time are floored separately. Include the lost fraction.
@@ -271,6 +356,7 @@ long GoatWindowReplayTime()
          GoatWindowBook next;
          if(!reader.Parse(g_dw_next,next))
            {
+            Print("GOAT decision windows TESTER_FIXTURE_INVALID");
             FileClose(g_dw_file);
             g_dw_file=INVALID_HANDLE;
             break;
@@ -278,13 +364,25 @@ long GoatWindowReplayTime()
          g_dw_next_at=next.readAt;
         }
       if(g_dw_next_at>base) break;
-      GoatWindowAccept(g_dw_next,g_dw_next_at);
+      if(!GoatWindowAccept(g_dw_next,g_dw_next_at))
+        {
+         Print("GOAT decision windows TESTER_FIXTURE_REJECTED ",g_dw_reject);
+         FileClose(g_dw_file);
+         g_dw_file=INVALID_HANDLE;
+         return 0;
+        }
       g_dw_next="";
      }
    return base;
   }
 
-void GoatWindowInit()
+bool GoatWindowFX(const string symbol)
+  {
+   long mode=SymbolInfoInteger(symbol,SYMBOL_TRADE_CALC_MODE);
+   return mode==SYMBOL_CALC_MODE_FOREX || mode==SYMBOL_CALC_MODE_FOREX_NO_LEVERAGE;
+  }
+
+bool GoatWindowInit()
   {
    g_dw_active=false;
    g_dw.readAt=0;
@@ -295,31 +393,53 @@ void GoatWindowInit()
    g_dw_epoch=0;
    g_dw_uncertainty=0;
    g_dw_next="";
-   if(!Decision_Windows) return;
+   g_dw_tester=MQLInfoInteger(MQL_TESTER) || MQLInfoInteger(MQL_OPTIMIZATION) || MQLInfoInteger(MQL_FORWARD);
+   if(!Decision_Windows) {Print("GOAT decision windows inactive USER_DISABLED");return true;}
+   if(!GoatWindowFX(_Symbol)) {Print("GOAT decision windows inactive NON_FX");return true;}
    string base=SymbolInfoString(_Symbol,SYMBOL_CURRENCY_BASE);
    string quote=SymbolInfoString(_Symbol,SYMBOL_CURRENCY_PROFIT);
-   if(base!="JPY" && quote!="JPY" && base!="" && quote!="") return;
-   g_dw_tester=MQLInfoInteger(MQL_TESTER) || MQLInfoInteger(MQL_OPTIMIZATION) || MQLInfoInteger(MQL_FORWARD);
+   if(base!="" && quote!="" && base!="JPY" && quote!="JPY")
+     {Print("GOAT decision windows inactive NON_GOVERNED_FX");return true;}
+   if(base=="" || quote=="")
+     {
+      Print("GOAT decision windows UNKNOWN_FX_LEG ",_Symbol," new entries held until both legs are known");
+      if(g_dw_tester) return false;
+     }
    g_dw_login=AccountInfoInteger(ACCOUNT_LOGIN);
    if(g_dw_tester)
      {
-      if(!GoatWindowClockField(GMT_OFFSET_FILE,g_dw_offset) || g_dw_offset%1800!=0 || g_dw_offset < -43200 || g_dw_offset>50400 ||
-         !GoatWindowClockField(DST_FILE,g_dw_dst) || (g_dw_dst!=0 && g_dw_dst!=1)) return;
       g_dw_file=FileOpen(Key+"\\GOAT_DecisionWindows_v1.jsonl",FILE_COMMON|FILE_READ|FILE_TXT|FILE_ANSI|FILE_SHARE_READ,0,CP_UTF8);
-      g_dw_active=(g_dw_file!=INVALID_HANDLE);
-      return;
+      if(g_dw_file==INVALID_HANDLE)
+        {Print("GOAT decision windows TESTER_FIXTURE_MISSING_OR_UNREADABLE GOAT_DecisionWindows_v1.jsonl");return false;}
+      if(!GoatWindowClockField(GMT_OFFSET_FILE,g_dw_offset) || g_dw_offset%1800!=0 || g_dw_offset < -43200 || g_dw_offset>50400 ||
+         !GoatWindowClockField(DST_FILE,g_dw_dst) || (g_dw_dst!=0 && g_dw_dst!=1))
+        {Print("GOAT decision windows TESTER_CLOCK_INVALID");return false;}
+      long now=GoatWindowReplayTime();
+      if(g_dw_file==INVALID_HANDLE || now<=0 || g_dw.readAt==0 || now<g_dw.readAt || now>g_dw.last)
+        {Print("GOAT decision windows TESTER_FIXTURE_NO_START_COVERAGE");return false;}
+      g_dw_active=true;
+      return true;
      }
-   if(!GoatManageOnlyLive() || g_dw_login<=0) return;
+   // Match the two service modes excluded by GoatTickBody. Never restrict
+   // activation to Operation_Standard or rely on the separate news switch.
+   if(Mode_Operation==Operation_Batch || Mode_Operation==Operation_Dash)
+     {Print("GOAT decision windows inactive SERVICE_CHART");return true;}
+   if(g_dw_login<=0)
+     {Print("GOAT decision windows inactive NO_ACCOUNT new exposure held");return true;}
    string scope;
-   if(!GOATSha256Utf8(AccountInfoString(ACCOUNT_SERVER)+"|"+(string)g_dw_login,scope)) return;
+   if(!GOATSha256Utf8(AccountInfoString(ACCOUNT_SERVER)+"|"+(string)g_dw_login,scope))
+     {Print("GOAT decision windows inactive ACCOUNT_SCOPE_FAILED new exposure held");return true;}
    g_dw_path="GOAT\\DecisionWindows\\v1-"+scope+".dat";
    g_dw_active=true;
+   GoatWindowRenewal((long)TimeGMT());
    GoatWindowRestore();
+   return true;
   }
 
 bool GoatWindowVeto(const MqlTradeRequest &request)
   {
    if(!Decision_Windows) return false;
+   if(!GoatWindowFX(request.symbol)) return false;
    string base=SymbolInfoString(request.symbol,SYMBOL_CURRENCY_BASE);
    string quote=SymbolInfoString(request.symbol,SYMBOL_CURRENCY_PROFIT);
    if(base!="JPY" && quote!="JPY" && base!="" && quote!="") return false;

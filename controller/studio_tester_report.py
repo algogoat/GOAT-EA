@@ -317,11 +317,12 @@ def _runtime_build(install):
 
 
 def _declares(build, name):
+    # DW1R2 inherits the four numbered runtime inputs from its B61 base.
+    # It has no numeric suffix. Never infer support for a later addition.
+    if build == 'V1.49-DW1R2':
+        return True if name == 'Decision_Windows' or RUNTIME_INPUT_FIRST_BUILD[name] <= 61 else None
     if name == 'Decision_Windows':
-        # DW1R2 branched from B61 outside the numbered beta series. Only
-        # verified pre-window releases can safely omit this pin.
-        if build == 'V1.49-DW1R2':
-            return True
+        # Only verified pre-window releases can safely omit this pin.
         prior = re.fullmatch(r'V1\.49-(?:BETA17|EA-EXPERIENCE|NDX-SYMBOL-MAP|START-PROTOCOL-ROUTE|TERMINAL-ISOLATION)-(\d+)', build or '')
         return False if prior and int(prior[1]) <= 61 else None
     number = re.fullmatch(r'.*-(\d+)', build or '')

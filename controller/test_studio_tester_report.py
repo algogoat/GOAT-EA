@@ -258,6 +258,10 @@ class ReportTests(unittest.TestCase):
         for build, declares in (('V1.49-BETA17-61', False), ('V1.49-DW1R2', True), ('unrecognized', None), (None, None)):
             with self.subTest(build=build), patch.dict(studio_installed_build.PINNED_BUILDS, {sha: build} if build else {}):
                 self.assertEqual(tr.declares_runtime_input(install, name)[0], declares)
+                if build == 'V1.49-DW1R2':
+                    for inherited in ('Sequence_Export_Account_Rows', 'Chart_Headless',
+                                      'Sequence_Export_Marks_Seconds', 'Sequence_Export_Event_Rows'):
+                        self.assertEqual(tr.declares_runtime_input(install, inherited), (True, build))
                 missing = tr.unpinned_inputs(old, dict(inputs={}), tr.undeclared_runtime_inputs(install))
                 self.assertEqual(missing, [] if declares is False else [name])
 

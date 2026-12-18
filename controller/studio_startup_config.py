@@ -35,15 +35,18 @@ def startup_config(material):
     payload = {k: dict(v) for k, v in sections.items()}
     payload['TesterInputs'] = dict(material['paste_inputs'])
     pins = material['manifest'].get('startup_runtime_pins')
-    if pins not in (None, 1):
+    if pins is not None and (type(pins) is not int or pins not in (1, 2)):
         raise ValueError('Unknown startup_runtime_pins value')
-    if pins == 1:
+    if pins is not None:
         # The campaign was created with runtime pins (frozen in its manifest): every input the EA declares outside the
         # contract runs at its compiled default for the whole native session, never at the terminal's last-used value
         # (GOAT-EA#250). The paste inputs already carry the complete contract set (validate_strategy). A campaign
         # without the field keeps exactly its recorded startup bytes, so its restart sha check still matches.
         from studio_tester_report import RUNTIME_INPUT_DEFAULTS
         for name, (default, definition) in RUNTIME_INPUT_DEFAULTS.items():
+            # v1 is already sealed into restart receipts. Its bytes predate DW1R2.
+            if pins == 1 and name == 'Decision_Windows':
+                continue
             if name not in payload['TesterInputs']:
                 payload['TesterInputs'][name] = ('%s||%s||0||%s||N' % (default, default, default)
                                                  if definition.get('optimizable') else default)

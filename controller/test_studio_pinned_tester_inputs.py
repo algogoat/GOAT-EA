@@ -362,7 +362,7 @@ class SeedPinningTests(unittest.TestCase):
 
 class NativeStartupRuntimePinTests(unittest.TestCase):
     """Claude-Mac goatai#2587 6247436506: native campaigns pin the runtime inputs only when their manifest was created
-    with startup_runtime_pins=1. An in-flight campaign (no field) keeps its exact startup bytes, so its restart sha
+    with a versioned pin policy. A pre-window campaign (v1 or no field) keeps its exact startup bytes, so its restart sha
     check still matches; the flag is never inferred or flipped."""
 
     def material(self, **manifest):
@@ -383,11 +383,20 @@ class NativeStartupRuntimePinTests(unittest.TestCase):
         self.assertEqual(inputs, 'Grid_Size=10.0||10.0||0||10.0||N\r\n')                       # exactly the recorded inputs
         self.assertEqual(receipt['sha256'], hashlib.sha256(raw).hexdigest())
 
+    def test_pre_window_restart_retains_v1_bytes(self):
+        from studio_startup_config import startup_config
+        raw, receipt = startup_config(self.material(startup_runtime_pins=1))
+        # Reproduced from the pre-window controller at a296c93 with this fixture.
+        self.assertEqual(receipt['sha256'], '23a98abad2433096d2eeb4062fde853768928e751d9e17625b4c9a4314d7ae97')
+        self.assertNotIn('Decision_Windows=', raw.decode('utf-16'))
+        current, _ = startup_config(self.material(startup_runtime_pins=2))
+        self.assertEqual(current, raw + 'Decision_Windows=true\r\n'.encode('utf-16-le'))
+
     def test_a_new_campaign_pins_every_runtime_input(self):
         from studio_startup_config import startup_config
         import studio_tester_report as tester_report
         old, _ = startup_config(self.material())
-        raw, receipt = startup_config(self.material(startup_runtime_pins=1))
+        raw, receipt = startup_config(self.material(startup_runtime_pins=2))
         self.assertNotEqual(hashlib.sha256(old).hexdigest(), receipt['sha256'])
         inputs = dict(line.split('=', 1) for line in raw.decode('utf-16').split('[TesterInputs]\r\n', 1)[1].splitlines() if '=' in line)
         self.assertEqual(inputs['Grid_Size'], '10.0||10.0||0||10.0||N')                           # paste inputs unchanged
@@ -404,7 +413,7 @@ class NativeStartupRuntimePinTests(unittest.TestCase):
     def test_an_unknown_flag_value_refuses(self):
         from studio_startup_config import startup_config
         with self.assertRaisesRegex(ValueError, 'Unknown startup_runtime_pins value'):
-            startup_config(self.material(startup_runtime_pins=2))
+            startup_config(self.material(startup_runtime_pins=3))
 
 
 class StoppedRootMessageTests(unittest.TestCase):
